@@ -1,0 +1,23 @@
+{
+  "name": "d-editor-monorepo",
+  "private": true,
+  "packageManager": "pnpm@12.4.2",
+  "engines": {
+    "node": ">=20.0.0",
+    "pnpm": ">=9.0.0"
+  },
+  "scripts": {
+    "web:typecheck": "pnpm --filter d-editor run typecheck",
+    "web:build": "pnpm --filter d-editor run build",
+    "web:test": "pnpm --filter d-editor run test",
+    "web:storybook": "pnpm --filter d-editor run storybook",
+    "web:build-storybook": "pnpm --filter d-editor run build-storybook",
+    "flutter:analyze": "cd packages/d-editor-flutter && flutter analyze --fatal-infos",
+    "flutter:test": "cd packages/d-editor-flutter && flutter test",
+    "flutter:example:analyze": "cd packages/d-editor-flutter/example && flutter analyze --fatal-infos",
+    "flutter:example:test": "cd packages/d-editor-flutter/example && flutter test",
+    "flutter:example:build": "cd packages/d-editor-flutter/example && flutter build web",
+    "sandbox:check": "pnpm run web:build-storybook && pnpm run flutter:example:analyze && pnpm run flutter:example:test && pnpm run flutter:example:build",
+    "verify:parity": "node scripts/verify-parity.mjs"
+  }
+}

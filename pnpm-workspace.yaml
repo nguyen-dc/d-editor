@@ -1,0 +1,13 @@
+packages:
+  - "packages/d-editor-web"
+
+allowBuilds:
+  esbuild: true
+
+minimumReleaseAgeExclude:
+  - '@storybook/builder-vite@11.0.8'
+  - '@storybook/nextjs-vite@11.0.8'
+  - '@storybook/react-vite@11.0.8'
+  - '@storybook/react@11.0.8'
+  - storybook@11.0.8
+  - vite-plugin-storybook-nextjs@11.0.8

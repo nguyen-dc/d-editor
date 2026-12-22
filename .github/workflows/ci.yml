@@ -1,0 +1,152 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web:
+    name: Web (TypeScript / Vitest / ESM+CJS)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck (strict + pure core)
+        run: pnpm run web:typecheck
+
+      - name: Build (ESM + CJS + DTS)
+        run: pnpm run web:build
+
+      - name: Test (core, fixtures, boundaries, SSR)
+        run: pnpm run web:test
+
+  flutter:
+    name: Flutter (Dart Core + Widget Tests)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install Dart/Flutter dependencies
+        working-directory: packages/d-editor-flutter
+        run: flutter pub get
+
+      - name: Verify formatting
+        working-directory: packages/d-editor-flutter
+        run: dart format --output=none --set-exit-if-changed .
+
+      - name: Strict static analysis
+        working-directory: packages/d-editor-flutter
+        run: flutter analyze --fatal-infos
+
+      - name: Run pure Dart core tests and Flutter widget tests
+        working-directory: packages/d-editor-flutter
+        run: flutter test
+
+  fixture-parity:
+    name: Cross-Package Fixture Parity
+    runs-on: ubuntu-latest
+    needs: [web, flutter]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install web dependencies and build dist artifacts
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run web:build
+
+      - name: Install Flutter package dependencies
+        working-directory: packages/d-editor-flutter
+        run: flutter pub get
+
+      - name: Verify byte-for-byte canonical serialization parity
+        run: pnpm run verify:parity
+
+  sandbox-check:
+    name: Visual Sandboxes (Storybook + Widgetbook)
+    runs-on: ubuntu-latest
+    needs: [web, flutter]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install web dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build Storybook static sandbox
+        run: pnpm --filter d-editor build-storybook
+
+      - name: Install Flutter example dependencies
+        working-directory: packages/d-editor-flutter/example
+        run: flutter pub get
+
+      - name: Verify Flutter example formatting
+        working-directory: packages/d-editor-flutter/example
+        run: dart format --output=none --set-exit-if-changed .
+
+      - name: Analyze Flutter example sandbox
+        working-directory: packages/d-editor-flutter/example
+        run: flutter analyze --fatal-infos
+
+      - name: Test Flutter example sandbox
+        working-directory: packages/d-editor-flutter/example
+        run: flutter test
+
+      - name: Build Flutter Widgetbook example sandbox (web)
+        working-directory: packages/d-editor-flutter/example
+        run: flutter build web --no-pub
