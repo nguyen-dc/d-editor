@@ -1,0 +1,5 @@
+{
+  "schemaVersion": 1,
+  "id": "doc_bad_blocks_001",
+  "blocks": "not-an-array"
+}

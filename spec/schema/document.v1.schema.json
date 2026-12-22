@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://d-editor.dev/spec/schema/document.v1.schema.json",
+  "title": "D-Editor Document Envelope (v1)",
+  "description": "Minimal versioned document envelope contract shared across d-editor-web and d-editor-flutter.",
+  "type": "object",
+  "required": ["schemaVersion", "id", "blocks"],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1,
+      "description": "Envelope schema major version. Must be 1 for document.v1."
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Unique non-empty identifier for the document."
+    },
+    "blocks": {
+      "type": "array",
+      "description": "Ordered placeholder array for document blocks.",
+      "items": {
+        "$ref": "#/$defs/blockPlaceholder"
+      }
+    }
+  },
+  "$defs": {
+    "blockPlaceholder": {
+      "type": "object",
+      "description": "Minimal placeholder block envelope reserved for future block specifications.",
+      "required": ["id", "type"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Unique non-empty identifier for the block."
+        },
+        "type": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Block type discriminator."
+        }
+      }
+    }
+  }
+}

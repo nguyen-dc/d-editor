@@ -1,0 +1,29 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build outputs
+packages/d-editor-web/dist/
+packages/d-editor-web/coverage/
+packages/d-editor-web/storybook-static/
+*.tsbuildinfo
+
+# Dart / Flutter
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+packages/d-editor-flutter/build/
+packages/d-editor-flutter/.packages
+packages/d-editor-flutter/coverage/
+packages/d-editor-flutter/pubspec.lock
+packages/d-editor-flutter/example/build/
+packages/d-editor-flutter/example/.packages
+packages/d-editor-flutter/example/coverage/
+packages/d-editor-flutter/example/pubspec.lock
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp

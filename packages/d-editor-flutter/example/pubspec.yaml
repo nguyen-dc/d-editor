@@ -1,0 +1,25 @@
+name: d_editor_example
+description: Isolated Flutter & Widgetbook visual sandbox for d_editor backed by spec/fixtures/valid.
+publish_to: none
+version: 0.1.0
+
+environment:
+  sdk: ^3.10.0
+  flutter: ">=3.44.0"
+
+dependencies:
+  d_editor:
+    path: ../
+  flutter:
+    sdk: flutter
+  widgetbook: ^3.25.0
+
+dev_dependencies:
+  flutter_lints: ^5.0.0
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/fixtures/
