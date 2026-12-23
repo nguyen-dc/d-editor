@@ -6,6 +6,8 @@ Authoritative engineering contract for AI agents and human contributors working 
 
 ```text
 d-editor/
+├── docs/
+│   └── COMPONENTS.md                   # Implemented component catalog & component roadmap
 ├── spec/
 │   ├── schema/
 │   │   └── document.v1.schema.json     # Canonical JSON Schema (source of truth)
@@ -71,22 +73,49 @@ Whenever a document model, block definition, or serialization behavior changes:
 2. **Update fixtures**:
    - Add or update representative valid fixtures in `spec/fixtures/valid/`.
    - Add negative test cases in `spec/fixtures/invalid/` covering every new constraint.
-3. **Implement in both cores in lockstep**:
+3. **Implement in both cores and UI layers in lockstep (Edit + Read-Only)**:
    - Update `packages/d-editor-web/src/core/` and `packages/d-editor-flutter/lib/src/core/` together.
    - Maintain identical canonical JSON key ordering and strict unknown-property rejection in both implementations.
-4. **Add matching visual sandbox coverage in both Storybook and Widgetbook (mandatory)**:
+   - Implement every new block component in **both** the interactive editor (`DEditor` / `DEditorView`) and the **separate read-only viewer** (`DEditorViewer` in Web and Flutter).
+   - **Always verify read-only mode after implementing edit mode** (unit/SSR/widget tests + Storybook & Widgetbook visual inspection).
+4. **Update component documentation**:
+   - Record every newly built or upgraded component in `docs/COMPONENTS.md` (status, schema shape, floating menu controls, read-only behavior, and next upgrades).
+5. **Add matching visual sandbox coverage in both Storybook and Widgetbook (mandatory)**:
    - Every new block type, inline mark, or document feature added to `spec/` MUST include:
-     - A fixture-backed story in `packages/d-editor-web/stories/` loading the corresponding `spec/fixtures/valid/*.json` file directly with the live serialized JSON inspector.
-     - A matching fixture-backed Widgetbook use-case in `packages/d-editor-flutter/example/` loading the exact same `spec/fixtures/valid/*.json` preset with the toggleable JSON output drawer.
+     - A fixture-backed story in `packages/d-editor-web/stories/` loading the corresponding `spec/fixtures/valid/*.json` file directly with Edit Mode, Read-Only Mode (`DEditorViewer`), and the live serialized JSON inspector.
+     - A matching fixture-backed Widgetbook use-case in `packages/d-editor-flutter/example/` loading the exact same `spec/fixtures/valid/*.json` preset with Edit Mode, Read-Only Mode (`DEditorViewer`), and the toggleable JSON output drawer.
    - Sandbox harness code MUST remain isolated inside `packages/d-editor-web/stories/` and `packages/d-editor-flutter/example/` and MUST NOT leak into `src/core/`, `lib/src/core/`, or library runtime exports.
-5. **Verify parity and sandboxes before finishing**:
+6. **Verify parity and sandboxes before finishing**:
    - All valid fixtures MUST validate against `spec/schema/document.v1.schema.json` and produce byte-for-byte identical canonical JSON across Web and Flutter round-trips.
    - All invalid fixtures MUST be rejected by the JSON Schema, `d-editor-web`, and `d-editor-flutter`.
    - Both `pnpm --filter d-editor build-storybook` and the Flutter `example/` sandbox (`flutter analyze --fatal-infos`, `flutter test`, `flutter build web`) MUST compile cleanly without errors.
 
 ---
 
-## Rule 3: Verification Checklist
+## Rule 3: Editor UX & Component Design Standards
+
+Every component built in `d-editor` MUST follow these interaction and architecture standards consistently across Web and Flutter:
+
+1. **Stack-of-Components & Positional Insertion**:
+   - A document is an ordered vertical stack of independent typed components (`blocks`).
+   - Edit mode MUST allow inserting any supported component at the **top** (index `0`), **between** any two items (index `i`), or at the **bottom** (index `blocks.length`) via inline insertion slots and a component picker, with immediate inline editing inside the stack.
+2. **Incremental, Simple-First Component Evolution**:
+   - Build one component (or closely related family) at a time with a minimal, clean schema and UI first.
+   - Upgrade components over time using backwards-compatible optional fields in `spec/schema/document.v1.schema.json` rather than over-engineering up front.
+3. **Content-Only Canvas & Focus-Triggered Top-Left Floating Menu Bar**:
+   - Unfocused components in edit mode MUST display **only their content** (no persistent card headers, visible field labels, borders, or toolbars).
+   - All component controls (type switching, move up/down, remove, and component-specific actions such as image source/caption/carousel settings) MUST live inside a **floating menu bar anchored to the top-left of the component** and MUST appear **only while that component is focused**.
+   - Interacting with controls inside the floating menu bar MUST NOT dismiss focus or hide the bar prematurely; clicking/tapping outside or focusing another component MUST hide it cleanly.
+4. **In-Family Component Conversion**:
+   - Compatible components within the same family (e.g., text-type components: `title`, `heading` levels 1/2/3, and `text`) MUST be convertible into one another via pure core operations while preserving `id`, stack position, and shared content.
+5. **Separate Read-Only Viewer Guarantee (`DEditorViewer`)**:
+   - Completed document content MUST be rendered by the dedicated read-only component (`DEditorViewer` on both Web and Flutter), never by merely disabling the edit view.
+   - `DEditorViewer` MUST render zero editing controls (`<input>`, `<textarea>`, `<select>`, `<button>`, `TextField`, `PopupMenuButton`, etc.).
+   - Always test and verify read-only mode immediately after implementing or updating edit mode.
+
+---
+
+## Rule 4: Verification Checklist
 
 Before declaring any change complete, run the full verification suite:
 

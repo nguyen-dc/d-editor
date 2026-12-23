@@ -1,25 +1,32 @@
 import { useState, type ReactElement } from 'react';
 import type { Meta, StoryObj } from '@storybook/nextjs-vite';
 import emptyDocumentFixture from '../../../spec/fixtures/valid/empty-document.v1.json';
-import placeholderBlocksFixture from '../../../spec/fixtures/valid/placeholder-blocks.v1.json';
+import textBlocksFixture from '../../../spec/fixtures/valid/text-blocks.v1.json';
 import {
   DocumentValidationError,
   deserializeDocument,
   parseDocument,
   serializeDocument,
-  type BlockPlaceholder,
   type DocumentEnvelopeV1,
 } from '../src/core/index.js';
-import { DEditor } from '../src/ui/index.js';
+import { DEditor, DEditorViewer } from '../src/ui/index.js';
+
+type SandboxMode = 'edit' | 'readonly' | 'split';
 
 interface EditorSandboxProps {
   readonly fixtureName: string;
   readonly initialFixture: unknown;
+  readonly initialMode?: SandboxMode;
 }
 
-function EditorSandbox({ fixtureName, initialFixture }: EditorSandboxProps): ReactElement {
+function EditorSandbox({
+  fixtureName,
+  initialFixture,
+  initialMode = 'edit',
+}: EditorSandboxProps): ReactElement {
   const baselineDoc = parseDocument(initialFixture);
   const [doc, setDoc] = useState<DocumentEnvelopeV1>(baselineDoc);
+  const [mode, setMode] = useState<SandboxMode>(initialMode);
   const [rawInput, setRawInput] = useState<string>(() =>
     serializeDocument(baselineDoc, { pretty: true }),
   );
@@ -55,28 +62,6 @@ function EditorSandbox({ fixtureName, initialFixture }: EditorSandboxProps): Rea
     });
   };
 
-  const handleAddPlaceholderBlock = (): void => {
-    const nextIndex = doc.blocks.length + 1;
-    const nextBlock: BlockPlaceholder = {
-      id: `blk_${String(nextIndex).padStart(3, '0')}`,
-      type: 'placeholder',
-    };
-    applyDocument({
-      ...doc,
-      blocks: [...doc.blocks, nextBlock],
-    });
-  };
-
-  const handleRemoveLastBlock = (): void => {
-    if (doc.blocks.length === 0) {
-      return;
-    }
-    applyDocument({
-      ...doc,
-      blocks: doc.blocks.slice(0, -1),
-    });
-  };
-
   const handleRawJsonChange = (nextRaw: string): void => {
     setRawInput(nextRaw);
     try {
@@ -100,7 +85,7 @@ function EditorSandbox({ fixtureName, initialFixture }: EditorSandboxProps): Rea
     <div
       style={{
         display: 'grid',
-        gridTemplateColumns: 'minmax(320px, 1fr) minmax(360px, 1fr)',
+        gridTemplateColumns: 'minmax(360px, 1.2fr) minmax(320px, 0.8fr)',
         minHeight: '100vh',
         fontFamily: 'ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, sans-serif',
         color: '#0f172a',
@@ -116,37 +101,76 @@ function EditorSandbox({ fixtureName, initialFixture }: EditorSandboxProps): Rea
           gap: '16px',
         }}
       >
-        <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <header
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '12px',
+          }}
+        >
           <div>
             <div style={{ fontSize: '12px', fontWeight: 600, color: '#64748b' }}>
               SPEC FIXTURE: spec/fixtures/valid/{fixtureName}
             </div>
             <h1 style={{ margin: '4px 0 0', fontSize: '20px', fontWeight: 700 }}>
-              DEditor Preview
+              d-editor Sandbox
             </h1>
           </div>
-          <button
-            type="button"
-            onClick={handleReset}
-            style={{
-              padding: '6px 12px',
-              borderRadius: '6px',
-              border: '1px solid #cbd5e1',
-              background: '#ffffff',
-              cursor: 'pointer',
-              fontSize: '13px',
-            }}
-          >
-            Reset Fixture
-          </button>
+
+          <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+            {(
+              [
+                ['edit', 'Edit Mode'],
+                ['readonly', 'Read-Only Viewer'],
+                ['split', 'Side-by-Side'],
+              ] as const
+            ).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={mode === value}
+                onClick={() => setMode(value)}
+                style={{
+                  padding: '6px 12px',
+                  borderRadius: '6px',
+                  border: '1px solid #cbd5e1',
+                  backgroundColor: mode === value ? '#0f172a' : '#ffffff',
+                  color: mode === value ? '#ffffff' : '#0f172a',
+                  cursor: 'pointer',
+                  fontSize: '12px',
+                  fontWeight: 600,
+                }}
+              >
+                {label}
+              </button>
+            ))}
+
+            <button
+              type="button"
+              onClick={handleReset}
+              style={{
+                padding: '6px 12px',
+                borderRadius: '6px',
+                border: '1px solid #cbd5e1',
+                background: '#ffffff',
+                cursor: 'pointer',
+                fontSize: '12px',
+              }}
+            >
+              Reset
+            </button>
+          </div>
         </header>
 
         <div
           style={{
             display: 'flex',
             flexWrap: 'wrap',
-            gap: '8px',
+            gap: '12px',
             alignItems: 'center',
+            justifyContent: 'space-between',
             padding: '12px',
             borderRadius: '8px',
             backgroundColor: '#ffffff',
@@ -176,108 +200,69 @@ function EditorSandbox({ fixtureName, initialFixture }: EditorSandboxProps): Rea
               }}
             />
           </label>
-          <button
-            type="button"
-            onClick={handleAddPlaceholderBlock}
-            style={{
-              padding: '5px 10px',
-              borderRadius: '6px',
-              border: '1px solid #0f172a',
-              backgroundColor: '#0f172a',
-              color: '#ffffff',
-              cursor: 'pointer',
-              fontSize: '12px',
-            }}
-          >
-            + Placeholder Block
-          </button>
-          <button
-            type="button"
-            onClick={handleRemoveLastBlock}
-            disabled={doc.blocks.length === 0}
-            style={{
-              padding: '5px 10px',
-              borderRadius: '6px',
-              border: '1px solid #cbd5e1',
-              backgroundColor: '#ffffff',
-              color: doc.blocks.length === 0 ? '#94a3b8' : '#0f172a',
-              cursor: doc.blocks.length === 0 ? 'not-allowed' : 'pointer',
-              fontSize: '12px',
-            }}
-          >
-            - Remove Last Block
-          </button>
-        </div>
-
-        <div
-          style={{
-            padding: '16px',
-            borderRadius: '10px',
-            backgroundColor: '#ffffff',
-            border: '1px solid #cbd5e1',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '12px',
-          }}
-        >
-          <div style={{ display: 'flex', gap: '16px', fontSize: '12px', color: '#475569' }}>
+          <div style={{ display: 'flex', gap: '14px', fontSize: '12px', color: '#475569' }}>
             <span>
               <strong>schemaVersion:</strong> {doc.schemaVersion}
-            </span>
-            <span>
-              <strong>id:</strong> {doc.id}
             </span>
             <span>
               <strong>blocks:</strong> {doc.blocks.length}
             </span>
           </div>
+        </div>
 
-          <DEditor document={doc} className="d-editor-sandbox-root" />
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: mode === 'split' ? '1fr 1fr' : '1fr',
+            gap: '16px',
+            alignItems: 'start',
+          }}
+        >
+          {mode === 'edit' || mode === 'split' ? (
+            <div
+              style={{
+                padding: '16px',
+                borderRadius: '10px',
+                backgroundColor: '#ffffff',
+                border: '1px solid #cbd5e1',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '12px',
+              }}
+            >
+              <div style={{ fontSize: '12px', fontWeight: 700, color: '#475569' }}>
+                EDIT MODE (DEditor)
+              </div>
+              <DEditor
+                document={doc}
+                onChange={applyDocument}
+                className="d-editor-sandbox-root"
+              />
+            </div>
+          ) : null}
 
-          {doc.blocks.length === 0 ? (
+          {mode === 'readonly' || mode === 'split' ? (
             <div
               style={{
                 padding: '20px',
-                borderRadius: '8px',
-                border: '1px dashed #cbd5e1',
-                color: '#64748b',
-                fontSize: '13px',
-                textAlign: 'center',
-              }}
-            >
-              Empty document envelope (0 blocks)
-            </div>
-          ) : (
-            <ul
-              style={{
-                listStyle: 'none',
-                margin: 0,
-                padding: 0,
+                borderRadius: '10px',
+                backgroundColor: '#ffffff',
+                border: '1px solid #cbd5e1',
                 display: 'flex',
                 flexDirection: 'column',
-                gap: '8px',
+                gap: '12px',
               }}
             >
-              {doc.blocks.map((block, index) => (
-                <li
-                  key={`${block.id}-${index}`}
-                  style={{
-                    padding: '10px 12px',
-                    borderRadius: '6px',
-                    backgroundColor: '#f1f5f9',
-                    border: '1px solid #e2e8f0',
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                    fontSize: '12px',
-                  }}
-                >
-                  <span>{block.id}</span>
-                  <span style={{ color: '#475569' }}>{block.type}</span>
-                </li>
-              ))}
-            </ul>
-          )}
+              <div style={{ fontSize: '12px', fontWeight: 700, color: '#0369a1' }}>
+                READ-ONLY MODE (DEditorViewer)
+              </div>
+              <DEditorViewer
+                document={doc}
+                emptyMessage="Empty document (0 blocks)."
+                className="d-editor-viewer-sandbox-root"
+              />
+            </div>
+          ) : null}
         </div>
       </section>
 
@@ -341,7 +326,7 @@ function EditorSandbox({ fixtureName, initialFixture }: EditorSandboxProps): Rea
             id="raw-json-editor"
             value={rawInput}
             onChange={(event) => handleRawJsonChange(event.target.value)}
-            rows={12}
+            rows={14}
             spellCheck={false}
             style={{
               width: '100%',
@@ -421,12 +406,30 @@ export const EmptyDocumentV1: Story = {
   args: {
     fixtureName: 'empty-document.v1.json',
     initialFixture: emptyDocumentFixture,
+    initialMode: 'edit',
   },
 };
 
-export const PlaceholderBlocksV1: Story = {
+export const TextBlocksEditV1: Story = {
   args: {
-    fixtureName: 'placeholder-blocks.v1.json',
-    initialFixture: placeholderBlocksFixture,
+    fixtureName: 'text-blocks.v1.json',
+    initialFixture: textBlocksFixture,
+    initialMode: 'edit',
+  },
+};
+
+export const TextBlocksReadOnlyV1: Story = {
+  args: {
+    fixtureName: 'text-blocks.v1.json',
+    initialFixture: textBlocksFixture,
+    initialMode: 'readonly',
+  },
+};
+
+export const TextBlocksSplitV1: Story = {
+  args: {
+    fixtureName: 'text-blocks.v1.json',
+    initialFixture: textBlocksFixture,
+    initialMode: 'split',
   },
 };

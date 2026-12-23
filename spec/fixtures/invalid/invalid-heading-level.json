@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "doc_invalid_heading_level_001",
+  "blocks": [
+    {
+      "id": "blk_001",
+      "type": "heading",
+      "level": 4,
+      "text": "Level 4 is not supported"
+    }
+  ]
+}

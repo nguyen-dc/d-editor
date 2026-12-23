@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 1,
+  "id": "doc_text_stack_001",
+  "blocks": [
+    {
+      "id": "blk_001",
+      "type": "title",
+      "text": "Getting Started with d-editor"
+    },
+    {
+      "id": "blk_002",
+      "type": "heading",
+      "level": 1,
+      "text": "Overview"
+    },
+    {
+      "id": "blk_003",
+      "type": "text",
+      "text": "A document is an ordered stack of typed components that can be inserted at the top, bottom, or between existing items."
+    },
+    {
+      "id": "blk_004",
+      "type": "heading",
+      "level": 2,
+      "text": "Text-Type Components"
+    },
+    {
+      "id": "blk_005",
+      "type": "text",
+      "text": "First line of plain text.\nSecond line preserved across Web and Flutter."
+    },
+    {
+      "id": "blk_006",
+      "type": "heading",
+      "level": 3,
+      "text": "Switching Types"
+    },
+    {
+      "id": "blk_007",
+      "type": "text",
+      "text": ""
+    }
+  ]
+}

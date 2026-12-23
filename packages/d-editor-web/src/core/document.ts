@@ -1,14 +1,43 @@
 export const DOCUMENT_SCHEMA_VERSION = 1 as const;
 
-export interface BlockPlaceholder {
+export const HEADING_LEVELS = [1, 2, 3] as const;
+export type HeadingLevel = (typeof HEADING_LEVELS)[number];
+
+export const TEXT_BLOCK_VARIANTS = [
+  'title',
+  'heading1',
+  'heading2',
+  'heading3',
+  'text',
+] as const;
+export type TextBlockVariant = (typeof TEXT_BLOCK_VARIANTS)[number];
+
+export interface TitleBlock {
   readonly id: string;
-  readonly type: string;
+  readonly type: 'title';
+  readonly text: string;
 }
+
+export interface HeadingBlock {
+  readonly id: string;
+  readonly type: 'heading';
+  readonly level: HeadingLevel;
+  readonly text: string;
+}
+
+export interface TextBlock {
+  readonly id: string;
+  readonly type: 'text';
+  readonly text: string;
+}
+
+export type TextLikeBlock = TitleBlock | HeadingBlock | TextBlock;
+export type EditorBlock = TextLikeBlock;
 
 export interface DocumentEnvelopeV1 {
   readonly schemaVersion: typeof DOCUMENT_SCHEMA_VERSION;
   readonly id: string;
-  readonly blocks: readonly BlockPlaceholder[];
+  readonly blocks: readonly EditorBlock[];
 }
 
 export interface SerializeDocumentOptions {
@@ -23,7 +52,10 @@ export class DocumentValidationError extends Error {
 }
 
 const ENVELOPE_ALLOWED_KEYS = new Set(['schemaVersion', 'id', 'blocks']);
-const BLOCK_ALLOWED_KEYS = new Set(['id', 'type']);
+const TITLE_ALLOWED_KEYS = new Set(['id', 'type', 'text']);
+const HEADING_ALLOWED_KEYS = new Set(['id', 'type', 'level', 'text']);
+const TEXT_ALLOWED_KEYS = new Set(['id', 'type', 'text']);
+const VALID_HEADING_LEVELS = new Set<number>(HEADING_LEVELS);
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -48,17 +80,152 @@ function assertNonEmptyString(value: unknown, fieldPath: string): string {
   return value;
 }
 
-function parseBlockPlaceholder(value: unknown, index: number): BlockPlaceholder {
+function assertString(value: unknown, fieldPath: string): string {
+  if (typeof value !== 'string') {
+    throw new DocumentValidationError(`"${fieldPath}" must be a string.`);
+  }
+  return value;
+}
+
+function assertHeadingLevel(value: unknown, fieldPath: string): HeadingLevel {
+  if (
+    typeof value !== 'number' ||
+    !Number.isInteger(value) ||
+    !VALID_HEADING_LEVELS.has(value)
+  ) {
+    throw new DocumentValidationError(`"${fieldPath}" must be integer 1, 2, or 3.`);
+  }
+  return value as HeadingLevel;
+}
+
+function assertIndexInRange(index: number, min: number, max: number, label: string): void {
+  if (!Number.isInteger(index) || index < min || index > max) {
+    throw new DocumentValidationError(
+      `"${label}" must be an integer between ${min} and ${max}.`,
+    );
+  }
+}
+
+export function isTextBlock(block: EditorBlock): block is TextLikeBlock {
+  return block.type === 'title' || block.type === 'heading' || block.type === 'text';
+}
+
+export function getTextBlockVariant(block: TextLikeBlock): TextBlockVariant {
+  switch (block.type) {
+    case 'title':
+      return 'title';
+    case 'heading':
+      switch (block.level) {
+        case 1:
+          return 'heading1';
+        case 2:
+          return 'heading2';
+        case 3:
+          return 'heading3';
+      }
+    case 'text':
+      return 'text';
+  }
+}
+
+export function createTitleBlock(id: string, text = ''): TitleBlock {
+  const validId = assertNonEmptyString(id, 'block.id');
+  const validText = assertString(text, 'block.text');
+  return Object.freeze({
+    id: validId,
+    type: 'title',
+    text: validText,
+  });
+}
+
+export function createHeadingBlock(
+  id: string,
+  level: HeadingLevel,
+  text = '',
+): HeadingBlock {
+  const validId = assertNonEmptyString(id, 'block.id');
+  const validLevel = assertHeadingLevel(level, 'block.level');
+  const validText = assertString(text, 'block.text');
+  return Object.freeze({
+    id: validId,
+    type: 'heading',
+    level: validLevel,
+    text: validText,
+  });
+}
+
+export function createTextBlock(id: string, text = ''): TextBlock {
+  const validId = assertNonEmptyString(id, 'block.id');
+  const validText = assertString(text, 'block.text');
+  return Object.freeze({
+    id: validId,
+    type: 'text',
+    text: validText,
+  });
+}
+
+export function createBlockFromVariant(
+  id: string,
+  variant: TextBlockVariant,
+  text = '',
+): TextLikeBlock {
+  switch (variant) {
+    case 'title':
+      return createTitleBlock(id, text);
+    case 'heading1':
+      return createHeadingBlock(id, 1, text);
+    case 'heading2':
+      return createHeadingBlock(id, 2, text);
+    case 'heading3':
+      return createHeadingBlock(id, 3, text);
+    case 'text':
+      return createTextBlock(id, text);
+  }
+}
+
+export function convertTextBlockVariant(
+  block: EditorBlock,
+  targetVariant: TextBlockVariant,
+): TextLikeBlock {
+  if (!isTextBlock(block)) {
+    throw new DocumentValidationError(
+      `Block "${(block as { id?: string }).id ?? 'unknown'}" is not a text-type block.`,
+    );
+  }
+  return createBlockFromVariant(block.id, targetVariant, block.text);
+}
+
+function parseBlock(value: unknown, index: number): EditorBlock {
   const context = `blocks[${index}]`;
   if (!isPlainObject(value)) {
     throw new DocumentValidationError(`"${context}" must be an object.`);
   }
-  assertAllowedKeys(value, BLOCK_ALLOWED_KEYS, context);
 
+  const rawType = assertNonEmptyString(value['type'], `${context}.type`);
   const id = assertNonEmptyString(value['id'], `${context}.id`);
-  const type = assertNonEmptyString(value['type'], `${context}.type`);
 
-  return Object.freeze({ id, type });
+  switch (rawType) {
+    case 'title': {
+      assertAllowedKeys(value, TITLE_ALLOWED_KEYS, context);
+      const text = assertString(value['text'], `${context}.text`);
+      return Object.freeze({ id, type: 'title', text });
+    }
+    case 'heading': {
+      assertAllowedKeys(value, HEADING_ALLOWED_KEYS, context);
+      const level = assertHeadingLevel(value['level'], `${context}.level`);
+      const text = assertString(value['text'], `${context}.text`);
+      return Object.freeze({ id, type: 'heading', level, text });
+    }
+    case 'text': {
+      assertAllowedKeys(value, TEXT_ALLOWED_KEYS, context);
+      const text = assertString(value['text'], `${context}.text`);
+      return Object.freeze({ id, type: 'text', text });
+    }
+    default:
+      throw new DocumentValidationError(
+        `Unsupported block type "${rawType}" in ${context}.`,
+      );
+  }
 }
 
 export function createEmptyDocument(id: string): DocumentEnvelopeV1 {
@@ -67,6 +234,162 @@ export function createEmptyDocument(id: string): DocumentEnvelopeV1 {
     schemaVersion: DOCUMENT_SCHEMA_VERSION,
     id: validId,
     blocks: Object.freeze([]),
+  });
+}
+
+export function generateNextBlockId(doc: DocumentEnvelopeV1): string {
+  const validated = parseDocument(doc);
+  const existingIds = new Set(validated.blocks.map((block) => block.id));
+  let counter = validated.blocks.length + 1;
+  while (true) {
+    const candidate = `blk_${String(counter).padStart(3, '0')}`;
+    if (!existingIds.has(candidate)) {
+      return candidate;
+    }
+    counter += 1;
+  }
+}
+
+export function insertBlock(
+  doc: DocumentEnvelopeV1,
+  block: EditorBlock,
+  index?: number,
+): DocumentEnvelopeV1 {
+  const validatedDoc = parseDocument(doc);
+  const validatedBlock = parseBlock(block, validatedDoc.blocks.length);
+  const targetIndex = index ?? validatedDoc.blocks.length;
+  assertIndexInRange(targetIndex, 0, validatedDoc.blocks.length, 'index');
+
+  if (validatedDoc.blocks.some((item) => item.id === validatedBlock.id)) {
+    throw new DocumentValidationError(
+      `Duplicate block id "${validatedBlock.id}" in document envelope.`,
+    );
+  }
+
+  const nextBlocks = [
+    ...validatedDoc.blocks.slice(0, targetIndex),
+    validatedBlock,
+    ...validatedDoc.blocks.slice(targetIndex),
+  ];
+
+  return Object.freeze({
+    schemaVersion: validatedDoc.schemaVersion,
+    id: validatedDoc.id,
+    blocks: Object.freeze(nextBlocks),
+  });
+}
+
+export function updateBlock(
+  doc: DocumentEnvelopeV1,
+  blockId: string,
+  nextBlock: EditorBlock,
+): DocumentEnvelopeV1 {
+  const validatedDoc = parseDocument(doc);
+  const targetIndex = validatedDoc.blocks.findIndex((item) => item.id === blockId);
+  if (targetIndex === -1) {
+    throw new DocumentValidationError(`Block "${blockId}" not found.`);
+  }
+
+  const validatedNext = parseBlock(nextBlock, targetIndex);
+  if (
+    validatedNext.id !== blockId &&
+    validatedDoc.blocks.some((item) => item.id === validatedNext.id)
+  ) {
+    throw new DocumentValidationError(
+      `Duplicate block id "${validatedNext.id}" in document envelope.`,
+    );
+  }
+
+  const nextBlocks = validatedDoc.blocks.map((item, idx) =>
+    idx === targetIndex ? validatedNext : item,
+  );
+
+  return Object.freeze({
+    schemaVersion: validatedDoc.schemaVersion,
+    id: validatedDoc.id,
+    blocks: Object.freeze(nextBlocks),
+  });
+}
+
+export function updateTextBlockContent(
+  doc: DocumentEnvelopeV1,
+  blockId: string,
+  text: string,
+): DocumentEnvelopeV1 {
+  const validatedDoc = parseDocument(doc);
+  const existing = validatedDoc.blocks.find((item) => item.id === blockId);
+  if (!existing) {
+    throw new DocumentValidationError(`Block "${blockId}" not found.`);
+  }
+  const validText = assertString(text, 'text');
+  const nextBlock = createBlockFromVariant(
+    existing.id,
+    getTextBlockVariant(existing),
+    validText,
+  );
+  return updateBlock(validatedDoc, blockId, nextBlock);
+}
+
+export function convertTextBlock(
+  doc: DocumentEnvelopeV1,
+  blockId: string,
+  targetVariant: TextBlockVariant,
+): DocumentEnvelopeV1 {
+  const validatedDoc = parseDocument(doc);
+  const existing = validatedDoc.blocks.find((item) => item.id === blockId);
+  if (!existing) {
+    throw new DocumentValidationError(`Block "${blockId}" not found.`);
+  }
+  const converted = convertTextBlockVariant(existing, targetVariant);
+  return updateBlock(validatedDoc, blockId, converted);
+}
+
+export function removeBlock(
+  doc: DocumentEnvelopeV1,
+  blockId: string,
+): DocumentEnvelopeV1 {
+  const validatedDoc = parseDocument(doc);
+  const targetIndex = validatedDoc.blocks.findIndex((item) => item.id === blockId);
+  if (targetIndex === -1) {
+    throw new DocumentValidationError(`Block "${blockId}" not found.`);
+  }
+
+  const nextBlocks = validatedDoc.blocks.filter((item) => item.id !== blockId);
+  return Object.freeze({
+    schemaVersion: validatedDoc.schemaVersion,
+    id: validatedDoc.id,
+    blocks: Object.freeze(nextBlocks),
+  });
+}
+
+export function moveBlock(
+  doc: DocumentEnvelopeV1,
+  fromIndex: number,
+  toIndex: number,
+): DocumentEnvelopeV1 {
+  const validatedDoc = parseDocument(doc);
+  if (validatedDoc.blocks.length === 0) {
+    throw new DocumentValidationError('Cannot move blocks in an empty document envelope.');
+  }
+  const maxIndex = validatedDoc.blocks.length - 1;
+  assertIndexInRange(fromIndex, 0, maxIndex, 'fromIndex');
+  assertIndexInRange(toIndex, 0, maxIndex, 'toIndex');
+
+  if (fromIndex === toIndex) {
+    return validatedDoc;
+  }
+
+  const nextBlocks = [...validatedDoc.blocks];
+  const [moved] = nextBlocks.splice(fromIndex, 1);
+  if (!moved) {
+    throw new DocumentValidationError(`No block found at index ${fromIndex}.`);
+  }
+  nextBlocks.splice(toIndex, 0, moved);
+
+  return Object.freeze({
+    schemaVersion: validatedDoc.schemaVersion,
+    id: validatedDoc.id,
+    blocks: Object.freeze(nextBlocks),
   });
 }
 
@@ -94,9 +417,7 @@ export function parseDocument(input: unknown): DocumentEnvelopeV1 {
     throw new DocumentValidationError('"blocks" must be an array.');
   }
 
-  const blocks = Object.freeze(
-    rawBlocks.map((item, index) => parseBlockPlaceholder(item, index)),
-  );
+  const blocks = Object.freeze(rawBlocks.map((item, index) => parseBlock(item, index)));
 
   return Object.freeze({
     schemaVersion: DOCUMENT_SCHEMA_VERSION,
@@ -116,15 +437,36 @@ export function deserializeDocument(json: string): DocumentEnvelopeV1 {
   return parseDocument(parsed);
 }
 
+function toCanonicalBlockObject(block: EditorBlock): EditorBlock {
+  switch (block.type) {
+    case 'title':
+      return {
+        id: block.id,
+        type: 'title',
+        text: block.text,
+      };
+    case 'heading':
+      return {
+        id: block.id,
+        type: 'heading',
+        level: block.level,
+        text: block.text,
+      };
+    case 'text':
+      return {
+        id: block.id,
+        type: 'text',
+        text: block.text,
+      };
+  }
+}
+
 export function toDocumentJsonObject(doc: DocumentEnvelopeV1): DocumentEnvelopeV1 {
   const validated = parseDocument(doc);
   return {
     schemaVersion: validated.schemaVersion,
     id: validated.id,
-    blocks: validated.blocks.map((block) => ({
-      id: block.id,
-      type: block.type,
-    })),
+    blocks: validated.blocks.map(toCanonicalBlockObject),
   };
 }
 

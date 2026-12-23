@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "id": "doc_unknown_block_type_001",
+  "blocks": [
+    {
+      "id": "blk_001",
+      "type": "unknown",
+      "text": "Unsupported block discriminator"
+    }
+  ]
+}
