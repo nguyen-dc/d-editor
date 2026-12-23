@@ -3,12 +3,20 @@ import 'package:flutter/material.dart';
 
 import 'fixtures.dart';
 
-/// Interactive Widgetbook sandbox shell displaying [DEditorView] alongside a
-/// toggleable live serialized JSON output drawer.
+enum SandboxMode { edit, readOnly }
+
+/// Interactive Widgetbook sandbox shell displaying [DEditorView] (edit mode)
+/// and [DEditorViewer] (separate read-only mode) alongside a toggleable live
+/// serialized JSON output drawer.
 class EditorSandboxShell extends StatefulWidget {
-  const EditorSandboxShell({required this.preset, super.key});
+  const EditorSandboxShell({
+    required this.preset,
+    this.initialMode = SandboxMode.edit,
+    super.key,
+  });
 
   final FixturePreset preset;
+  final SandboxMode initialMode;
 
   @override
   State<EditorSandboxShell> createState() => _EditorSandboxShellState();
@@ -18,6 +26,7 @@ class _EditorSandboxShellState extends State<EditorSandboxShell> {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   final TextEditingController _idController = TextEditingController();
 
+  late SandboxMode _mode;
   DocumentEnvelopeV1? _baseline;
   DocumentEnvelopeV1? _document;
   String? _loadError;
@@ -26,6 +35,7 @@ class _EditorSandboxShellState extends State<EditorSandboxShell> {
   @override
   void initState() {
     super.initState();
+    _mode = widget.initialMode;
     _loadFixture();
   }
 
@@ -34,6 +44,9 @@ class _EditorSandboxShellState extends State<EditorSandboxShell> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.preset.assetPath != widget.preset.assetPath) {
       _loadFixture();
+    }
+    if (oldWidget.initialMode != widget.initialMode) {
+      _mode = widget.initialMode;
     }
   }
 
@@ -87,37 +100,9 @@ class _EditorSandboxShellState extends State<EditorSandboxShell> {
     });
   }
 
-  void _addPlaceholderBlock() {
-    final current = _document;
-    if (current == null) {
-      return;
-    }
-    final nextIndex = current.blocks.length + 1;
-    final nextBlock = BlockPlaceholder(
-      id: 'blk_${nextIndex.toString().padLeft(3, '0')}',
-      type: 'placeholder',
-    );
+  void _handleDocumentChanged(DocumentEnvelopeV1 nextDoc) {
     setState(() {
-      _document = DocumentEnvelopeV1(
-        schemaVersion: current.schemaVersion,
-        id: current.id,
-        blocks: <BlockPlaceholder>[...current.blocks, nextBlock],
-      );
-      _validationError = null;
-    });
-  }
-
-  void _removeLastBlock() {
-    final current = _document;
-    if (current == null || current.blocks.isEmpty) {
-      return;
-    }
-    setState(() {
-      _document = DocumentEnvelopeV1(
-        schemaVersion: current.schemaVersion,
-        id: current.id,
-        blocks: current.blocks.sublist(0, current.blocks.length - 1),
-      );
+      _document = nextDoc;
       _validationError = null;
     });
   }
@@ -193,6 +178,39 @@ class _EditorSandboxShellState extends State<EditorSandboxShell> {
                   ),
                 ),
                 const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: <Widget>[
+                    SegmentedButton<SandboxMode>(
+                      key: const ValueKey<String>('sandbox-mode-toggle'),
+                      segments: const <ButtonSegment<SandboxMode>>[
+                        ButtonSegment<SandboxMode>(
+                          value: SandboxMode.edit,
+                          label: Text('Edit Mode'),
+                          icon: Icon(Icons.edit_outlined),
+                        ),
+                        ButtonSegment<SandboxMode>(
+                          value: SandboxMode.readOnly,
+                          label: Text('Read-Only'),
+                          icon: Icon(Icons.visibility_outlined),
+                        ),
+                      ],
+                      selected: <SandboxMode>{_mode},
+                      onSelectionChanged: (selection) {
+                        setState(() {
+                          _mode = selection.first;
+                        });
+                      },
+                    ),
+                    TextButton(
+                      onPressed: _resetFixture,
+                      child: const Text('Reset Fixture'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
                 TextField(
                   controller: _idController,
                   decoration: InputDecoration(
@@ -204,70 +222,27 @@ class _EditorSandboxShellState extends State<EditorSandboxShell> {
                 ),
                 const SizedBox(height: 12),
                 Wrap(
-                  spacing: 8,
+                  spacing: 16,
                   runSpacing: 8,
                   children: <Widget>[
-                    FilledButton.icon(
-                      onPressed: _addPlaceholderBlock,
-                      icon: const Icon(Icons.add),
-                      label: const Text('Placeholder Block'),
-                    ),
-                    OutlinedButton.icon(
-                      onPressed: doc.blocks.isEmpty ? null : _removeLastBlock,
-                      icon: const Icon(Icons.remove),
-                      label: const Text('Remove Last'),
-                    ),
-                    TextButton(
-                      onPressed: _resetFixture,
-                      child: const Text('Reset Fixture'),
-                    ),
+                    Text('schemaVersion: ${doc.schemaVersion}'),
+                    Text('id: ${doc.id}'),
+                    Text('blocks: ${doc.blocks.length}'),
                   ],
                 ),
                 const SizedBox(height: 16),
                 Card(
                   child: Padding(
                     padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Wrap(
-                          spacing: 16,
-                          runSpacing: 8,
-                          children: <Widget>[
-                            Text('schemaVersion: ${doc.schemaVersion}'),
-                            Text('id: ${doc.id}'),
-                            Text('blocks: ${doc.blocks.length}'),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
-                        DEditorView(document: doc),
-                        if (doc.blocks.isEmpty)
-                          Container(
-                            width: double.infinity,
-                            padding: const EdgeInsets.all(16),
-                            decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(8),
-                              border: Border.all(
-                                color: theme.colorScheme.outlineVariant,
-                              ),
-                            ),
-                            child: Text(
-                              'Empty document envelope (0 blocks)',
-                              textAlign: TextAlign.center,
-                              style: theme.textTheme.bodySmall,
-                            ),
+                    child: _mode == SandboxMode.edit
+                        ? DEditorView(
+                            document: doc,
+                            onChanged: _handleDocumentChanged,
                           )
-                        else
-                          ...doc.blocks.map(
-                            (block) => ListTile(
-                              dense: true,
-                              contentPadding: EdgeInsets.zero,
-                              title: Text(block.id),
-                              trailing: Chip(label: Text(block.type)),
-                            ),
+                        : DEditorViewer(
+                            document: doc,
+                            emptyMessage: 'Empty document (0 blocks).',
                           ),
-                      ],
-                    ),
                   ),
                 ),
               ],

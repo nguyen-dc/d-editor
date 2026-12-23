@@ -4,7 +4,8 @@
   "blocks": [
     {
       "id": "",
-      "type": "placeholder"
+      "type": "text",
+      "text": "Empty block id"
     }
   ]
 }

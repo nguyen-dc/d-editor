@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "id": "doc_missing_block_text_001",
+  "blocks": [
+    {
+      "id": "blk_001",
+      "type": "text"
+    }
+  ]
+}

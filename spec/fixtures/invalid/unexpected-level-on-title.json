@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "doc_unexpected_level_on_title_001",
+  "blocks": [
+    {
+      "id": "blk_001",
+      "type": "title",
+      "level": 1,
+      "text": "Title must not include heading level"
+    }
+  ]
+}

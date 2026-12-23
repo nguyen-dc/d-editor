@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "id": "doc_missing_heading_level_001",
+  "blocks": [
+    {
+      "id": "blk_001",
+      "type": "heading",
+      "text": "Heading without level"
+    }
+  ]
+}

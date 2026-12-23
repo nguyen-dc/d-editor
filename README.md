@@ -2,7 +2,7 @@
 
 Cross-platform editor monorepo for Next.js/TypeScript (`packages/d-editor-web`) and Dart/Flutter (`packages/d-editor-flutter`), governed by a shared contract in `spec/`.
 
-See [AGENT_SOURCE.md](./AGENT_SOURCE.md) for architecture boundaries and contract-first rules.
+See [AGENT_SOURCE.md](./AGENT_SOURCE.md) for architecture boundaries, UX standards, and contract-first rules, and [docs/COMPONENTS.md](./docs/COMPONENTS.md) for the implemented component catalog and roadmap.
 
 ## Packages
 

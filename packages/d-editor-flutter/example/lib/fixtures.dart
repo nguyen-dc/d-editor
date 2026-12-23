@@ -27,8 +27,8 @@ const List<FixturePreset> validFixturePresets = <FixturePreset>[
     assetPath: 'assets/fixtures/empty-document.v1.json',
   ),
   FixturePreset(
-    name: 'Placeholder Blocks (v1)',
-    fileName: 'placeholder-blocks.v1.json',
-    assetPath: 'assets/fixtures/placeholder-blocks.v1.json',
+    name: 'Text Blocks (v1)',
+    fileName: 'text-blocks.v1.json',
+    assetPath: 'assets/fixtures/text-blocks.v1.json',
   ),
 ];

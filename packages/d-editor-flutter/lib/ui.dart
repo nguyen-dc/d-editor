@@ -1,1 +1,2 @@
 export 'src/ui/d_editor_view.dart';
+export 'src/ui/d_editor_viewer.dart';

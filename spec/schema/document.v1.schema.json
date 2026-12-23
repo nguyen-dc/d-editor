@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://d-editor.dev/spec/schema/document.v1.schema.json",
   "title": "D-Editor Document Envelope (v1)",
-  "description": "Minimal versioned document envelope contract shared across d-editor-web and d-editor-flutter.",
+  "description": "Canonical versioned document contract shared across d-editor-web and d-editor-flutter.",
   "type": "object",
   "required": ["schemaVersion", "id", "blocks"],
   "additionalProperties": false,
@@ -19,17 +19,25 @@
     },
     "blocks": {
       "type": "array",
-      "description": "Ordered placeholder array for document blocks.",
+      "description": "Ordered stack of typed editor blocks.",
       "items": {
-        "$ref": "#/$defs/blockPlaceholder"
+        "$ref": "#/$defs/editorBlock"
       }
     }
   },
   "$defs": {
-    "blockPlaceholder": {
+    "editorBlock": {
+      "description": "Discriminated union of supported v1 block components.",
+      "oneOf": [
+        { "$ref": "#/$defs/titleBlock" },
+        { "$ref": "#/$defs/headingBlock" },
+        { "$ref": "#/$defs/textBlock" }
+      ]
+    },
+    "titleBlock": {
       "type": "object",
-      "description": "Minimal placeholder block envelope reserved for future block specifications.",
-      "required": ["id", "type"],
+      "description": "Document or section title block.",
+      "required": ["id", "type", "text"],
       "additionalProperties": false,
       "properties": {
         "id": {
@@ -39,8 +47,61 @@
         },
         "type": {
           "type": "string",
+          "const": "title",
+          "description": "Block type discriminator for title blocks."
+        },
+        "text": {
+          "type": "string",
+          "description": "Plain text content of the title."
+        }
+      }
+    },
+    "headingBlock": {
+      "type": "object",
+      "description": "Section heading block supporting levels 1, 2, and 3.",
+      "required": ["id", "type", "level", "text"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
           "minLength": 1,
-          "description": "Block type discriminator."
+          "description": "Unique non-empty identifier for the block."
+        },
+        "type": {
+          "type": "string",
+          "const": "heading",
+          "description": "Block type discriminator for heading blocks."
+        },
+        "level": {
+          "type": "integer",
+          "enum": [1, 2, 3],
+          "description": "Heading hierarchy level (1, 2, or 3)."
+        },
+        "text": {
+          "type": "string",
+          "description": "Plain text content of the heading."
+        }
+      }
+    },
+    "textBlock": {
+      "type": "object",
+      "description": "Plain text paragraph block.",
+      "required": ["id", "type", "text"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Unique non-empty identifier for the block."
+        },
+        "type": {
+          "type": "string",
+          "const": "text",
+          "description": "Block type discriminator for plain text blocks."
+        },
+        "text": {
+          "type": "string",
+          "description": "Plain text content (may include line breaks)."
         }
       }
     }

@@ -3,16 +3,25 @@ import 'dart:convert';
 /// Supported document envelope schema major version.
 const int documentSchemaVersion = 1;
 
+/// Supported heading levels in `document.v1.schema.json`.
+const List<int> headingLevels = <int>[1, 2, 3];
+
+/// Interchangeable text-type component variants supported in v1.
+enum TextBlockVariant { title, heading1, heading2, heading3, text }
+
 const Set<String> _envelopeAllowedKeys = <String>{
   'schemaVersion',
   'id',
   'blocks',
 };
 
-const Set<String> _blockAllowedKeys = <String>{
-  'id',
-  'type',
-};
+const Set<String> _titleAllowedKeys = <String>{'id', 'type', 'text'};
+
+const Set<String> _headingAllowedKeys = <String>{'id', 'type', 'level', 'text'};
+
+const Set<String> _textAllowedKeys = <String>{'id', 'type', 'text'};
+
+const Set<int> _validHeadingLevels = <int>{1, 2, 3};
 
 /// Thrown when a document envelope fails v1 schema validation or JSON decoding.
 final class DocumentValidationException implements FormatException {
@@ -31,35 +40,106 @@ final class DocumentValidationException implements FormatException {
   String toString() => 'DocumentValidationException: $message';
 }
 
-/// Minimal placeholder block envelope matching `spec/schema/document.v1.schema.json`.
-final class BlockPlaceholder {
-  const BlockPlaceholder({
-    required this.id,
-    required this.type,
-  });
+/// Discriminated union of v1 editor block components matching
+/// `spec/schema/document.v1.schema.json`.
+sealed class EditorBlock {
+  const EditorBlock({required this.id});
 
-  factory BlockPlaceholder.fromJson(Object? input, {required int index}) {
+  final String id;
+
+  String get type;
+
+  Map<String, Object?> toJson();
+
+  static EditorBlock fromJson(Object? input, {required int index}) {
     final context = 'blocks[$index]';
     if (input is! Map<String, Object?>) {
       throw DocumentValidationException('"$context" must be an object.');
     }
-    _assertAllowedKeys(input, _blockAllowedKeys, context);
 
+    final rawType = _assertNonEmptyString(input['type'], '$context.type');
     final id = _assertNonEmptyString(input['id'], '$context.id');
-    final type = _assertNonEmptyString(input['type'], '$context.type');
 
-    return BlockPlaceholder(id: id, type: type);
+    switch (rawType) {
+      case 'title':
+        _assertAllowedKeys(input, _titleAllowedKeys, context);
+        final text = _assertString(input['text'], '$context.text');
+        return TitleBlock(id: id, text: text);
+      case 'heading':
+        _assertAllowedKeys(input, _headingAllowedKeys, context);
+        final level = _assertHeadingLevel(input['level'], '$context.level');
+        final text = _assertString(input['text'], '$context.text');
+        return HeadingBlock(id: id, level: level, text: text);
+      case 'text':
+        _assertAllowedKeys(input, _textAllowedKeys, context);
+        final text = _assertString(input['text'], '$context.text');
+        return TextBlock(id: id, text: text);
+      default:
+        throw DocumentValidationException(
+          'Unsupported block type "$rawType" in $context.',
+        );
+    }
+  }
+}
+
+/// Shared base for interchangeable text-type blocks (`title`, `heading`, `text`).
+sealed class TextLikeBlock extends EditorBlock {
+  const TextLikeBlock({required super.id, required this.text});
+
+  final String text;
+}
+
+/// Document or section title block.
+final class TitleBlock extends TextLikeBlock {
+  TitleBlock({required super.id, super.text = ''}) {
+    _assertNonEmptyString(id, 'block.id');
   }
 
-  final String id;
-  final String type;
+  @override
+  String get type => 'title';
 
+  @override
   Map<String, Object?> toJson() {
     _assertNonEmptyString(id, 'block.id');
-    _assertNonEmptyString(type, 'block.type');
+    return <String, Object?>{'id': id, 'type': type, 'text': text};
+  }
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) {
+      return true;
+    }
+    return other is TitleBlock && other.id == id && other.text == text;
+  }
+
+  @override
+  int get hashCode => Object.hash(type, id, text);
+
+  @override
+  String toString() => 'TitleBlock(id: $id, text: $text)';
+}
+
+/// Section heading block supporting levels 1, 2, and 3.
+final class HeadingBlock extends TextLikeBlock {
+  HeadingBlock({required super.id, required this.level, super.text = ''}) {
+    _assertNonEmptyString(id, 'block.id');
+    _assertHeadingLevel(level, 'block.level');
+  }
+
+  final int level;
+
+  @override
+  String get type => 'heading';
+
+  @override
+  Map<String, Object?> toJson() {
+    _assertNonEmptyString(id, 'block.id');
+    _assertHeadingLevel(level, 'block.level');
     return <String, Object?>{
       'id': id,
       'type': type,
+      'level': level,
+      'text': text,
     };
   }
 
@@ -68,23 +148,56 @@ final class BlockPlaceholder {
     if (identical(this, other)) {
       return true;
     }
-    return other is BlockPlaceholder && other.id == id && other.type == type;
+    return other is HeadingBlock &&
+        other.id == id &&
+        other.level == level &&
+        other.text == text;
   }
 
   @override
-  int get hashCode => Object.hash(id, type);
+  int get hashCode => Object.hash(type, id, level, text);
 
   @override
-  String toString() => 'BlockPlaceholder(id: $id, type: $type)';
+  String toString() => 'HeadingBlock(id: $id, level: $level, text: $text)';
 }
 
-/// Minimal versioned document envelope matching `spec/schema/document.v1.schema.json`.
+/// Plain text paragraph block (may include line breaks).
+final class TextBlock extends TextLikeBlock {
+  TextBlock({required super.id, super.text = ''}) {
+    _assertNonEmptyString(id, 'block.id');
+  }
+
+  @override
+  String get type => 'text';
+
+  @override
+  Map<String, Object?> toJson() {
+    _assertNonEmptyString(id, 'block.id');
+    return <String, Object?>{'id': id, 'type': type, 'text': text};
+  }
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) {
+      return true;
+    }
+    return other is TextBlock && other.id == id && other.text == text;
+  }
+
+  @override
+  int get hashCode => Object.hash(type, id, text);
+
+  @override
+  String toString() => 'TextBlock(id: $id, text: $text)';
+}
+
+/// Versioned document envelope matching `spec/schema/document.v1.schema.json`.
 final class DocumentEnvelopeV1 {
   DocumentEnvelopeV1({
     required this.id,
-    required List<BlockPlaceholder> blocks,
+    required List<EditorBlock> blocks,
     this.schemaVersion = documentSchemaVersion,
-  }) : blocks = List<BlockPlaceholder>.unmodifiable(blocks) {
+  }) : blocks = List<EditorBlock>.unmodifiable(blocks) {
     if (schemaVersion != documentSchemaVersion) {
       throw const DocumentValidationException(
         '"schemaVersion" must be integer $documentSchemaVersion.',
@@ -94,10 +207,7 @@ final class DocumentEnvelopeV1 {
   }
 
   factory DocumentEnvelopeV1.empty(String id) {
-    return DocumentEnvelopeV1(
-      id: id,
-      blocks: const <BlockPlaceholder>[],
-    );
+    return DocumentEnvelopeV1(id: id, blocks: const <EditorBlock>[]);
   }
 
   factory DocumentEnvelopeV1.fromJson(Object? input) {
@@ -122,9 +232,9 @@ final class DocumentEnvelopeV1 {
       throw const DocumentValidationException('"blocks" must be an array.');
     }
 
-    final blocks = <BlockPlaceholder>[
+    final blocks = <EditorBlock>[
       for (var i = 0; i < rawBlocks.length; i++)
-        BlockPlaceholder.fromJson(rawBlocks[i], index: i),
+        EditorBlock.fromJson(rawBlocks[i], index: i),
     ];
 
     return DocumentEnvelopeV1(
@@ -136,7 +246,7 @@ final class DocumentEnvelopeV1 {
 
   final int schemaVersion;
   final String id;
-  final List<BlockPlaceholder> blocks;
+  final List<EditorBlock> blocks;
 
   Map<String, Object?> toJson() {
     return <String, Object?>{
@@ -168,20 +278,231 @@ final class DocumentEnvelopeV1 {
   }
 
   @override
-  int get hashCode => Object.hash(
-        schemaVersion,
-        id,
-        Object.hashAll(blocks),
-      );
+  int get hashCode => Object.hash(schemaVersion, id, Object.hashAll(blocks));
 
   @override
   String toString() =>
       'DocumentEnvelopeV1(schemaVersion: $schemaVersion, id: $id, blocks: $blocks)';
 }
 
+/// Returns true when [block] is an interchangeable text-type block.
+bool isTextBlock(EditorBlock block) => block is TextLikeBlock;
+
+/// Maps a [TextLikeBlock] to its [TextBlockVariant].
+TextBlockVariant getTextBlockVariant(TextLikeBlock block) {
+  return switch (block) {
+    TitleBlock() => TextBlockVariant.title,
+    HeadingBlock(level: 1) => TextBlockVariant.heading1,
+    HeadingBlock(level: 2) => TextBlockVariant.heading2,
+    HeadingBlock(level: 3) => TextBlockVariant.heading3,
+    HeadingBlock() => throw const DocumentValidationException(
+        '"block.level" must be integer 1, 2, or 3.',
+      ),
+    TextBlock() => TextBlockVariant.text,
+  };
+}
+
+/// Creates a [TitleBlock].
+TitleBlock createTitleBlock(String id, [String text = '']) {
+  return TitleBlock(id: id, text: text);
+}
+
+/// Creates a [HeadingBlock] with [level] 1, 2, or 3.
+HeadingBlock createHeadingBlock(String id, int level, [String text = '']) {
+  return HeadingBlock(id: id, level: level, text: text);
+}
+
+/// Creates a [TextBlock].
+TextBlock createTextBlock(String id, [String text = '']) {
+  return TextBlock(id: id, text: text);
+}
+
+/// Creates a text-type block from [variant].
+TextLikeBlock createBlockFromVariant(
+  String id,
+  TextBlockVariant variant, [
+  String text = '',
+]) {
+  return switch (variant) {
+    TextBlockVariant.title => createTitleBlock(id, text),
+    TextBlockVariant.heading1 => createHeadingBlock(id, 1, text),
+    TextBlockVariant.heading2 => createHeadingBlock(id, 2, text),
+    TextBlockVariant.heading3 => createHeadingBlock(id, 3, text),
+    TextBlockVariant.text => createTextBlock(id, text),
+  };
+}
+
+/// Converts a text-type [block] into [targetVariant], preserving its `id` and `text`.
+TextLikeBlock convertTextBlockVariant(
+  EditorBlock block,
+  TextBlockVariant targetVariant,
+) {
+  if (block is! TextLikeBlock) {
+    throw DocumentValidationException(
+      'Block "${block.id}" is not a text-type block.',
+    );
+  }
+  return createBlockFromVariant(block.id, targetVariant, block.text);
+}
+
 /// Creates an empty v1 document envelope.
 DocumentEnvelopeV1 createEmptyDocument(String id) {
   return DocumentEnvelopeV1.empty(id);
+}
+
+/// Generates the next deterministic, non-colliding block identifier for [doc].
+String generateNextBlockId(DocumentEnvelopeV1 doc) {
+  final existingIds = doc.blocks.map((block) => block.id).toSet();
+  var counter = doc.blocks.length + 1;
+  while (true) {
+    final candidate = 'blk_${counter.toString().padLeft(3, '0')}';
+    if (!existingIds.contains(candidate)) {
+      return candidate;
+    }
+    counter += 1;
+  }
+}
+
+/// Inserts [block] into [doc] at [index] (defaults to bottom of the stack).
+DocumentEnvelopeV1 insertBlock(
+  DocumentEnvelopeV1 doc,
+  EditorBlock block, {
+  int? index,
+}) {
+  final targetIndex = index ?? doc.blocks.length;
+  _assertIndexInRange(targetIndex, 0, doc.blocks.length, 'index');
+  if (doc.blocks.any((item) => item.id == block.id)) {
+    throw DocumentValidationException(
+      'Duplicate block id "${block.id}" in document.',
+    );
+  }
+
+  final nextBlocks = <EditorBlock>[
+    ...doc.blocks.sublist(0, targetIndex),
+    block,
+    ...doc.blocks.sublist(targetIndex),
+  ];
+
+  return DocumentEnvelopeV1(
+    schemaVersion: doc.schemaVersion,
+    id: doc.id,
+    blocks: nextBlocks,
+  );
+}
+
+/// Replaces the block matching [blockId] in [doc] with [nextBlock].
+DocumentEnvelopeV1 updateBlock(
+  DocumentEnvelopeV1 doc,
+  String blockId,
+  EditorBlock nextBlock,
+) {
+  final targetIndex = doc.blocks.indexWhere((item) => item.id == blockId);
+  if (targetIndex == -1) {
+    throw DocumentValidationException('Block "$blockId" not found.');
+  }
+  if (nextBlock.id != blockId &&
+      doc.blocks.any((item) => item.id == nextBlock.id)) {
+    throw DocumentValidationException(
+      'Duplicate block id "${nextBlock.id}" in document.',
+    );
+  }
+
+  final nextBlocks = <EditorBlock>[
+    for (var i = 0; i < doc.blocks.length; i++)
+      i == targetIndex ? nextBlock : doc.blocks[i],
+  ];
+
+  return DocumentEnvelopeV1(
+    schemaVersion: doc.schemaVersion,
+    id: doc.id,
+    blocks: nextBlocks,
+  );
+}
+
+/// Updates only the text content of the text-type block matching [blockId].
+DocumentEnvelopeV1 updateTextBlockContent(
+  DocumentEnvelopeV1 doc,
+  String blockId,
+  String text,
+) {
+  final targetIndex = doc.blocks.indexWhere((item) => item.id == blockId);
+  if (targetIndex == -1) {
+    throw DocumentValidationException('Block "$blockId" not found.');
+  }
+  final existing = doc.blocks[targetIndex];
+  if (existing is! TextLikeBlock) {
+    throw DocumentValidationException(
+      'Block "$blockId" is not a text-type block.',
+    );
+  }
+  final updated = createBlockFromVariant(
+    existing.id,
+    getTextBlockVariant(existing),
+    text,
+  );
+  return updateBlock(doc, blockId, updated);
+}
+
+/// Converts the text-type block matching [blockId] to [targetVariant] while
+/// preserving its `id`, position, and `text`.
+DocumentEnvelopeV1 convertTextBlock(
+  DocumentEnvelopeV1 doc,
+  String blockId,
+  TextBlockVariant targetVariant,
+) {
+  final targetIndex = doc.blocks.indexWhere((item) => item.id == blockId);
+  if (targetIndex == -1) {
+    throw DocumentValidationException('Block "$blockId" not found.');
+  }
+  final converted = convertTextBlockVariant(
+    doc.blocks[targetIndex],
+    targetVariant,
+  );
+  return updateBlock(doc, blockId, converted);
+}
+
+/// Removes the block matching [blockId] from [doc].
+DocumentEnvelopeV1 removeBlock(DocumentEnvelopeV1 doc, String blockId) {
+  final targetIndex = doc.blocks.indexWhere((item) => item.id == blockId);
+  if (targetIndex == -1) {
+    throw DocumentValidationException('Block "$blockId" not found.');
+  }
+  final nextBlocks = doc.blocks.where((item) => item.id != blockId).toList();
+  return DocumentEnvelopeV1(
+    schemaVersion: doc.schemaVersion,
+    id: doc.id,
+    blocks: nextBlocks,
+  );
+}
+
+/// Moves a block from [fromIndex] to [toIndex] within [doc].
+DocumentEnvelopeV1 moveBlock(
+  DocumentEnvelopeV1 doc,
+  int fromIndex,
+  int toIndex,
+) {
+  if (doc.blocks.isEmpty) {
+    throw const DocumentValidationException(
+      'Cannot move blocks in an empty document.',
+    );
+  }
+  final maxIndex = doc.blocks.length - 1;
+  _assertIndexInRange(fromIndex, 0, maxIndex, 'fromIndex');
+  _assertIndexInRange(toIndex, 0, maxIndex, 'toIndex');
+
+  if (fromIndex == toIndex) {
+    return doc;
+  }
+
+  final nextBlocks = List<EditorBlock>.of(doc.blocks);
+  final moved = nextBlocks.removeAt(fromIndex);
+  nextBlocks.insert(toIndex, moved);
+
+  return DocumentEnvelopeV1(
+    schemaVersion: doc.schemaVersion,
+    id: doc.id,
+    blocks: nextBlocks,
+  );
 }
 
 /// Parses and strictly validates a decoded JSON value as [DocumentEnvelopeV1].
@@ -230,4 +551,28 @@ String _assertNonEmptyString(Object? value, String fieldPath) {
     );
   }
   return value;
+}
+
+String _assertString(Object? value, String fieldPath) {
+  if (value is! String) {
+    throw DocumentValidationException('"$fieldPath" must be a string.');
+  }
+  return value;
+}
+
+int _assertHeadingLevel(Object? value, String fieldPath) {
+  if (value is! int || !_validHeadingLevels.contains(value)) {
+    throw DocumentValidationException(
+      '"$fieldPath" must be integer 1, 2, or 3.',
+    );
+  }
+  return value;
+}
+
+void _assertIndexInRange(int index, int min, int max, String label) {
+  if (index < min || index > max) {
+    throw DocumentValidationException(
+      '"$label" must be an integer between $min and $max.',
+    );
+  }
 }
