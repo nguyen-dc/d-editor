@@ -132,7 +132,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Build Storybook static sandbox
-        run: pnpm --filter @nguyen-dc/d-editor build-storybook
+        run: pnpm --filter @nguyendc/d-editor build-storybook
 
       - name: Install Flutter example dependencies
         working-directory: packages/d-editor-flutter/example

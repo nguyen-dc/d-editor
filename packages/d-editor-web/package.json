@@ -1,5 +1,5 @@
 {
-  "name": "@nguyen-dc/d-editor",
+  "name": "@nguyendc/d-editor",
   "version": "0.1.0",
   "description": "SSR-safe TypeScript/React editor library governed by the shared d-editor document contract.",
   "license": "Apache-2.0",

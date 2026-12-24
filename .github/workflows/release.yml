@@ -55,8 +55,8 @@ jobs:
           pnpm run web:test
           pnpm run web:build
 
-      - name: Publish @nguyen-dc/d-editor to npmjs.org
+      - name: Publish @nguyendc/d-editor to npmjs.org
         if: ${{ steps.release.outputs.release_created }}
-        run: pnpm --filter @nguyen-dc/d-editor publish --access public --no-git-checks
+        run: pnpm --filter @nguyendc/d-editor publish --access public --no-git-checks
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
