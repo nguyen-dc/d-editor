@@ -1,17 +1,61 @@
+import 'dart:typed_data';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../core/document.dart';
+import 'd_editor_image_config.dart';
 import 'text_block_meta.dart';
+
+enum _InsertableComponent { title, heading1, heading2, heading3, text, image }
+
+String _labelForInsertable(_InsertableComponent kind) {
+  return switch (kind) {
+    _InsertableComponent.title => metaForTextVariant(
+      TextBlockVariant.title,
+    ).label,
+    _InsertableComponent.heading1 => metaForTextVariant(
+      TextBlockVariant.heading1,
+    ).label,
+    _InsertableComponent.heading2 => metaForTextVariant(
+      TextBlockVariant.heading2,
+    ).label,
+    _InsertableComponent.heading3 => metaForTextVariant(
+      TextBlockVariant.heading3,
+    ).label,
+    _InsertableComponent.text => metaForTextVariant(
+      TextBlockVariant.text,
+    ).label,
+    _InsertableComponent.image => 'Image',
+  };
+}
+
+String _formatMaxSize(int bytes) {
+  if (bytes >= 1024 * 1024) {
+    final mb = bytes / (1024 * 1024);
+    final formatted = mb.toStringAsFixed(1);
+    return '${formatted.endsWith('.0') ? formatted.substring(0, formatted.length - 2) : formatted} MB';
+  }
+  if (bytes >= 1024) {
+    return '${(bytes / 1024).round()} KB';
+  }
+  return '$bytes B';
+}
 
 /// Interactive Flutter stack editor for `d-editor`.
 ///
 /// Each component renders content only; all block controls live in a floating
 /// menu bar anchored to the top-left of the component when it is focused.
 class DEditorView extends StatefulWidget {
-  const DEditorView({required this.document, this.onChanged, super.key});
+  const DEditorView({
+    required this.document,
+    this.onChanged,
+    this.imageConfig,
+    super.key,
+  });
 
   final DocumentEnvelopeV1 document;
   final ValueChanged<DocumentEnvelopeV1>? onChanged;
+  final DEditorImageConfig? imageConfig;
 
   @override
   State<DEditorView> createState() => _DEditorViewState();
@@ -19,6 +63,8 @@ class DEditorView extends StatefulWidget {
 
 class _DEditorViewState extends State<DEditorView> {
   final Map<String, TextEditingController> _controllers =
+      <String, TextEditingController>{};
+  final Map<String, TextEditingController> _altControllers =
       <String, TextEditingController>{};
   final Map<String, FocusNode> _focusNodes = <String, FocusNode>{};
   final Map<String, VoidCallback> _focusListeners = <String, VoidCallback>{};
@@ -56,52 +102,88 @@ class _DEditorViewState extends State<DEditorView> {
       controller.dispose();
     }
     _controllers.clear();
+    for (final controller in _altControllers.values) {
+      controller.dispose();
+    }
+    _altControllers.clear();
     super.dispose();
   }
 
-  void _syncBlockResources(DocumentEnvelopeV1 doc) {
-    final activeIds = <String>{};
-    for (final block in doc.blocks) {
-      if (block is TextLikeBlock) {
-        activeIds.add(block.id);
-
-        final existingController = _controllers[block.id];
-        if (existingController == null) {
-          _controllers[block.id] = TextEditingController(text: block.text);
-        } else if (existingController.text != block.text) {
-          existingController.value = existingController.value.copyWith(
-            text: block.text,
-            selection: TextSelection.collapsed(offset: block.text.length),
-            composing: TextRange.empty,
-          );
-        }
-
-        if (!_focusNodes.containsKey(block.id)) {
-          final node = FocusNode(debugLabel: 'd-editor-block-${block.id}');
-          void listener() {
-            if (!mounted) {
-              return;
-            }
-            if (node.hasFocus && _focusedBlockId != block.id) {
-              setState(() {
-                _focusedBlockId = block.id;
-                _openSlotIndex = null;
-              });
-            }
-          }
-
-          node.addListener(listener);
-          _focusNodes[block.id] = node;
-          _focusListeners[block.id] = listener;
-        }
+  void _ensureFocusNode(String blockId) {
+    if (_focusNodes.containsKey(blockId)) {
+      return;
+    }
+    final node = FocusNode(debugLabel: 'd-editor-block-$blockId');
+    void listener() {
+      if (!mounted) {
+        return;
+      }
+      if (node.hasFocus && _focusedBlockId != blockId) {
+        setState(() {
+          _focusedBlockId = blockId;
+          _openSlotIndex = null;
+        });
       }
     }
 
-    final staleIds = _controllers.keys
-        .where((id) => !activeIds.contains(id))
+    node.addListener(listener);
+    _focusNodes[blockId] = node;
+    _focusListeners[blockId] = listener;
+  }
+
+  void _syncController(
+    Map<String, TextEditingController> map,
+    String blockId,
+    String text,
+  ) {
+    final existing = map[blockId];
+    if (existing == null) {
+      map[blockId] = TextEditingController(text: text);
+    } else if (existing.text != text) {
+      existing.value = existing.value.copyWith(
+        text: text,
+        selection: TextSelection.collapsed(offset: text.length),
+        composing: TextRange.empty,
+      );
+    }
+  }
+
+  void _syncBlockResources(DocumentEnvelopeV1 doc) {
+    final activeTextIds = <String>{};
+    final activeImageIds = <String>{};
+    final activeAllIds = <String>{};
+
+    for (final block in doc.blocks) {
+      activeAllIds.add(block.id);
+      _ensureFocusNode(block.id);
+
+      if (block is TextLikeBlock) {
+        activeTextIds.add(block.id);
+        _syncController(_controllers, block.id, block.text);
+      } else if (block is ImageBlock) {
+        activeImageIds.add(block.id);
+        _syncController(_altControllers, block.id, block.alt);
+      }
+    }
+
+    final staleTextIds = _controllers.keys
+        .where((id) => !activeTextIds.contains(id))
         .toList();
-    for (final id in staleIds) {
+    for (final id in staleTextIds) {
       _controllers.remove(id)?.dispose();
+    }
+
+    final staleImageIds = _altControllers.keys
+        .where((id) => !activeImageIds.contains(id))
+        .toList();
+    for (final id in staleImageIds) {
+      _altControllers.remove(id)?.dispose();
+    }
+
+    final staleFocusIds = _focusNodes.keys
+        .where((id) => !activeAllIds.contains(id))
+        .toList();
+    for (final id in staleFocusIds) {
       final listener = _focusListeners.remove(id);
       final node = _focusNodes.remove(id);
       if (node != null) {
@@ -119,13 +201,35 @@ class _DEditorViewState extends State<DEditorView> {
     });
   }
 
-  void _handleInsert(int index, TextBlockVariant variant) {
+  void _handleInsert(int index, _InsertableComponent kind) {
     final callback = widget.onChanged;
     if (callback == null) {
       return;
     }
     final nextId = generateNextBlockId(widget.document);
-    final nextBlock = createBlockFromVariant(nextId, variant);
+    final EditorBlock nextBlock = switch (kind) {
+      _InsertableComponent.title => createBlockFromVariant(
+        nextId,
+        TextBlockVariant.title,
+      ),
+      _InsertableComponent.heading1 => createBlockFromVariant(
+        nextId,
+        TextBlockVariant.heading1,
+      ),
+      _InsertableComponent.heading2 => createBlockFromVariant(
+        nextId,
+        TextBlockVariant.heading2,
+      ),
+      _InsertableComponent.heading3 => createBlockFromVariant(
+        nextId,
+        TextBlockVariant.heading3,
+      ),
+      _InsertableComponent.text => createBlockFromVariant(
+        nextId,
+        TextBlockVariant.text,
+      ),
+      _InsertableComponent.image => createImageBlock(nextId),
+    };
     final nextDoc = insertBlock(widget.document, nextBlock, index: index);
     setState(() {
       _openSlotIndex = null;
@@ -140,11 +244,22 @@ class _DEditorViewState extends State<DEditorView> {
     });
   }
 
+  void _handleFocusBlock(String blockId) {
+    if (_focusedBlockId != blockId || _openSlotIndex != null) {
+      setState(() {
+        _focusedBlockId = blockId;
+        _openSlotIndex = null;
+      });
+    }
+    _focusNodes[blockId]?.requestFocus();
+  }
+
   void _handleDismissFocus(String blockId) {
     if (_focusedBlockId != blockId) {
       return;
     }
     _focusNodes[blockId]?.unfocus();
+    FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
       _focusedBlockId = null;
     });
@@ -170,6 +285,20 @@ class _DEditorViewState extends State<DEditorView> {
       }
       _focusNodes[blockId]?.requestFocus();
     });
+  }
+
+  void _handleImageChanged(String blockId, {String? src, String? alt}) {
+    final callback = widget.onChanged;
+    if (callback == null) {
+      return;
+    }
+    final exists = widget.document.blocks.any(
+      (block) => block.id == blockId && block is ImageBlock,
+    );
+    if (!exists) {
+      return;
+    }
+    callback(updateImageBlock(widget.document, blockId, src: src, alt: alt));
   }
 
   void _handleMove(int fromIndex, int toIndex) {
@@ -204,7 +333,7 @@ class _DEditorViewState extends State<DEditorView> {
       explicitChildNodes: true,
       label: 'd-editor:${doc.id}',
       child: Padding(
-        padding: const EdgeInsets.only(top: 40),
+        padding: const EdgeInsets.only(top: 48),
         child: Column(
           key: ValueKey<String>('d-editor-${doc.id}'),
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -251,21 +380,11 @@ class _DEditorViewState extends State<DEditorView> {
               ),
               for (var i = 0; i < doc.blocks.length; i++) ...<Widget>[
                 const SizedBox(height: 6),
-                _EditableBlockItem(
-                  key: ValueKey<String>('d-editor-block-${doc.blocks[i].id}'),
-                  block: doc.blocks[i] as TextLikeBlock,
-                  controller: _controllers[doc.blocks[i].id]!,
-                  focusNode: _focusNodes[doc.blocks[i].id]!,
+                _buildEditableBlock(
+                  block: doc.blocks[i],
                   index: i,
                   total: doc.blocks.length,
-                  isFocused: _focusedBlockId == doc.blocks[i].id,
                   enabled: enabled,
-                  onDismissFocus: () => _handleDismissFocus(doc.blocks[i].id),
-                  onTextChanged: _handleTextChanged,
-                  onVariantChanged: _handleVariantChanged,
-                  onMoveUp: () => _handleMove(i, i - 1),
-                  onMoveDown: () => _handleMove(i, i + 1),
-                  onRemove: () => _handleRemove(doc.blocks[i].id),
                 ),
                 const SizedBox(height: 6),
                 _InsertSlot(
@@ -285,6 +404,52 @@ class _DEditorViewState extends State<DEditorView> {
       ),
     );
   }
+
+  Widget _buildEditableBlock({
+    required EditorBlock block,
+    required int index,
+    required int total,
+    required bool enabled,
+  }) {
+    if (block is ImageBlock) {
+      return _EditableImageBlockItem(
+        key: ValueKey<String>('d-editor-block-${block.id}'),
+        block: block,
+        altController: _altControllers[block.id]!,
+        focusNode: _focusNodes[block.id]!,
+        index: index,
+        total: total,
+        isFocused: _focusedBlockId == block.id,
+        enabled: enabled,
+        imageConfig: widget.imageConfig,
+        onFocus: () => _handleFocusBlock(block.id),
+        onDismissFocus: () => _handleDismissFocus(block.id),
+        onImageChanged: ({String? src, String? alt}) =>
+            _handleImageChanged(block.id, src: src, alt: alt),
+        onMoveUp: () => _handleMove(index, index - 1),
+        onMoveDown: () => _handleMove(index, index + 1),
+        onRemove: () => _handleRemove(block.id),
+      );
+    }
+
+    final textBlock = block as TextLikeBlock;
+    return _EditableTextBlockItem(
+      key: ValueKey<String>('d-editor-block-${textBlock.id}'),
+      block: textBlock,
+      controller: _controllers[textBlock.id]!,
+      focusNode: _focusNodes[textBlock.id]!,
+      index: index,
+      total: total,
+      isFocused: _focusedBlockId == textBlock.id,
+      enabled: enabled,
+      onDismissFocus: () => _handleDismissFocus(textBlock.id),
+      onTextChanged: _handleTextChanged,
+      onVariantChanged: _handleVariantChanged,
+      onMoveUp: () => _handleMove(index, index - 1),
+      onMoveDown: () => _handleMove(index, index + 1),
+      onRemove: () => _handleRemove(textBlock.id),
+    );
+  }
 }
 
 class _InsertSlot extends StatelessWidget {
@@ -302,7 +467,7 @@ class _InsertSlot extends StatelessWidget {
   final bool isOpen;
   final bool enabled;
   final ValueChanged<int> onToggle;
-  final void Function(int index, TextBlockVariant variant) onSelect;
+  final void Function(int index, _InsertableComponent kind) onSelect;
 
   @override
   Widget build(BuildContext context) {
@@ -356,14 +521,14 @@ class _InsertSlot extends StatelessWidget {
               spacing: 8,
               runSpacing: 8,
               alignment: WrapAlignment.center,
-              children: TextBlockVariant.values
+              children: _InsertableComponent.values
                   .map(
-                    (variant) => FilledButton.tonal(
+                    (kind) => FilledButton.tonal(
                       key: ValueKey<String>(
-                        'd-editor-picker-$index-${variant.name}',
+                        'd-editor-picker-$index-${kind.name}',
                       ),
-                      onPressed: () => onSelect(index, variant),
-                      child: Text(metaForTextVariant(variant).label),
+                      onPressed: () => onSelect(index, kind),
+                      child: Text(_labelForInsertable(kind)),
                     ),
                   )
                   .toList(growable: false),
@@ -375,8 +540,8 @@ class _InsertSlot extends StatelessWidget {
   }
 }
 
-class _EditableBlockItem extends StatefulWidget {
-  const _EditableBlockItem({
+class _EditableTextBlockItem extends StatefulWidget {
+  const _EditableTextBlockItem({
     required this.block,
     required this.controller,
     required this.focusNode,
@@ -409,10 +574,10 @@ class _EditableBlockItem extends StatefulWidget {
   final VoidCallback onRemove;
 
   @override
-  State<_EditableBlockItem> createState() => _EditableBlockItemState();
+  State<_EditableTextBlockItem> createState() => _EditableTextBlockItemState();
 }
 
-class _EditableBlockItemState extends State<_EditableBlockItem> {
+class _EditableTextBlockItemState extends State<_EditableTextBlockItem> {
   final LayerLink _layerLink = LayerLink();
   final OverlayPortalController _overlayController = OverlayPortalController();
   bool _isTypeMenuOpen = false;
@@ -426,7 +591,7 @@ class _EditableBlockItemState extends State<_EditableBlockItem> {
   }
 
   @override
-  void didUpdateWidget(covariant _EditableBlockItem oldWidget) {
+  void didUpdateWidget(covariant _EditableTextBlockItem oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.isFocused != widget.isFocused) {
       _scheduleOverlaySync();
@@ -465,7 +630,7 @@ class _EditableBlockItemState extends State<_EditableBlockItem> {
             offset: const Offset(0, -6),
             child: TapRegion(
               groupId: _tapGroupId,
-              child: _FloatingBlockMenuBar(
+              child: _FloatingTextMenuBar(
                 blockId: widget.block.id,
                 variant: variant,
                 label: meta.label,
@@ -533,8 +698,436 @@ class _EditableBlockItemState extends State<_EditableBlockItem> {
   }
 }
 
-class _FloatingBlockMenuBar extends StatelessWidget {
-  const _FloatingBlockMenuBar({
+class _EditableImageBlockItem extends StatefulWidget {
+  const _EditableImageBlockItem({
+    required this.block,
+    required this.altController,
+    required this.focusNode,
+    required this.index,
+    required this.total,
+    required this.isFocused,
+    required this.enabled,
+    required this.imageConfig,
+    required this.onFocus,
+    required this.onDismissFocus,
+    required this.onImageChanged,
+    required this.onMoveUp,
+    required this.onMoveDown,
+    required this.onRemove,
+    super.key,
+  });
+
+  final ImageBlock block;
+  final TextEditingController altController;
+  final FocusNode focusNode;
+  final int index;
+  final int total;
+  final bool isFocused;
+  final bool enabled;
+  final DEditorImageConfig? imageConfig;
+  final VoidCallback onFocus;
+  final VoidCallback onDismissFocus;
+  final void Function({String? src, String? alt}) onImageChanged;
+  final VoidCallback onMoveUp;
+  final VoidCallback onMoveDown;
+  final VoidCallback onRemove;
+
+  @override
+  State<_EditableImageBlockItem> createState() =>
+      _EditableImageBlockItemState();
+}
+
+class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
+  final LayerLink _layerLink = LayerLink();
+  final OverlayPortalController _overlayController = OverlayPortalController();
+
+  int _uploadCounter = 0;
+  bool _isUploading = false;
+  double? _uploadProgress;
+  Uint8List? _previewBytes;
+  String? _errorMessage;
+  DEditorPickedImage? _lastPickedImage;
+
+  Object get _tapGroupId => 'd-editor-block-group-${widget.block.id}';
+
+  @override
+  void initState() {
+    super.initState();
+    _scheduleOverlaySync();
+  }
+
+  @override
+  void didUpdateWidget(covariant _EditableImageBlockItem oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.isFocused != widget.isFocused) {
+      _scheduleOverlaySync();
+    }
+  }
+
+  void _scheduleOverlaySync() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) {
+        return;
+      }
+      if (widget.isFocused && !_overlayController.isShowing) {
+        _overlayController.show();
+      } else if (!widget.isFocused && _overlayController.isShowing) {
+        _overlayController.hide();
+      }
+    });
+  }
+
+  void _cancelUpload() {
+    _uploadCounter += 1;
+    setState(() {
+      _isUploading = false;
+      _uploadProgress = null;
+      _previewBytes = null;
+    });
+  }
+
+  Future<void> _pickAndUpload() async {
+    final config = widget.imageConfig;
+    if (config == null || !widget.enabled || _isUploading) {
+      return;
+    }
+    widget.onFocus();
+    final picked = await config.onPickImage(context);
+    if (!mounted || picked == null) {
+      return;
+    }
+    await _uploadPickedImage(picked);
+  }
+
+  Future<void> _uploadPickedImage(DEditorPickedImage picked) async {
+    final config = widget.imageConfig;
+    if (config == null || !widget.enabled) {
+      return;
+    }
+
+    final maxBytes = config.maxSizeBytes;
+    if (maxBytes != null && picked.bytes.lengthInBytes > maxBytes) {
+      setState(() {
+        _isUploading = false;
+        _uploadProgress = null;
+        _previewBytes = null;
+        _lastPickedImage = null;
+        _errorMessage =
+            'Image exceeds maximum size (${_formatMaxSize(maxBytes)}).';
+      });
+      return;
+    }
+
+    final runId = ++_uploadCounter;
+    setState(() {
+      _isUploading = true;
+      _uploadProgress = null;
+      _previewBytes = picked.bytes;
+      _errorMessage = null;
+      _lastPickedImage = picked;
+    });
+
+    try {
+      final result = await config.onUploadImage(
+        picked,
+        blockId: widget.block.id,
+        onProgress: (progress) {
+          if (!mounted || runId != _uploadCounter) {
+            return;
+          }
+          setState(() {
+            _uploadProgress = progress.clamp(0.0, 1.0);
+          });
+        },
+      );
+
+      if (!mounted || runId != _uploadCounter) {
+        return;
+      }
+
+      if (!isSafeImageSrc(result.src)) {
+        throw const FormatException(
+          'Upload callback must return a valid http(s), relative, or data:image URL.',
+        );
+      }
+
+      final nextAlt = widget.block.alt.isEmpty ? result.alt : null;
+      setState(() {
+        _isUploading = false;
+        _uploadProgress = null;
+        _previewBytes = null;
+        _errorMessage = null;
+        _lastPickedImage = null;
+      });
+      widget.onImageChanged(src: result.src, alt: nextAlt);
+    } on Object catch (error) {
+      if (!mounted || runId != _uploadCounter) {
+        return;
+      }
+      setState(() {
+        _isUploading = false;
+        _uploadProgress = null;
+        _previewBytes = null;
+        _errorMessage = error.toString();
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final hasUploadConfig = widget.imageConfig != null;
+    final hasSafePersistedSrc = isSafeImageSrc(widget.block.src);
+    final hasInvalidPersistedSrc =
+        widget.block.src.trim().isNotEmpty && !hasSafePersistedSrc;
+    final hasImage = _previewBytes != null || hasSafePersistedSrc;
+
+    return OverlayPortal(
+      controller: _overlayController,
+      overlayChildBuilder: (overlayContext) {
+        return Positioned(
+          left: 0,
+          top: 0,
+          child: CompositedTransformFollower(
+            link: _layerLink,
+            showWhenUnlinked: false,
+            followerAnchor: Alignment.bottomLeft,
+            offset: const Offset(0, -6),
+            child: TapRegion(
+              groupId: _tapGroupId,
+              child: _FloatingImageMenuBar(
+                blockId: widget.block.id,
+                altController: widget.altController,
+                hasImage: hasImage,
+                isUploading: _isUploading,
+                canUpload: widget.enabled && hasUploadConfig && !_isUploading,
+                hasUploadConfig: hasUploadConfig,
+                index: widget.index,
+                total: widget.total,
+                enabled: widget.enabled,
+                onUploadPressed: _pickAndUpload,
+                onAltChanged: (nextAlt) => widget.onImageChanged(alt: nextAlt),
+                onMoveUp: widget.onMoveUp,
+                onMoveDown: widget.onMoveDown,
+                onRemove: () {
+                  _cancelUpload();
+                  widget.onRemove();
+                },
+              ),
+            ),
+          ),
+        );
+      },
+      child: CompositedTransformTarget(
+        link: _layerLink,
+        child: TapRegion(
+          groupId: _tapGroupId,
+          onTapOutside: (_) {
+            if (widget.isFocused) {
+              widget.onDismissFocus();
+            }
+          },
+          child: Focus(
+            focusNode: widget.focusNode,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: widget.onFocus,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(8),
+                  color: widget.isFocused
+                      ? theme.colorScheme.surfaceContainerLowest
+                      : Colors.transparent,
+                  border: Border.all(
+                    color: widget.isFocused
+                        ? theme.colorScheme.outline
+                        : Colors.transparent,
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    if (_previewBytes != null)
+                      _buildImageFrame(
+                        theme: theme,
+                        child: Opacity(
+                          opacity: _isUploading ? 0.6 : 1,
+                          child: Image.memory(
+                            _previewBytes!,
+                            key: ValueKey<String>(
+                              'd-editor-image-preview-${widget.block.id}',
+                            ),
+                            fit: BoxFit.contain,
+                          ),
+                        ),
+                      )
+                    else if (hasSafePersistedSrc)
+                      _buildImageFrame(
+                        theme: theme,
+                        child: buildSafeEditorImage(
+                          src: widget.block.src,
+                          alt: widget.block.alt,
+                          imageKey: ValueKey<String>(
+                            'd-editor-image-preview-${widget.block.id}',
+                          ),
+                          fallbackBuilder: (context) => _buildPlaceholder(
+                            theme: theme,
+                            message: 'Image could not be loaded.',
+                            showChooseButton: hasUploadConfig && widget.enabled,
+                          ),
+                        ),
+                      )
+                    else
+                      _buildPlaceholder(
+                        theme: theme,
+                        message: hasInvalidPersistedSrc
+                            ? 'Unsupported image URL.'
+                            : hasUploadConfig
+                            ? 'Choose an image to upload.'
+                            : 'Image upload is not configured.',
+                        showChooseButton: hasUploadConfig && widget.enabled,
+                      ),
+                    if (_errorMessage != null) ...<Widget>[
+                      const SizedBox(height: 8),
+                      Container(
+                        key: ValueKey<String>(
+                          'd-editor-image-error-${widget.block.id}',
+                        ),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(6),
+                          color: theme.colorScheme.errorContainer,
+                        ),
+                        child: Row(
+                          children: <Widget>[
+                            Expanded(
+                              child: Text(
+                                _errorMessage!,
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: theme.colorScheme.onErrorContainer,
+                                ),
+                              ),
+                            ),
+                            if (_lastPickedImage != null &&
+                                widget.enabled &&
+                                hasUploadConfig)
+                              TextButton(
+                                key: ValueKey<String>(
+                                  'd-editor-image-retry-${widget.block.id}',
+                                ),
+                                onPressed: () {
+                                  final last = _lastPickedImage;
+                                  if (last != null) {
+                                    _uploadPickedImage(last);
+                                  }
+                                },
+                                child: const Text('Retry'),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildImageFrame({required ThemeData theme, required Widget child}) {
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(6),
+      child: Stack(
+        alignment: Alignment.center,
+        children: <Widget>[
+          child,
+          if (_isUploading)
+            Positioned.fill(
+              child: Container(
+                key: ValueKey<String>(
+                  'd-editor-image-uploading-${widget.block.id}',
+                ),
+                color: Colors.black.withValues(alpha: 0.45),
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: <Widget>[
+                    SizedBox(
+                      width: 180,
+                      child: LinearProgressIndicator(value: _uploadProgress),
+                    ),
+                    const SizedBox(height: 8),
+                    OutlinedButton(
+                      onPressed: _cancelUpload,
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.white,
+                        side: const BorderSide(color: Colors.white70),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      child: const Text('Cancel'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPlaceholder({
+    required ThemeData theme,
+    required String message,
+    required bool showChooseButton,
+  }) {
+    return Container(
+      key: ValueKey<String>('d-editor-image-placeholder-${widget.block.id}'),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: theme.colorScheme.outlineVariant),
+        color: theme.colorScheme.surfaceContainerLowest,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Icon(
+            Icons.image_outlined,
+            size: 28,
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+          const SizedBox(height: 6),
+          Text(
+            message,
+            textAlign: TextAlign.center,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+          if (showChooseButton) ...<Widget>[
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+              key: ValueKey<String>('d-editor-image-choose-${widget.block.id}'),
+              onPressed: _isUploading ? null : _pickAndUpload,
+              icon: const Icon(Icons.upload_outlined, size: 16),
+              label: const Text('Choose image'),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _FloatingTextMenuBar extends StatelessWidget {
+  const _FloatingTextMenuBar({
     required this.blockId,
     required this.variant,
     required this.label,
@@ -617,34 +1210,201 @@ class _FloatingBlockMenuBar extends StatelessWidget {
                 color: theme.colorScheme.outlineVariant,
               ),
             ),
-            IconButton(
-              key: ValueKey<String>('d-editor-move-up-$blockId'),
-              tooltip: 'Move $label up',
-              visualDensity: VisualDensity.compact,
-              icon: const Icon(Icons.arrow_upward, size: 16),
-              onPressed: enabled && index > 0 ? onMoveUp : null,
-            ),
-            IconButton(
-              key: ValueKey<String>('d-editor-move-down-$blockId'),
-              tooltip: 'Move $label down',
-              visualDensity: VisualDensity.compact,
-              icon: const Icon(Icons.arrow_downward, size: 16),
-              onPressed: enabled && index < total - 1 ? onMoveDown : null,
-            ),
-            IconButton(
-              key: ValueKey<String>('d-editor-remove-$blockId'),
-              tooltip: 'Remove $label',
-              visualDensity: VisualDensity.compact,
-              icon: Icon(
-                Icons.delete_outline,
-                size: 16,
-                color: enabled ? theme.colorScheme.error : null,
-              ),
-              onPressed: enabled ? onRemove : null,
+            _BlockOrderButtons(
+              blockId: blockId,
+              label: label,
+              index: index,
+              total: total,
+              enabled: enabled,
+              onMoveUp: onMoveUp,
+              onMoveDown: onMoveDown,
+              onRemove: onRemove,
             ),
           ],
         ),
       ),
+    );
+  }
+}
+
+class _FloatingImageMenuBar extends StatelessWidget {
+  const _FloatingImageMenuBar({
+    required this.blockId,
+    required this.altController,
+    required this.hasImage,
+    required this.isUploading,
+    required this.canUpload,
+    required this.hasUploadConfig,
+    required this.index,
+    required this.total,
+    required this.enabled,
+    required this.onUploadPressed,
+    required this.onAltChanged,
+    required this.onMoveUp,
+    required this.onMoveDown,
+    required this.onRemove,
+  });
+
+  final String blockId;
+  final TextEditingController altController;
+  final bool hasImage;
+  final bool isUploading;
+  final bool canUpload;
+  final bool hasUploadConfig;
+  final int index;
+  final int total;
+  final bool enabled;
+  final VoidCallback onUploadPressed;
+  final ValueChanged<String> onAltChanged;
+  final VoidCallback onMoveUp;
+  final VoidCallback onMoveDown;
+  final VoidCallback onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final uploadLabel = isUploading
+        ? 'Uploading…'
+        : hasImage
+        ? 'Replace'
+        : 'Upload';
+
+    return Material(
+      key: ValueKey<String>('d-editor-floating-menu-$blockId'),
+      elevation: 4,
+      color: theme.colorScheme.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(8),
+        side: BorderSide(color: theme.colorScheme.outlineVariant),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Tooltip(
+              message: hasUploadConfig
+                  ? '$uploadLabel image'
+                  : 'Provide imageConfig to enable image uploads',
+              child: FilledButton.tonalIcon(
+                key: ValueKey<String>('d-editor-image-upload-$blockId'),
+                onPressed: canUpload ? onUploadPressed : null,
+                icon: const Icon(Icons.upload_outlined, size: 15),
+                label: Text(uploadLabel),
+                style: FilledButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  textStyle: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ),
+            SizedBox(
+              height: 18,
+              child: VerticalDivider(
+                width: 10,
+                color: theme.colorScheme.outlineVariant,
+              ),
+            ),
+            SizedBox(
+              width: 140,
+              child: TextField(
+                key: ValueKey<String>('d-editor-image-alt-$blockId'),
+                controller: altController,
+                enabled: enabled,
+                style: theme.textTheme.bodySmall,
+                decoration: const InputDecoration(
+                  hintText: 'Alt text…',
+                  isDense: true,
+                  contentPadding: EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 6,
+                  ),
+                  border: OutlineInputBorder(),
+                ),
+                onTapOutside: (_) {},
+                onChanged: onAltChanged,
+              ),
+            ),
+            SizedBox(
+              height: 18,
+              child: VerticalDivider(
+                width: 10,
+                color: theme.colorScheme.outlineVariant,
+              ),
+            ),
+            _BlockOrderButtons(
+              blockId: blockId,
+              label: 'Image',
+              index: index,
+              total: total,
+              enabled: enabled,
+              onMoveUp: onMoveUp,
+              onMoveDown: onMoveDown,
+              onRemove: onRemove,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _BlockOrderButtons extends StatelessWidget {
+  const _BlockOrderButtons({
+    required this.blockId,
+    required this.label,
+    required this.index,
+    required this.total,
+    required this.enabled,
+    required this.onMoveUp,
+    required this.onMoveDown,
+    required this.onRemove,
+  });
+
+  final String blockId;
+  final String label;
+  final int index;
+  final int total;
+  final bool enabled;
+  final VoidCallback onMoveUp;
+  final VoidCallback onMoveDown;
+  final VoidCallback onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        IconButton(
+          key: ValueKey<String>('d-editor-move-up-$blockId'),
+          tooltip: 'Move $label up',
+          visualDensity: VisualDensity.compact,
+          icon: const Icon(Icons.arrow_upward, size: 16),
+          onPressed: enabled && index > 0 ? onMoveUp : null,
+        ),
+        IconButton(
+          key: ValueKey<String>('d-editor-move-down-$blockId'),
+          tooltip: 'Move $label down',
+          visualDensity: VisualDensity.compact,
+          icon: const Icon(Icons.arrow_downward, size: 16),
+          onPressed: enabled && index < total - 1 ? onMoveDown : null,
+        ),
+        IconButton(
+          key: ValueKey<String>('d-editor-remove-$blockId'),
+          tooltip: 'Remove $label',
+          visualDensity: VisualDensity.compact,
+          icon: Icon(
+            Icons.delete_outline,
+            size: 16,
+            color: enabled ? theme.colorScheme.error : null,
+          ),
+          onPressed: enabled ? onRemove : null,
+        ),
+      ],
     );
   }
 }

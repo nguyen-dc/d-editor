@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "id": "doc_invalid_missing_image_src",
+  "blocks": [
+    {
+      "id": "blk_001",
+      "type": "image",
+      "alt": "Missing src field"
+    }
+  ]
+}

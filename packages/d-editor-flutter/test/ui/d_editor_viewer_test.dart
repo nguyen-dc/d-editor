@@ -67,5 +67,53 @@ void main() {
       );
       expect(find.text('No content yet.'), findsOneWidget);
     });
+
+    testWidgets(
+      'renders image blocks in read-only mode with zero editing controls and blocks unsafe URLs',
+      (tester) async {
+        const pngDataUri =
+            'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+
+        var doc = createEmptyDocument('doc_viewer_img');
+        doc = insertBlock(
+          doc,
+          createImageBlock('blk_001', src: pngDataUri, alt: 'Read-only image'),
+        );
+        doc = insertBlock(
+          doc,
+          createImageBlock(
+            'blk_002',
+            src: 'javascript:alert(1)',
+            alt: 'Unsafe URL fallback',
+          ),
+        );
+
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: DEditorViewer(document: doc),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-viewer-image-blk_001')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(
+            const ValueKey<String>('d-editor-viewer-image-empty-blk_002'),
+          ),
+          findsOneWidget,
+        );
+        expect(find.text('Unsafe URL fallback'), findsOneWidget);
+
+        // Strictly read-only: zero editing controls
+        expect(find.byType(TextField), findsNothing);
+        expect(find.byType(EditableText), findsNothing);
+        expect(find.byType(IconButton), findsNothing);
+        expect(find.byType(OutlinedButton), findsNothing);
+      },
+    );
   });
 }

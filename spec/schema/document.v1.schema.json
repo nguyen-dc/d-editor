@@ -31,7 +31,8 @@
       "oneOf": [
         { "$ref": "#/$defs/titleBlock" },
         { "$ref": "#/$defs/headingBlock" },
-        { "$ref": "#/$defs/textBlock" }
+        { "$ref": "#/$defs/textBlock" },
+        { "$ref": "#/$defs/imageBlock" }
       ]
     },
     "titleBlock": {
@@ -102,6 +103,32 @@
         "text": {
           "type": "string",
           "description": "Plain text content (may include line breaks)."
+        }
+      }
+    },
+    "imageBlock": {
+      "type": "object",
+      "description": "Image block referencing an uploaded media URL with accessible alternative text.",
+      "required": ["id", "type", "src", "alt"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Unique non-empty identifier for the block."
+        },
+        "type": {
+          "type": "string",
+          "const": "image",
+          "description": "Block type discriminator for image blocks."
+        },
+        "src": {
+          "type": "string",
+          "description": "URL or media source of the image (empty string when unset)."
+        },
+        "alt": {
+          "type": "string",
+          "description": "Accessible alternative text describing the image."
         }
       }
     }

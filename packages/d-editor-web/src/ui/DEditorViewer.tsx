@@ -1,9 +1,11 @@
 import type { CSSProperties, ReactElement } from 'react';
 import {
   getTextBlockVariant,
+  isImageBlock,
   type DocumentEnvelopeV1,
   type EditorBlock,
 } from '../core/index.js';
+import { isSafeImageSrc } from './imageUpload.js';
 import { TEXT_BLOCK_VARIANT_META } from './textBlockMeta.js';
 
 export interface DEditorViewerProps {
@@ -12,7 +14,53 @@ export interface DEditorViewerProps {
   readonly emptyMessage?: string;
 }
 
-function renderReadOnlyBlock(block: EditorBlock): ReactElement {
+function renderReadOnlyBlock(
+  block: EditorBlock,
+  isFirstImage: boolean,
+): ReactElement {
+  if (isImageBlock(block)) {
+    const safeSrc = isSafeImageSrc(block.src) ? block.src : null;
+    return (
+      <figure
+        key={block.id}
+        data-d-editor-viewer-block=""
+        data-block-id={block.id}
+        data-block-type="image"
+        data-image-empty={safeSrc === null ? 'true' : undefined}
+        style={{ margin: 0 }}
+      >
+        {safeSrc !== null ? (
+          <img
+            src={safeSrc}
+            alt={block.alt}
+            loading={isFirstImage ? undefined : 'lazy'}
+            decoding="async"
+            style={{
+              display: 'block',
+              maxWidth: '100%',
+              height: 'auto',
+              borderRadius: '8px',
+            }}
+          />
+        ) : (
+          <div
+            style={{
+              padding: '20px 16px',
+              borderRadius: '8px',
+              border: '1px dashed #cbd5e1',
+              backgroundColor: '#f8fafc',
+              color: '#64748b',
+              fontSize: '0.875rem',
+              textAlign: 'center',
+            }}
+          >
+            {block.alt.length > 0 ? block.alt : 'No image available.'}
+          </div>
+        )}
+      </figure>
+    );
+  }
+
   const variant = getTextBlockVariant(block);
   const meta = TEXT_BLOCK_VARIANT_META[variant];
   const baseStyle: CSSProperties = {
@@ -89,6 +137,8 @@ export function DEditorViewer({
   className,
   emptyMessage,
 }: DEditorViewerProps): ReactElement {
+  let seenFirstImage = false;
+
   return (
     <article
       data-d-editor-viewer=""
@@ -113,7 +163,13 @@ export function DEditorViewer({
           </p>
         ) : null
       ) : (
-        document.blocks.map(renderReadOnlyBlock)
+        document.blocks.map((block) => {
+          const isFirstImage = isImageBlock(block) && !seenFirstImage;
+          if (isFirstImage) {
+            seenFirstImage = true;
+          }
+          return renderReadOnlyBlock(block, isFirstImage);
+        })
       )}
     </article>
   );

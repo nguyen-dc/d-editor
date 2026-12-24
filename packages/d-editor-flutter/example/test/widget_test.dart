@@ -5,12 +5,22 @@ import 'package:d_editor_example/main.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+FixturePreset _presetByFile(String fileName) {
+  return validFixturePresets.firstWhere(
+    (preset) => preset.fileName == fileName,
+  );
+}
+
 void main() {
   testWidgets(
     'EditorSandboxShell loads text-blocks fixture, switches to Read-Only mode, and opens JSON drawer',
     (tester) async {
       await tester.pumpWidget(
-        MaterialApp(home: EditorSandboxShell(preset: validFixturePresets.last)),
+        MaterialApp(
+          home: EditorSandboxShell(
+            preset: _presetByFile('text-blocks.v1.json'),
+          ),
+        ),
       );
       await tester.pumpAndSettle();
 
@@ -25,6 +35,41 @@ void main() {
       expect(find.byType(DEditorViewer), findsOneWidget);
       expect(find.text('Getting Started with d-editor'), findsOneWidget);
       expect(find.text('Overview'), findsOneWidget);
+
+      // Verify JSON drawer parity indicator
+      await tester.tap(
+        find.byKey(const ValueKey<String>('toggle-json-drawer')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Serialized JSON'), findsOneWidget);
+      expect(find.text('Parity OK'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'EditorSandboxShell loads image-blocks fixture, switches to Read-Only mode, and verifies JSON drawer parity',
+    (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: EditorSandboxShell(
+            preset: _presetByFile('image-blocks.v1.json'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('id: doc_image_stack_001'), findsOneWidget);
+      expect(find.text('blocks: 5'), findsOneWidget);
+      expect(find.byType(DEditorView), findsOneWidget);
+
+      // Switch to separate Read-Only viewer mode
+      await tester.tap(find.text('Read-Only'));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(DEditorViewer), findsOneWidget);
+      expect(find.text('Visual Field Notes'), findsOneWidget);
+      expect(find.text('Draft Image Placeholder'), findsOneWidget);
 
       // Verify JSON drawer parity indicator
       await tester.tap(
