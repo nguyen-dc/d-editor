@@ -31,10 +31,7 @@ class _EditorTestHostState extends State<_EditorTestHost> {
                 key: const ValueKey<String>('outside-tap-target'),
                 behavior: HitTestBehavior.opaque,
                 onTap: () {},
-                child: const SizedBox(
-                  height: 32,
-                  width: double.infinity,
-                ),
+                child: const SizedBox(height: 32, width: double.infinity),
               ),
               DEditorView(
                 document: _doc,
@@ -57,9 +54,7 @@ void main() {
 
       await tester.pumpWidget(
         MaterialApp(
-          home: Scaffold(
-            body: DEditorView(document: doc),
-          ),
+          home: Scaffold(body: DEditorView(document: doc)),
         ),
       );
 
@@ -67,10 +62,7 @@ void main() {
         find.byKey(const ValueKey<String>('d-editor-doc_widget_001')),
         findsOneWidget,
       );
-      expect(
-        find.bySemanticsLabel('d-editor:doc_widget_001'),
-        findsOneWidget,
-      );
+      expect(find.bySemanticsLabel('d-editor:doc_widget_001'), findsOneWidget);
       expect(
         find.byKey(const ValueKey<String>('d-editor-insert-trigger-0')),
         findsOneWidget,
