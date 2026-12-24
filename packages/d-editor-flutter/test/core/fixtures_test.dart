@@ -19,12 +19,13 @@ Directory _resolveSpecFixturesDir() {
 }
 
 List<File> _listJsonFiles(Directory dir) {
-  final files = dir
-      .listSync()
-      .whereType<File>()
-      .where((file) => file.path.endsWith('.json'))
-      .toList()
-    ..sort((a, b) => a.path.compareTo(b.path));
+  final files =
+      dir
+          .listSync()
+          .whereType<File>()
+          .where((file) => file.path.endsWith('.json'))
+          .toList()
+        ..sort((a, b) => a.path.compareTo(b.path));
   return files;
 }
 

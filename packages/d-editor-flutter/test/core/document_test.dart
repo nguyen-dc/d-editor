@@ -2,8 +2,7 @@ import 'package:d_editor/core.dart';
 import 'package:test/test.dart';
 
 void main() {
-  group('d-editor-flutter core document serialization and stack operations',
-      () {
+  group('d-editor-flutter core document serialization and stack operations', () {
     test('creates an empty v1 document envelope', () {
       final doc = createEmptyDocument('doc_123');
       expect(doc.schemaVersion, equals(documentSchemaVersion));
@@ -56,41 +55,38 @@ void main() {
       expect(generateNextBlockId(doc), equals('blk_005'));
     });
 
-    test(
-      'converts freely between Title, Heading (1,2,3), and Plain text while preserving text',
-      () {
-        var doc = createEmptyDocument('doc_convert');
-        doc = insertBlock(doc, createTitleBlock('blk_001', 'Editable copy'));
+    test('converts freely between Title, Heading (1,2,3), and Plain text while preserving text', () {
+      var doc = createEmptyDocument('doc_convert');
+      doc = insertBlock(doc, createTitleBlock('blk_001', 'Editable copy'));
 
-        doc = convertTextBlock(doc, 'blk_001', TextBlockVariant.heading1);
-        expect(
-          doc.blocks.first,
-          equals(HeadingBlock(id: 'blk_001', level: 1, text: 'Editable copy')),
-        );
-        expect(
-          getTextBlockVariant(doc.blocks.first as TextLikeBlock),
-          equals(TextBlockVariant.heading1),
-        );
+      doc = convertTextBlock(doc, 'blk_001', TextBlockVariant.heading1);
+      expect(
+        doc.blocks.first,
+        equals(HeadingBlock(id: 'blk_001', level: 1, text: 'Editable copy')),
+      );
+      expect(
+        getTextBlockVariant(doc.blocks.first as TextLikeBlock),
+        equals(TextBlockVariant.heading1),
+      );
 
-        doc = convertTextBlock(doc, 'blk_001', TextBlockVariant.heading3);
-        expect(
-          doc.blocks.first,
-          equals(HeadingBlock(id: 'blk_001', level: 3, text: 'Editable copy')),
-        );
+      doc = convertTextBlock(doc, 'blk_001', TextBlockVariant.heading3);
+      expect(
+        doc.blocks.first,
+        equals(HeadingBlock(id: 'blk_001', level: 3, text: 'Editable copy')),
+      );
 
-        doc = convertTextBlock(doc, 'blk_001', TextBlockVariant.text);
-        expect(
-          doc.blocks.first,
-          equals(TextBlock(id: 'blk_001', text: 'Editable copy')),
-        );
+      doc = convertTextBlock(doc, 'blk_001', TextBlockVariant.text);
+      expect(
+        doc.blocks.first,
+        equals(TextBlock(id: 'blk_001', text: 'Editable copy')),
+      );
 
-        doc = convertTextBlock(doc, 'blk_001', TextBlockVariant.title);
-        expect(
-          doc.blocks.first,
-          equals(TitleBlock(id: 'blk_001', text: 'Editable copy')),
-        );
-      },
-    );
+      doc = convertTextBlock(doc, 'blk_001', TextBlockVariant.title);
+      expect(
+        doc.blocks.first,
+        equals(TitleBlock(id: 'blk_001', text: 'Editable copy')),
+      );
+    });
 
     test('updates text content, moves blocks, and removes blocks', () {
       var doc = createEmptyDocument('doc_ops');
@@ -144,50 +140,47 @@ void main() {
       );
     });
 
-    test(
-      'rejects unknown properties, invalid heading levels, and duplicate block IDs',
-      () {
-        expect(
-          () => parseDocument(<String, Object?>{
-            'schemaVersion': 1,
-            'id': 'doc_extra_block_key',
-            'blocks': <Object?>[
-              <String, Object?>{
-                'id': 'blk_1',
-                'type': 'text',
-                'text': 'hi',
-                'extra': 123,
-              },
-            ],
-          }),
-          throwsA(isA<DocumentValidationException>()),
-        );
+    test('rejects unknown properties, invalid heading levels, and duplicate block IDs', () {
+      expect(
+        () => parseDocument(<String, Object?>{
+          'schemaVersion': 1,
+          'id': 'doc_extra_block_key',
+          'blocks': <Object?>[
+            <String, Object?>{
+              'id': 'blk_1',
+              'type': 'text',
+              'text': 'hi',
+              'extra': 123,
+            },
+          ],
+        }),
+        throwsA(isA<DocumentValidationException>()),
+      );
 
-        expect(
-          () => parseDocument(<String, Object?>{
-            'schemaVersion': 1,
-            'id': 'doc_bad_heading',
-            'blocks': <Object?>[
-              <String, Object?>{
-                'id': 'blk_1',
-                'type': 'heading',
-                'level': 0,
-                'text': 'hi',
-              },
-            ],
-          }),
-          throwsA(isA<DocumentValidationException>()),
-        );
+      expect(
+        () => parseDocument(<String, Object?>{
+          'schemaVersion': 1,
+          'id': 'doc_bad_heading',
+          'blocks': <Object?>[
+            <String, Object?>{
+              'id': 'blk_1',
+              'type': 'heading',
+              'level': 0,
+              'text': 'hi',
+            },
+          ],
+        }),
+        throwsA(isA<DocumentValidationException>()),
+      );
 
-        final doc = insertBlock(
-          createEmptyDocument('doc_dup'),
-          createTextBlock('blk_1', 'a'),
-        );
-        expect(
-          () => insertBlock(doc, createTitleBlock('blk_1', 'b')),
-          throwsA(isA<DocumentValidationException>()),
-        );
-      },
-    );
+      final doc = insertBlock(
+        createEmptyDocument('doc_dup'),
+        createTextBlock('blk_1', 'a'),
+      );
+      expect(
+        () => insertBlock(doc, createTitleBlock('blk_1', 'b')),
+        throwsA(isA<DocumentValidationException>()),
+      );
+    });
   });
 }

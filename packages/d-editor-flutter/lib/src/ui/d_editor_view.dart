@@ -8,11 +8,7 @@ import 'text_block_meta.dart';
 /// Each component renders content only; all block controls live in a floating
 /// menu bar anchored to the top-left of the component when it is focused.
 class DEditorView extends StatefulWidget {
-  const DEditorView({
-    required this.document,
-    this.onChanged,
-    super.key,
-  });
+  const DEditorView({required this.document, this.onChanged, super.key});
 
   final DocumentEnvelopeV1 document;
   final ValueChanged<DocumentEnvelopeV1>? onChanged;
@@ -101,8 +97,9 @@ class _DEditorViewState extends State<DEditorView> {
       }
     }
 
-    final staleIds =
-        _controllers.keys.where((id) => !activeIds.contains(id)).toList();
+    final staleIds = _controllers.keys
+        .where((id) => !activeIds.contains(id))
+        .toList();
     for (final id in staleIds) {
       _controllers.remove(id)?.dispose();
       final listener = _focusListeners.remove(id);
@@ -273,8 +270,9 @@ class _DEditorViewState extends State<DEditorView> {
                 const SizedBox(height: 6),
                 _InsertSlot(
                   index: i + 1,
-                  positionLabel:
-                      i + 1 == doc.blocks.length ? 'at bottom' : 'between',
+                  positionLabel: i + 1 == doc.blocks.length
+                      ? 'at bottom'
+                      : 'between',
                   isOpen: _openSlotIndex == i + 1,
                   enabled: enabled,
                   onToggle: _toggleSlot,
@@ -405,7 +403,7 @@ class _EditableBlockItem extends StatefulWidget {
   final VoidCallback onDismissFocus;
   final void Function(String blockId, String nextText) onTextChanged;
   final void Function(String blockId, TextBlockVariant nextVariant)
-      onVariantChanged;
+  onVariantChanged;
   final VoidCallback onMoveUp;
   final VoidCallback onMoveDown;
   final VoidCallback onRemove;

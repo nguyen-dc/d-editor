@@ -296,8 +296,8 @@ TextBlockVariant getTextBlockVariant(TextLikeBlock block) {
     HeadingBlock(level: 2) => TextBlockVariant.heading2,
     HeadingBlock(level: 3) => TextBlockVariant.heading3,
     HeadingBlock() => throw const DocumentValidationException(
-        '"block.level" must be integer 1, 2, or 3.',
-      ),
+      '"block.level" must be integer 1, 2, or 3.',
+    ),
     TextBlock() => TextBlockVariant.text,
   };
 }
