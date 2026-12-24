@@ -10,11 +10,118 @@ pnpm add @nguyendc/d-editor
 npm install @nguyendc/d-editor
 ```
 
+- Peer dependency: `react >= 18.0.0` (optional if importing only `@nguyendc/d-editor/core`)
+- No separate CSS import is required.
+
 ## Entrypoints
 
-- `@nguyendc/d-editor` — Full exports (core + UI)
-- `@nguyendc/d-editor/core` — Pure TypeScript core (zero React/DOM dependencies, safe for Node.js & Next.js Server Components)
-- `@nguyendc/d-editor/ui` — React UI components (`DEditor` and read-only `DEditorViewer`)
+| Import path | Contents | Environment |
+| --- | --- | --- |
+| `@nguyendc/d-editor` | Core + UI (`DEditor`, `DEditorViewer`) | React / Next.js |
+| `@nguyendc/d-editor/core` | Pure TypeScript document types, mutations, validation & canonical JSON serialization | Any JS/TS runtime (Node.js, Edge, Server Components, Browser) |
+| `@nguyendc/d-editor/ui` | React UI components (`DEditor`, `DEditorViewer`) | React / Next.js |
+
+## Usage
+
+### 1. Interactive Editor (`DEditor`)
+
+`DEditor` is a controlled React component (`document` + `onChange`). In **Next.js App Router**, render it inside a `'use client'` file because it uses React hooks:
+
+```tsx
+'use client';
+
+import { useState } from 'react';
+import {
+  DEditor,
+  createEmptyDocument,
+  serializeDocument,
+  type DocumentEnvelopeV1,
+} from '@nguyendc/d-editor';
+
+export function PostEditor({ initialDoc }: { initialDoc?: DocumentEnvelopeV1 }) {
+  const [doc, setDoc] = useState<DocumentEnvelopeV1>(
+    () => initialDoc ?? createEmptyDocument('doc_1'),
+  );
+
+  async function handleSave() {
+    const json = serializeDocument(doc);
+    await fetch('/api/posts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: json,
+    });
+  }
+
+  return (
+    <div>
+      <DEditor document={doc} onChange={setDoc} className="my-editor" />
+      <button type="button" onClick={handleSave}>
+        Save
+      </button>
+    </div>
+  );
+}
+```
+
+### 2. Read-Only Viewer (`DEditorViewer` — SSR / Server Component Safe)
+
+`DEditorViewer` renders completed documents with zero editing controls, zero React hooks, and zero browser globals, so it works directly inside **Next.js Server Components**:
+
+```tsx
+import { deserializeDocument } from '@nguyendc/d-editor/core';
+import { DEditorViewer } from '@nguyendc/d-editor/ui';
+
+export default async function PostPage({ rawJson }: { rawJson: string }) {
+  const doc = deserializeDocument(rawJson);
+
+  return (
+    <article>
+      <DEditorViewer
+        document={doc}
+        className="prose"
+        emptyMessage="Nothing here yet."
+      />
+    </article>
+  );
+}
+```
+
+### 3. Backend / API Validation Only (`@nguyendc/d-editor/core`)
+
+Use the pure core subpath in Node.js backends, Next.js Route Handlers, or Server Actions without pulling in React:
+
+```ts
+import {
+  DocumentValidationError,
+  parseDocument,
+  serializeDocument,
+} from '@nguyendc/d-editor/core';
+
+export async function POST(req: Request) {
+  try {
+    const doc = parseDocument(await req.json());
+    const canonicalJson = serializeDocument(doc); // byte-for-byte compatible with Flutter
+    return Response.json({ ok: true, id: doc.id, payload: canonicalJson });
+  } catch (err) {
+    if (err instanceof DocumentValidationError) {
+      return Response.json({ error: err.message }, { status: 400 });
+    }
+    throw err;
+  }
+}
+```
+
+## Component Props
+
+### `DEditorProps`
+- `document: DocumentEnvelopeV1` — Current document state (required).
+- `onChange?: (nextDocument: DocumentEnvelopeV1) => void` — Called whenever blocks are inserted, edited, converted, moved, or removed. Omit to render disabled inputs.
+- `className?: string` — Optional CSS class applied to the root container.
+
+### `DEditorViewerProps`
+- `document: DocumentEnvelopeV1` — Document to render in read-only mode (required).
+- `className?: string` — Optional CSS class applied to the root container.
+- `emptyMessage?: string` — Optional fallback text shown when `document.blocks` is empty.
 
 ## License
 
