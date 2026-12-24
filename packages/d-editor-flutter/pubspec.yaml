@@ -1,17 +1,16 @@
 name: d_editor
-description: Strict Dart/Flutter editor library governed by the shared d-editor document contract.
-version: 0.1.0
+description: >-
+  Strict Dart/Flutter editor library governed by the shared d-editor document
+  contract.
+version: 0.1.1
 publish_to: none
-
 environment:
   sdk: ^3.13.0
-  flutter: ">=3.47.0"
-
+  flutter: '>=3.47.0'
 dependencies:
   flutter:
     sdk: flutter
   material_ui: ^1.14.0
-
 dev_dependencies:
   flutter_lints: ^5.0.0
   flutter_test:
