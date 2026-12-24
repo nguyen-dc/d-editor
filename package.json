@@ -8,11 +8,11 @@
     "pnpm": ">=9.0.0"
   },
   "scripts": {
-    "web:typecheck": "pnpm --filter @nguyen-dc/d-editor run typecheck",
-    "web:build": "pnpm --filter @nguyen-dc/d-editor run build",
-    "web:test": "pnpm --filter @nguyen-dc/d-editor run test",
-    "web:storybook": "pnpm --filter @nguyen-dc/d-editor run storybook",
-    "web:build-storybook": "pnpm --filter @nguyen-dc/d-editor run build-storybook",
+    "web:typecheck": "pnpm --filter @nguyendc/d-editor run typecheck",
+    "web:build": "pnpm --filter @nguyendc/d-editor run build",
+    "web:test": "pnpm --filter @nguyendc/d-editor run test",
+    "web:storybook": "pnpm --filter @nguyendc/d-editor run storybook",
+    "web:build-storybook": "pnpm --filter @nguyendc/d-editor run build-storybook",
     "flutter:analyze": "cd packages/d-editor-flutter && flutter analyze --fatal-infos",
     "flutter:test": "cd packages/d-editor-flutter && flutter test",
     "flutter:example:analyze": "cd packages/d-editor-flutter/example && flutter analyze --fatal-infos",

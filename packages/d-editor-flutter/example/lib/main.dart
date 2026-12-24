@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:widgetbook/widgetbook.dart';
 
 import 'editor_sandbox_shell.dart';
@@ -14,10 +14,12 @@ class DEditorWidgetbookApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Widgetbook.material(
+    return Widgetbook(
+      appBuilder: (context, child) =>
+          MaterialApp(debugShowCheckedModeBanner: false, home: child),
       addons: <WidgetbookAddon<Object?>>[
         ViewportAddon(Viewports.all),
-        MaterialThemeAddon(
+        ThemeAddon<ThemeData>(
           themes: <WidgetbookTheme<ThemeData>>[
             WidgetbookTheme<ThemeData>(
               name: 'Light',
@@ -28,6 +30,8 @@ class DEditorWidgetbookApp extends StatelessWidget {
               data: ThemeData.dark(useMaterial3: true),
             ),
           ],
+          themeBuilder: (context, theme, child) =>
+              Theme(data: theme, child: child),
         ),
         TextScaleAddon(),
       ],

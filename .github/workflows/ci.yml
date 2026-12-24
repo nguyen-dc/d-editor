@@ -48,7 +48,7 @@ jobs:
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.47.0'
+          flutter-version: '3.50.4'
           channel: stable
           cache: true
 
@@ -88,7 +88,7 @@ jobs:
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.47.0'
+          flutter-version: '3.50.4'
           channel: stable
           cache: true
 
@@ -124,7 +124,7 @@ jobs:
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.47.0'
+          flutter-version: '3.50.4'
           channel: stable
           cache: true
 
@@ -132,7 +132,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Build Storybook static sandbox
-        run: pnpm --filter @nguyen-dc/d-editor build-storybook
+        run: pnpm --filter @nguyendc/d-editor build-storybook
 
       - name: Install Flutter example dependencies
         working-directory: packages/d-editor-flutter/example
