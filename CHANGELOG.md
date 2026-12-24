@@ -1,0 +1,15 @@
+# Changelog
+
+## [0.1.1](https://github.com/nguyen-dc/d-editor/compare/v0.1.0...v0.1.1) (2026-12-24)
+
+
+### Features
+
+* Text-type components ([da8ea43](https://github.com/nguyen-dc/d-editor/commit/da8ea434b95f05ff8b257c23dc27f729d523b08c06317cc0b8c41e50bafb0155))
+
+
+### Bug Fixes
+
+* **ci:** pin Flutter 3.47.0 in CI to match local SDK and avoid post-3.47 material.dart deprecation ([a488922](https://github.com/nguyen-dc/d-editor/commit/a488922bc9b17e4ae9870a39ff26ea2a02707f0571cc7ed393e6c5ed68a62363))
+* **ci:** upgrade checkout to v7 and setup-node to v6 for SHA-256 repo support ([58e0a08](https://github.com/nguyen-dc/d-editor/commit/58e0a085ae459865cd4305289d3b23e97db5fcc3e6c940be9767196b8bb71021))
+* **web:** switch npm scope to @nguyendc/d-editor ([7b1a8fb](https://github.com/nguyen-dc/d-editor/commit/7b1a8fb4950583eb90aef9f506fafac92137ce6157791e47372add49787962f3))
