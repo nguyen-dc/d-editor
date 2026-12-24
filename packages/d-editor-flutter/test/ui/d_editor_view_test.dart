@@ -1,11 +1,18 @@
+import 'dart:convert';
+
 import 'package:d_editor/d_editor.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+const String _testPngBase64 =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+const String _testPngDataUri = 'data:image/png;base64,$_testPngBase64';
+
 class _EditorTestHost extends StatefulWidget {
-  const _EditorTestHost({required this.initialDocument});
+  const _EditorTestHost({required this.initialDocument, this.imageConfig});
 
   final DocumentEnvelopeV1 initialDocument;
+  final DEditorImageConfig? imageConfig;
 
   @override
   State<_EditorTestHost> createState() => _EditorTestHostState();
@@ -35,6 +42,7 @@ class _EditorTestHostState extends State<_EditorTestHost> {
               ),
               DEditorView(
                 document: _doc,
+                imageConfig: widget.imageConfig,
                 onChanged: (next) => setState(() => _doc = next),
               ),
               const Divider(),
@@ -214,5 +222,299 @@ void main() {
         );
       },
     );
+
+    testWidgets(
+      'inserts an image block, chooses and uploads via callbacks, edits alt in floating menu, and reflects in read-only viewer',
+      (tester) async {
+        final pngBytes = base64Decode(_testPngBase64);
+        var uploadCalls = 0;
+
+        final imageConfig = DEditorImageConfig(
+          onPickImage: (_) async => DEditorPickedImage(
+            bytes: pngBytes,
+            fileName: 'sample.png',
+            mimeType: 'image/png',
+          ),
+          onUploadImage: (picked, {required blockId, onProgress}) async {
+            uploadCalls += 1;
+            onProgress?.call(0.5);
+            onProgress?.call(1.0);
+            return const DEditorImageUploadResult(
+              src: _testPngDataUri,
+              alt: 'Auto alt',
+            );
+          },
+        );
+
+        await tester.pumpWidget(
+          _EditorTestHost(
+            initialDocument: createEmptyDocument('doc_img_upload'),
+            imageConfig: imageConfig,
+          ),
+        );
+
+        // Insert Image block at index 0
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-insert-trigger-0')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-picker-0-image')),
+        );
+        await tester.pumpAndSettle();
+
+        // Focused newly inserted image block displays top-left floating menu bar
+        final menuFinder = find.byKey(
+          const ValueKey<String>('d-editor-floating-menu-blk_001'),
+        );
+        final blockFinder = find.byKey(
+          const ValueKey<String>('d-editor-block-blk_001'),
+        );
+        expect(menuFinder, findsOneWidget);
+        expect(
+          find.byKey(
+            const ValueKey<String>('d-editor-image-placeholder-blk_001'),
+          ),
+          findsOneWidget,
+        );
+
+        final menuRect = tester.getRect(menuFinder);
+        final blockRect = tester.getRect(blockFinder);
+        expect(menuRect.left, closeTo(blockRect.left, 1.0));
+        expect(menuRect.bottom, lessThanOrEqualTo(blockRect.top));
+
+        // Upload image via floating menu bar button
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-image-upload-blk_001')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(uploadCalls, equals(1));
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-image-preview-blk_001')),
+          findsOneWidget,
+        );
+
+        // Edit alt text inside floating menu bar
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('d-editor-image-alt-blk_001')),
+          'Uploaded alpine photo',
+        );
+        await tester.pumpAndSettle();
+
+        // Read-only viewer displays the uploaded image without editing controls
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-viewer-image-blk_001')),
+          findsOneWidget,
+        );
+
+        // Tapping outside hides the floating menu bar
+        await tester.tap(
+          find.byKey(const ValueKey<String>('outside-tap-target')),
+        );
+        await tester.pumpAndSettle();
+        expect(menuFinder, findsNothing);
+      },
+    );
+
+    testWidgets('shows upload error and allows retry', (tester) async {
+      final pngBytes = base64Decode(_testPngBase64);
+      var attempts = 0;
+
+      final imageConfig = DEditorImageConfig(
+        onPickImage: (_) async => DEditorPickedImage(
+          bytes: pngBytes,
+          fileName: 'retry.png',
+          mimeType: 'image/png',
+        ),
+        onUploadImage: (picked, {required blockId, onProgress}) async {
+          attempts += 1;
+          if (attempts == 1) {
+            throw Exception('Network error');
+          }
+          return const DEditorImageUploadResult(src: _testPngDataUri);
+        },
+      );
+
+      var initial = createEmptyDocument('doc_img_retry');
+      initial = insertBlock(initial, createImageBlock('blk_001'));
+
+      await tester.pumpWidget(
+        _EditorTestHost(initialDocument: initial, imageConfig: imageConfig),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(
+        find.byKey(const ValueKey<String>('d-editor-image-choose-blk_001')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey<String>('d-editor-image-error-blk_001')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Network error'), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const ValueKey<String>('d-editor-image-retry-blk_001')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(attempts, equals(2));
+      expect(
+        find.byKey(const ValueKey<String>('d-editor-image-error-blk_001')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('d-editor-image-preview-blk_001')),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets(
+      'inserts an image block, chooses and uploads via callbacks, edits alt in floating menu, and reflects in read-only viewer',
+      (tester) async {
+        final pngBytes = base64Decode(_testPngBase64);
+        var uploadCalls = 0;
+
+        final imageConfig = DEditorImageConfig(
+          onPickImage: (_) async => DEditorPickedImage(
+            bytes: pngBytes,
+            fileName: 'sample.png',
+            mimeType: 'image/png',
+          ),
+          onUploadImage: (picked, {required blockId, onProgress}) async {
+            uploadCalls += 1;
+            onProgress?.call(0.5);
+            onProgress?.call(1.0);
+            return const DEditorImageUploadResult(
+              src: _testPngDataUri,
+              alt: 'Auto alt',
+            );
+          },
+        );
+
+        await tester.pumpWidget(
+          _EditorTestHost(
+            initialDocument: createEmptyDocument('doc_img_upload'),
+            imageConfig: imageConfig,
+          ),
+        );
+
+        // Insert Image block at index 0
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-insert-trigger-0')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-picker-0-image')),
+        );
+        await tester.pumpAndSettle();
+
+        // Focused newly inserted image block displays top-left floating menu bar
+        final menuFinder = find.byKey(
+          const ValueKey<String>('d-editor-floating-menu-blk_001'),
+        );
+        final blockFinder = find.byKey(
+          const ValueKey<String>('d-editor-block-blk_001'),
+        );
+        expect(menuFinder, findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-image-placeholder-blk_001')),
+          findsOneWidget,
+        );
+
+        final menuRect = tester.getRect(menuFinder);
+        final blockRect = tester.getRect(blockFinder);
+        expect(menuRect.left, closeTo(blockRect.left, 1.0));
+        expect(menuRect.bottom, lessThanOrEqualTo(blockRect.top));
+
+        // Upload image via floating menu bar button
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-image-upload-blk_001')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(uploadCalls, equals(1));
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-image-preview-blk_001')),
+          findsOneWidget,
+        );
+
+        // Edit alt text inside floating menu bar
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('d-editor-image-alt-blk_001')),
+          'Uploaded alpine photo',
+        );
+        await tester.pumpAndSettle();
+
+        // Read-only viewer displays the uploaded image without editing controls
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-viewer-image-blk_001')),
+          findsOneWidget,
+        );
+
+        // Tapping outside hides the floating menu bar
+        await tester.tap(
+          find.byKey(const ValueKey<String>('outside-tap-target')),
+        );
+        await tester.pumpAndSettle();
+        expect(menuFinder, findsNothing);
+      },
+    );
+
+    testWidgets('shows upload error and allows retry', (tester) async {
+      final pngBytes = base64Decode(_testPngBase64);
+      var attempts = 0;
+
+      final imageConfig = DEditorImageConfig(
+        onPickImage: (_) async => DEditorPickedImage(
+          bytes: pngBytes,
+          fileName: 'retry.png',
+          mimeType: 'image/png',
+        ),
+        onUploadImage: (picked, {required blockId, onProgress}) async {
+          attempts += 1;
+          if (attempts == 1) {
+            throw Exception('Network error');
+          }
+          return const DEditorImageUploadResult(src: _testPngDataUri);
+        },
+      );
+
+      var initial = createEmptyDocument('doc_img_retry');
+      initial = insertBlock(initial, createImageBlock('blk_001'));
+
+      await tester.pumpWidget(
+        _EditorTestHost(initialDocument: initial, imageConfig: imageConfig),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(
+        find.byKey(const ValueKey<String>('d-editor-image-choose-blk_001')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey<String>('d-editor-image-error-blk_001')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Network error'), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const ValueKey<String>('d-editor-image-retry-blk_001')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(attempts, equals(2));
+      expect(
+        find.byKey(const ValueKey<String>('d-editor-image-error-blk_001')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('d-editor-image-preview-blk_001')),
+        findsOneWidget,
+      );
+    });
   });
 }

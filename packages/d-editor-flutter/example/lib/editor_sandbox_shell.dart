@@ -1,7 +1,15 @@
+import 'dart:convert';
+
 import 'package:d_editor/d_editor.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'fixtures.dart';
+
+// 1x1 PNG sample bytes for offline-safe sandbox upload previews.
+const String _sandboxBluePngBase64 =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+const String _sandboxTealPngBase64 =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPj/HwADBwIAMCbHYQAAAABJRU5ErkJggg==';
 
 enum SandboxMode { edit, readOnly }
 
@@ -31,6 +39,55 @@ class _EditorSandboxShellState extends State<EditorSandboxShell> {
   DocumentEnvelopeV1? _document;
   String? _loadError;
   String? _validationError;
+
+  late final DEditorImageConfig _sandboxImageConfig = DEditorImageConfig(
+    maxSizeBytes: 5 * 1024 * 1024,
+    onPickImage: (dialogContext) async {
+      final choice = await showDialog<({String name, String base64})>(
+        context: dialogContext,
+        builder: (context) => SimpleDialog(
+          title: const Text('Choose sandbox sample image'),
+          children: <Widget>[
+            SimpleDialogOption(
+              onPressed: () => Navigator.of(
+                context,
+              ).pop((name: 'mountain-lake.png', base64: _sandboxBluePngBase64)),
+              child: const Text('Mountain Lake (sample PNG)'),
+            ),
+            SimpleDialogOption(
+              onPressed: () => Navigator.of(
+                context,
+              ).pop((name: 'forest-trail.png', base64: _sandboxTealPngBase64)),
+              child: const Text('Forest Trail (sample PNG)'),
+            ),
+          ],
+        ),
+      );
+      if (choice == null) {
+        return null;
+      }
+      return DEditorPickedImage(
+        bytes: base64Decode(choice.base64),
+        fileName: choice.name,
+        mimeType: 'image/png',
+      );
+    },
+    onUploadImage: (picked, {required blockId, onProgress}) async {
+      onProgress?.call(0.35);
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      onProgress?.call(0.8);
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      onProgress?.call(1.0);
+      final encoded = base64Encode(picked.bytes);
+      final defaultAlt = picked.fileName
+          .replaceFirst(RegExp(r'\.[^.]+$'), '')
+          .replaceAll(RegExp(r'[-_]+'), ' ');
+      return DEditorImageUploadResult(
+        src: 'data:image/png;base64,$encoded',
+        alt: defaultAlt,
+      );
+    },
+  );
 
   @override
   void initState() {
@@ -237,6 +294,7 @@ class _EditorSandboxShellState extends State<EditorSandboxShell> {
                     child: _mode == SandboxMode.edit
                         ? DEditorView(
                             document: doc,
+                            imageConfig: _sandboxImageConfig,
                             onChanged: _handleDocumentChanged,
                           )
                         : DEditorViewer(

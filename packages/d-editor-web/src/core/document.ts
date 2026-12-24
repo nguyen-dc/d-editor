@@ -31,8 +31,20 @@ export interface TextBlock {
   readonly text: string;
 }
 
+export interface ImageBlock {
+  readonly id: string;
+  readonly type: 'image';
+  readonly src: string;
+  readonly alt: string;
+}
+
+export interface UpdateImageBlockPatch {
+  readonly src?: string;
+  readonly alt?: string;
+}
+
 export type TextLikeBlock = TitleBlock | HeadingBlock | TextBlock;
-export type EditorBlock = TextLikeBlock;
+export type EditorBlock = TextLikeBlock | ImageBlock;
 
 export interface DocumentEnvelopeV1 {
   readonly schemaVersion: typeof DOCUMENT_SCHEMA_VERSION;
@@ -55,6 +67,7 @@ const ENVELOPE_ALLOWED_KEYS = new Set(['schemaVersion', 'id', 'blocks']);
 const TITLE_ALLOWED_KEYS = new Set(['id', 'type', 'text']);
 const HEADING_ALLOWED_KEYS = new Set(['id', 'type', 'level', 'text']);
 const TEXT_ALLOWED_KEYS = new Set(['id', 'type', 'text']);
+const IMAGE_ALLOWED_KEYS = new Set(['id', 'type', 'src', 'alt']);
 const VALID_HEADING_LEVELS = new Set<number>(HEADING_LEVELS);
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -110,6 +123,10 @@ export function isTextBlock(block: EditorBlock): block is TextLikeBlock {
   return block.type === 'title' || block.type === 'heading' || block.type === 'text';
 }
 
+export function isImageBlock(block: EditorBlock): block is ImageBlock {
+  return block.type === 'image';
+}
+
 export function getTextBlockVariant(block: TextLikeBlock): TextBlockVariant {
   switch (block.type) {
     case 'title':
@@ -161,6 +178,18 @@ export function createTextBlock(id: string, text = ''): TextBlock {
     id: validId,
     type: 'text',
     text: validText,
+  });
+}
+
+export function createImageBlock(id: string, src = '', alt = ''): ImageBlock {
+  const validId = assertNonEmptyString(id, 'block.id');
+  const validSrc = assertString(src, 'block.src');
+  const validAlt = assertString(alt, 'block.alt');
+  return Object.freeze({
+    id: validId,
+    type: 'image',
+    src: validSrc,
+    alt: validAlt,
   });
 }
 
@@ -220,6 +249,12 @@ function parseBlock(value: unknown, index: number): EditorBlock {
       assertAllowedKeys(value, TEXT_ALLOWED_KEYS, context);
       const text = assertString(value['text'], `${context}.text`);
       return Object.freeze({ id, type: 'text', text });
+    }
+    case 'image': {
+      assertAllowedKeys(value, IMAGE_ALLOWED_KEYS, context);
+      const src = assertString(value['src'], `${context}.src`);
+      const alt = assertString(value['alt'], `${context}.alt`);
+      return Object.freeze({ id, type: 'image', src, alt });
     }
     default:
       throw new DocumentValidationError(
@@ -321,6 +356,9 @@ export function updateTextBlockContent(
   if (!existing) {
     throw new DocumentValidationError(`Block "${blockId}" not found.`);
   }
+  if (!isTextBlock(existing)) {
+    throw new DocumentValidationError(`Block "${blockId}" is not a text-type block.`);
+  }
   const validText = assertString(text, 'text');
   const nextBlock = createBlockFromVariant(
     existing.id,
@@ -328,6 +366,30 @@ export function updateTextBlockContent(
     validText,
   );
   return updateBlock(validatedDoc, blockId, nextBlock);
+}
+
+export function updateImageBlock(
+  doc: DocumentEnvelopeV1,
+  blockId: string,
+  patch: UpdateImageBlockPatch,
+): DocumentEnvelopeV1 {
+  const validatedDoc = parseDocument(doc);
+  const existing = validatedDoc.blocks.find((item) => item.id === blockId);
+  if (!existing) {
+    throw new DocumentValidationError(`Block "${blockId}" not found.`);
+  }
+  if (!isImageBlock(existing)) {
+    throw new DocumentValidationError(`Block "${blockId}" is not an image block.`);
+  }
+  const nextSrc =
+    patch.src === undefined ? existing.src : assertString(patch.src, 'src');
+  const nextAlt =
+    patch.alt === undefined ? existing.alt : assertString(patch.alt, 'alt');
+  return updateBlock(
+    validatedDoc,
+    blockId,
+    createImageBlock(existing.id, nextSrc, nextAlt),
+  );
 }
 
 export function convertTextBlock(
@@ -457,6 +519,13 @@ function toCanonicalBlockObject(block: EditorBlock): EditorBlock {
         id: block.id,
         type: 'text',
         text: block.text,
+      };
+    case 'image':
+      return {
+        id: block.id,
+        type: 'image',
+        src: block.src,
+        alt: block.alt,
       };
   }
 }

@@ -3,11 +3,12 @@ import { describe, expect, it } from 'vitest';
 import {
   createEmptyDocument,
   createHeadingBlock,
+  createImageBlock,
   createTextBlock,
   createTitleBlock,
   insertBlock,
 } from '../../src/core/index.js';
-import { DEditor, DEditorViewer } from '../../src/ui/index.js';
+import { DEditor, DEditorViewer, isSafeImageSrc } from '../../src/ui/index.js';
 
 function buildSampleTextDocument() {
   let doc = createEmptyDocument('doc_ssr_text');
@@ -54,6 +55,32 @@ describe('DEditor (edit mode) SSR safety', () => {
     // Floating menu bars must remain hidden while no block is focused
     expect(html).not.toContain('data-d-editor-floating-menu=');
     expect(html).not.toContain('data-d-editor-type-select=');
+  });
+
+  it('renders populated and empty image blocks cleanly in SSR without showing floating menus', () => {
+    let doc = createEmptyDocument('doc_ssr_img');
+    doc = insertBlock(
+      doc,
+      createImageBlock('blk_img_1', 'https://cdn.example.com/photo.jpg', 'Mountain view'),
+    );
+    doc = insertBlock(doc, createImageBlock('blk_img_2', '', ''));
+
+    const html = renderToString(
+      <DEditor
+        document={doc}
+        onChange={() => {}}
+        image={{ onUpload: async () => ({ src: 'https://cdn.example.com/uploaded.jpg' }) }}
+      />,
+    );
+
+    expect(html).toContain('data-block-type="image"');
+    expect(html).toContain('data-d-editor-image-preview="blk_img_1"');
+    expect(html).toContain('src="https://cdn.example.com/photo.jpg"');
+    expect(html).toContain('alt="Mountain view"');
+    expect(html).toContain('data-d-editor-image-placeholder="blk_img_2"');
+    expect(html).toContain('Choose image');
+    expect(html).not.toContain('data-d-editor-floating-menu=');
+    expect(html).not.toContain('data-d-editor-image-alt=');
   });
 });
 
@@ -103,5 +130,50 @@ describe('DEditorViewer (read-only mode) SSR safety', () => {
 
     expect(html).toContain('data-d-editor-viewer-empty=""');
     expect(html).toContain('Nothing here yet.');
+  });
+
+  it('renders image blocks cleanly in read-only mode with zero editing controls and blocks unsafe URLs', () => {
+    let doc = createEmptyDocument('doc_viewer_img');
+    doc = insertBlock(
+      doc,
+      createImageBlock('blk_img_1', 'https://cdn.example.com/one.jpg', 'First photo'),
+    );
+    doc = insertBlock(
+      doc,
+      createImageBlock('blk_img_2', 'https://cdn.example.com/two.jpg', 'Second photo'),
+    );
+    doc = insertBlock(
+      doc,
+      createImageBlock('blk_img_3', 'javascript:alert(1)', 'Unsafe link'),
+    );
+
+    const html = renderToString(<DEditorViewer document={doc} />);
+
+    expect(html).toContain('<figure ');
+    expect(html).toContain('data-block-type="image"');
+    expect(html).toContain('src="https://cdn.example.com/one.jpg"');
+    expect(html).toContain('alt="First photo"');
+    expect(html).toContain('src="https://cdn.example.com/two.jpg"');
+    expect(html).toContain('loading="lazy"');
+    expect(html).not.toContain('javascript:alert(1)');
+    expect(html).toContain('data-image-empty="true"');
+
+    // Strictly read-only: zero editing controls
+    expect(html).not.toContain('<textarea');
+    expect(html).not.toContain('<select');
+    expect(html).not.toContain('<input');
+    expect(html).not.toContain('<button');
+  });
+
+  it('validates safe image URLs', () => {
+    expect(isSafeImageSrc('https://cdn.example.com/a.png')).toBe(true);
+    expect(isSafeImageSrc('http://localhost:3000/a.png')).toBe(true);
+    expect(isSafeImageSrc('/uploads/a.png')).toBe(true);
+    expect(isSafeImageSrc('data:image/png;base64,AAAA')).toBe(true);
+    expect(isSafeImageSrc('blob:https://example.com/123')).toBe(true);
+    expect(isSafeImageSrc('')).toBe(false);
+    expect(isSafeImageSrc('javascript:alert(1)')).toBe(false);
+    expect(isSafeImageSrc('data:text/html,<script>alert(1)</script>')).toBe(false);
+    expect(isSafeImageSrc('//evil.example.com/x.png')).toBe(false);
   });
 });
