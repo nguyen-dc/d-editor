@@ -15,7 +15,7 @@ d-editor/
 │       ├── valid/                      # Must round-trip identically in Web & Flutter
 │       └── invalid/                    # Must be rejected in Web & Flutter
 ├── packages/
-│   ├── d-editor-web/                   # Next.js / React / TypeScript library (d-editor)
+│   ├── d-editor-web/                   # Next.js / React / TypeScript library (@nguyen-dc/d-editor)
 │   │   ├── .storybook/                 # Isolated Storybook sandbox config
 │   │   ├── stories/                    # Fixture-backed Storybook stories + JSON inspector
 │   │   ├── src/core/                   # Pure TypeScript core (zero framework/DOM imports)
@@ -88,7 +88,7 @@ Whenever a document model, block definition, or serialization behavior changes:
 6. **Verify parity and sandboxes before finishing**:
    - All valid fixtures MUST validate against `spec/schema/document.v1.schema.json` and produce byte-for-byte identical canonical JSON across Web and Flutter round-trips.
    - All invalid fixtures MUST be rejected by the JSON Schema, `d-editor-web`, and `d-editor-flutter`.
-   - Both `pnpm --filter d-editor build-storybook` and the Flutter `example/` sandbox (`flutter analyze --fatal-infos`, `flutter test`, `flutter build web`) MUST compile cleanly without errors.
+   - Both `pnpm --filter @nguyen-dc/d-editor build-storybook` and the Flutter `example/` sandbox (`flutter analyze --fatal-infos`, `flutter test`, `flutter build web`) MUST compile cleanly without errors.
 
 ---
 
@@ -121,9 +121,9 @@ Before declaring any change complete, run the full verification suite:
 
 ```bash
 # 1. Web: typecheck, dual ESM/CJS build, core + boundary + SSR + fixture tests
-pnpm --filter d-editor run typecheck
-pnpm --filter d-editor run build
-pnpm --filter d-editor run test
+pnpm --filter @nguyen-dc/d-editor run typecheck
+pnpm --filter @nguyen-dc/d-editor run build
+pnpm --filter @nguyen-dc/d-editor run test
 
 # 2. Flutter: formatting, strict static analysis, pure Dart core + widget tests
 (cd packages/d-editor-flutter && dart format --output=none --set-exit-if-changed . && flutter analyze --fatal-infos && flutter test)

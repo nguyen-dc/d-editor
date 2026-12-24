@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   pull_request:
 
 concurrency:
@@ -129,7 +129,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Build Storybook static sandbox
-        run: pnpm --filter d-editor build-storybook
+        run: pnpm --filter @nguyen-dc/d-editor build-storybook
 
       - name: Install Flutter example dependencies
         working-directory: packages/d-editor-flutter/example
