@@ -1,0 +1,109 @@
+# d_editor (Flutter / Dart)
+
+Strict Dart/Flutter editor library governed by the shared `d-editor` document contract. Produces byte-for-byte identical canonical JSON to `@nguyendc/d-editor` on the web.
+
+## Installation
+
+Add `d_editor` as a Git dependency in your app's `pubspec.yaml` (pinned to a release tag):
+
+```yaml
+dependencies:
+  d_editor:
+    git:
+      url: https://github.com/nguyen-dc/d-editor.git
+      path: packages/d-editor-flutter
+      ref: v0.1.1 # replace with the latest release tag
+```
+
+- Requires Dart `^3.13.0` and Flutter `>=3.47.0` (`material_ui: ^1.14.0`).
+
+## Entrypoints
+
+| Import | Contents |
+| --- | --- |
+| `package:d_editor/d_editor.dart` | Full exports (core + UI widgets) |
+| `package:d_editor/core.dart` | Pure Dart document models, mutations, validation & canonical JSON serialization (zero Flutter dependencies) |
+| `package:d_editor/ui.dart` | Flutter widgets (`DEditorView`, `DEditorViewer`) |
+
+## Usage
+
+### 1. Interactive Editor (`DEditorView`)
+
+```dart
+import 'package:d_editor/d_editor.dart';
+import 'package:material_ui/material_ui.dart';
+
+class PostEditorScreen extends StatefulWidget {
+  const PostEditorScreen({super.key});
+
+  @override
+  State<PostEditorScreen> createState() => _PostEditorScreenState();
+}
+
+class _PostEditorScreenState extends State<PostEditorScreen> {
+  DocumentEnvelopeV1 _doc = createEmptyDocument('doc_1');
+
+  void _save() {
+    final canonicalJson = serializeDocument(_doc);
+    // Send canonicalJson to your backend
+    debugPrint(canonicalJson);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Editor'),
+        actions: [
+          IconButton(onPressed: _save, icon: const Icon(Icons.save)),
+        ],
+      ),
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.all(16),
+        child: DEditorView(
+          document: _doc,
+          onChanged: (nextDoc) => setState(() => _doc = nextDoc),
+        ),
+      ),
+    );
+  }
+}
+```
+
+### 2. Read-Only Viewer (`DEditorViewer`)
+
+`DEditorViewer` renders completed documents with zero editing controls and depends only on `package:flutter/widgets.dart`:
+
+```dart
+import 'package:d_editor/d_editor.dart';
+import 'package:flutter/widgets.dart';
+
+class PostReader extends StatelessWidget {
+  const PostReader({required this.rawJson, super.key});
+
+  final String rawJson;
+
+  @override
+  Widget build(BuildContext context) {
+    final doc = deserializeDocument(rawJson);
+    return DEditorViewer(
+      document: doc,
+      emptyMessage: 'Nothing here yet.',
+    );
+  }
+}
+```
+
+### 3. Pure Dart Core Only (`package:d_editor/core.dart`)
+
+Usable in pure Dart CLI tools, servers, or unit tests without Flutter:
+
+```dart
+import 'package:d_editor/core.dart';
+
+void validatePayload(String rawJson) {
+  final doc = deserializeDocument(rawJson);
+  final normalized = serializeDocument(doc);
+  print('Valid document ${doc.id}: $normalized');
+}
+```

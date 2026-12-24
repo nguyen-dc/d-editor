@@ -6,9 +6,54 @@ See [AGENT_SOURCE.md](./AGENT_SOURCE.md) for architecture boundaries, UX standar
 
 ## Packages
 
-- [`packages/d-editor-web`](./packages/d-editor-web) — Strict TypeScript, SSR-safe React/Next.js package (`@nguyen-dc/d-editor`), dual ESM/CJS output, Vitest suite.
-- [`packages/d-editor-flutter`](./packages/d-editor-flutter) — Strict Dart/Flutter package (`d_editor`), pure Dart core + Flutter widget layer.
+- [`packages/d-editor-web`](./packages/d-editor-web) — Strict TypeScript, SSR-safe React/Next.js package (`@nguyendc/d-editor`), dual ESM/CJS output, Vitest suite. See the [Web Usage Guide](./packages/d-editor-web/README.md).
+- [`packages/d-editor-flutter`](./packages/d-editor-flutter) — Strict Dart/Flutter package (`d_editor`), pure Dart core + Flutter widget layer. See the [Flutter Usage Guide](./packages/d-editor-flutter/README.md).
 - [`spec`](./spec) — Canonical versioned JSON Schema (`spec/schema/document.v1.schema.json`) and shared parity fixtures (`spec/fixtures/`).
+
+## Using in Your Project
+
+### Web (React / Next.js / TypeScript)
+
+```bash
+pnpm add @nguyendc/d-editor
+```
+
+```tsx
+// Interactive editor (Client Component in Next.js App Router)
+'use client';
+import { useState } from 'react';
+import { DEditor, createEmptyDocument } from '@nguyendc/d-editor';
+
+export function MyEditor() {
+  const [doc, setDoc] = useState(() => createEmptyDocument('doc_1'));
+  return <DEditor document={doc} onChange={setDoc} />;
+}
+```
+
+```tsx
+// Read-only viewer (works in Next.js Server Components / SSR)
+import { deserializeDocument } from '@nguyendc/d-editor/core';
+import { DEditorViewer } from '@nguyendc/d-editor/ui';
+
+export function MyReader({ rawJson }: { rawJson: string }) {
+  return <DEditorViewer document={deserializeDocument(rawJson)} />;
+}
+```
+
+See [packages/d-editor-web/README.md](./packages/d-editor-web/README.md) for backend validation, props, and entrypoints.
+
+### Flutter / Dart
+
+```yaml
+dependencies:
+  d_editor:
+    git:
+      url: https://github.com/nguyen-dc/d-editor.git
+      path: packages/d-editor-flutter
+      ref: v0.1.1 # replace with the latest release tag
+```
+
+See [packages/d-editor-flutter/README.md](./packages/d-editor-flutter/README.md) for `DEditorView`, `DEditorViewer`, and pure Dart core usage.
 
 ## Quick Verification
 
@@ -28,7 +73,7 @@ pnpm run web:test
 pnpm run verify:parity
 
 # Run isolated visual sandboxes
-pnpm --filter @nguyen-dc/d-editor storybook
+pnpm --filter @nguyendc/d-editor storybook
 (cd packages/d-editor-flutter/example && flutter run)
 
 # Compile & verify both visual sandboxes (Storybook + Flutter Widgetbook)
@@ -40,4 +85,4 @@ pnpm run sandbox:check
 - Develop on `dev` (or feature branches targeting `dev`) using [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `feat!:`).
 - Merge `dev` into `main` to trigger [Release Please](./release-please-config.json):
   1. Release Please opens/updates a Release PR bumping `package.json`, `packages/d-editor-web/package.json`, `packages/d-editor-flutter/pubspec.yaml`, and `CHANGELOG.md` in lockstep.
-  2. Merging the Release PR automatically creates a GitHub Release + Git tag (`vX.Y.Z`) for Flutter consumers and publishes `@nguyen-dc/d-editor` to npmjs.org.
+  2. Merging the Release PR automatically creates a GitHub Release + Git tag (`vX.Y.Z`) for Flutter consumers and publishes `@nguyendc/d-editor` to npmjs.org.
