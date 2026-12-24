@@ -6,7 +6,7 @@ See [AGENT_SOURCE.md](./AGENT_SOURCE.md) for architecture boundaries, UX standar
 
 ## Packages
 
-- [`packages/d-editor-web`](./packages/d-editor-web) — Strict TypeScript, SSR-safe React/Next.js package (`d-editor`, fallback npm scope `@nguyen-dc/d-editor`), dual ESM/CJS output, Vitest suite.
+- [`packages/d-editor-web`](./packages/d-editor-web) — Strict TypeScript, SSR-safe React/Next.js package (`@nguyen-dc/d-editor`), dual ESM/CJS output, Vitest suite.
 - [`packages/d-editor-flutter`](./packages/d-editor-flutter) — Strict Dart/Flutter package (`d_editor`), pure Dart core + Flutter widget layer.
 - [`spec`](./spec) — Canonical versioned JSON Schema (`spec/schema/document.v1.schema.json`) and shared parity fixtures (`spec/fixtures/`).
 
@@ -28,9 +28,16 @@ pnpm run web:test
 pnpm run verify:parity
 
 # Run isolated visual sandboxes
-pnpm --filter d-editor storybook
+pnpm --filter @nguyen-dc/d-editor storybook
 (cd packages/d-editor-flutter/example && flutter run)
 
 # Compile & verify both visual sandboxes (Storybook + Flutter Widgetbook)
 pnpm run sandbox:check
 ```
+
+## Branching & Automated Releases
+
+- Develop on `dev` (or feature branches targeting `dev`) using [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `feat!:`).
+- Merge `dev` into `main` to trigger [Release Please](./release-please-config.json):
+  1. Release Please opens/updates a Release PR bumping `package.json`, `packages/d-editor-web/package.json`, `packages/d-editor-flutter/pubspec.yaml`, and `CHANGELOG.md` in lockstep.
+  2. Merging the Release PR automatically creates a GitHub Release + Git tag (`vX.Y.Z`) for Flutter consumers and publishes `@nguyen-dc/d-editor` to npmjs.org.
