@@ -54,7 +54,26 @@ export function PostEditor({ initialDoc }: { initialDoc?: DocumentEnvelopeV1 }) 
 
   return (
     <div>
-      <DEditor document={doc} onChange={setDoc} className="my-editor" />
+      <DEditor
+        document={doc}
+        onChange={setDoc}
+        image={{
+          maxSizeBytes: 5 * 1024 * 1024,
+          onUpload: async (file, { signal }) => {
+            const body = new FormData();
+            body.append('file', file);
+            const res = await fetch('/api/uploads/images', {
+              method: 'POST',
+              body,
+              signal,
+            });
+            if (!res.ok) throw new Error('Upload failed');
+            const data = (await res.json()) as { url: string };
+            return { src: data.url };
+          },
+        }}
+        className="my-editor"
+      />
       <button type="button" onClick={handleSave}>
         Save
       </button>
@@ -116,6 +135,7 @@ export async function POST(req: Request) {
 ### `DEditorProps`
 - `document: DocumentEnvelopeV1` — Current document state (required).
 - `onChange?: (nextDocument: DocumentEnvelopeV1) => void` — Called whenever blocks are inserted, edited, converted, moved, or removed. Omit to render disabled inputs.
+- `image?: DEditorImageConfig` — Optional callback config (`onUpload`, `accept`, `maxSizeBytes`) for choosing and uploading images in `Image` blocks.
 - `className?: string` — Optional CSS class applied to the root container.
 
 ### `DEditorViewerProps`

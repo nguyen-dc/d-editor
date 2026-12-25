@@ -33,19 +33,25 @@ All blocks in the Text Family share `id` and `text` and can be freely converted 
 
 ---
 
+### Media Family
+
+| Component | Wire `type` | Canonical JSON Shape | Edit Mode (`DEditor` / `DEditorView`) | Read-Only Mode (`DEditorViewer`) | Status |
+| --- | --- | --- | --- | --- | --- |
+| **Image** | `"image"` | `{ "id", "type": "image", "src", "alt", "caption"? }` | Upload-only via host-provided callbacks (`image.onUpload` on Web; `imageConfig.onPickImage` + `onUploadImage` on Flutter). Renders content-only image (plus caption when set) when unfocused, or a clean empty upload placeholder when `src` is empty. Focusing opens the top-left floating menu bar with Upload/Replace, Alt text input, Move Up/Down, and Remove, and reveals an inline borderless caption field beneath the image; shows local preview, progress, cancel, and error/retry strictly in transient UI state. | Semantic `<figure><img alt="..." /><figcaption>…</figcaption></figure>` (Web) / `Semantics(image: true)` + safe image widget + optional caption `Text` (Flutter) with URL scheme validation, graceful empty fallback, and zero editing controls | Built (`v1`) |
+
+**Shared valid fixtures**:
+- `spec/fixtures/valid/image-blocks.v1.json`
+
+**Planned future upgrades for Image** (backwards-compatible optional fields):
+- Width/alignment presets, aspect ratio, and rounded-corner styling.
+
+---
+
 ## Planned Components (Roadmap)
 
 Components are scheduled to be built **one at a time**, starting minimal and upgrading later.
 
-### 1. Image (`image`) — Next
-- **Simple v1 scope**:
-  - Wire shape (draft): `{ "id", "type": "image", "src": "<url>", "alt": "" }` (strict `additionalProperties: false`, validated in both cores).
-  - **Edit Mode**: Displays only the rendered image (or clean empty-image drop/placeholder state when `src` is empty). Focusing the component opens the top-left floating menu bar with image source (`src`) / alt text controls, Move Up/Down, and Remove.
-  - **Read-Only Mode (`DEditorViewer`)**: Renders the image cleanly with `alt` accessibility text and zero editing chrome.
-- **Later upgrades**:
-  - Optional caption, width/alignment presets, aspect ratio, rounded corners, and host-provided upload adapter callback.
-
-### 2. Image Carousel (`image_carousel`)
+### 1. Image Carousel (`image_carousel`) — Next
 - **Simple v1 scope**:
   - Wire shape (draft): `{ "id", "type": "image_carousel", "items": [{ "id", "src", "alt" }] }`.
   - **Edit Mode**: Displays the carousel preview content; focusing opens the top-left floating menu bar to add/remove/reorder slides and edit slide `src`/`alt`, plus Move Up/Down and Remove block actions.
@@ -53,7 +59,7 @@ Components are scheduled to be built **one at a time**, starting minimal and upg
 - **Later upgrades**:
   - Per-slide captions, aspect ratio presets, layout variants (strip / grid / slider), and upload integration.
 
-### 3. Future Exploratory Components (Post-Media)
+### 2. Future Exploratory Components (Post-Media)
 Candidate components to evaluate once Text, Image, and Image Carousel are solid:
 - **List** (bulleted / numbered / checklist)
 - **Quote / Callout**

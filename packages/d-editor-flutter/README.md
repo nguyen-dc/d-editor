@@ -63,6 +63,17 @@ class _PostEditorScreenState extends State<PostEditorScreen> {
         child: DEditorView(
           document: _doc,
           onChanged: (nextDoc) => setState(() => _doc = nextDoc),
+          imageConfig: DEditorImageConfig(
+            maxSizeBytes: 5 * 1024 * 1024,
+            onPickImage: (context) async {
+              // Plug in image_picker, file_picker, etc.
+              return null;
+            },
+            onUploadImage: (picked, {required blockId, onProgress}) async {
+              // Upload `picked.bytes` to your backend endpoint and return the persisted URL.
+              throw UnimplementedError('Upload to your backend URL');
+            },
+          ),
         ),
       ),
     );

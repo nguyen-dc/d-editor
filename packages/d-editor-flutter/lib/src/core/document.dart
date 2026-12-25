@@ -21,6 +21,14 @@ const Set<String> _headingAllowedKeys = <String>{'id', 'type', 'level', 'text'};
 
 const Set<String> _textAllowedKeys = <String>{'id', 'type', 'text'};
 
+const Set<String> _imageAllowedKeys = <String>{
+  'id',
+  'type',
+  'src',
+  'alt',
+  'caption',
+};
+
 const Set<int> _validHeadingLevels = <int>{1, 2, 3};
 
 /// Thrown when a document envelope fails v1 schema validation or JSON decoding.
@@ -74,6 +82,14 @@ sealed class EditorBlock {
         _assertAllowedKeys(input, _textAllowedKeys, context);
         final text = _assertString(input['text'], '$context.text');
         return TextBlock(id: id, text: text);
+      case 'image':
+        _assertAllowedKeys(input, _imageAllowedKeys, context);
+        final src = _assertString(input['src'], '$context.src');
+        final alt = _assertString(input['alt'], '$context.alt');
+        final caption = input.containsKey('caption')
+            ? _assertString(input['caption'], '$context.caption')
+            : null;
+        return ImageBlock(id: id, src: src, alt: alt, caption: caption);
       default:
         throw DocumentValidationException(
           'Unsupported block type "$rawType" in $context.',
@@ -191,6 +207,53 @@ final class TextBlock extends TextLikeBlock {
   String toString() => 'TextBlock(id: $id, text: $text)';
 }
 
+/// Image block referencing an uploaded media URL with accessible alternative
+/// text and an optional visible caption.
+final class ImageBlock extends EditorBlock {
+  ImageBlock({required super.id, this.src = '', this.alt = '', String? caption})
+    : caption = (caption == null || caption.isEmpty) ? null : caption {
+    _assertNonEmptyString(id, 'block.id');
+  }
+
+  final String src;
+  final String alt;
+  final String? caption;
+
+  @override
+  String get type => 'image';
+
+  @override
+  Map<String, Object?> toJson() {
+    _assertNonEmptyString(id, 'block.id');
+    return <String, Object?>{
+      'id': id,
+      'type': type,
+      'src': src,
+      'alt': alt,
+      if (caption != null && caption!.isNotEmpty) 'caption': caption,
+    };
+  }
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) {
+      return true;
+    }
+    return other is ImageBlock &&
+        other.id == id &&
+        other.src == src &&
+        other.alt == alt &&
+        other.caption == caption;
+  }
+
+  @override
+  int get hashCode => Object.hash(type, id, src, alt, caption);
+
+  @override
+  String toString() =>
+      'ImageBlock(id: $id, src: $src, alt: $alt, caption: $caption)';
+}
+
 /// Versioned document envelope matching `spec/schema/document.v1.schema.json`.
 final class DocumentEnvelopeV1 {
   DocumentEnvelopeV1({
@@ -288,6 +351,9 @@ final class DocumentEnvelopeV1 {
 /// Returns true when [block] is an interchangeable text-type block.
 bool isTextBlock(EditorBlock block) => block is TextLikeBlock;
 
+/// Returns true when [block] is an [ImageBlock].
+bool isImageBlock(EditorBlock block) => block is ImageBlock;
+
 /// Maps a [TextLikeBlock] to its [TextBlockVariant].
 TextBlockVariant getTextBlockVariant(TextLikeBlock block) {
   return switch (block) {
@@ -315,6 +381,16 @@ HeadingBlock createHeadingBlock(String id, int level, [String text = '']) {
 /// Creates a [TextBlock].
 TextBlock createTextBlock(String id, [String text = '']) {
   return TextBlock(id: id, text: text);
+}
+
+/// Creates an [ImageBlock].
+ImageBlock createImageBlock(
+  String id, {
+  String src = '',
+  String alt = '',
+  String? caption,
+}) {
+  return ImageBlock(id: id, src: src, alt: alt, caption: caption);
 }
 
 /// Creates a text-type block from [variant].
@@ -439,6 +515,34 @@ DocumentEnvelopeV1 updateTextBlockContent(
     existing.id,
     getTextBlockVariant(existing),
     text,
+  );
+  return updateBlock(doc, blockId, updated);
+}
+
+/// Updates the `src`, `alt`, and/or `caption` fields of the [ImageBlock]
+/// matching [blockId]. Passing an empty `caption` clears it.
+DocumentEnvelopeV1 updateImageBlock(
+  DocumentEnvelopeV1 doc,
+  String blockId, {
+  String? src,
+  String? alt,
+  String? caption,
+}) {
+  final targetIndex = doc.blocks.indexWhere((item) => item.id == blockId);
+  if (targetIndex == -1) {
+    throw DocumentValidationException('Block "$blockId" not found.');
+  }
+  final existing = doc.blocks[targetIndex];
+  if (existing is! ImageBlock) {
+    throw DocumentValidationException(
+      'Block "$blockId" is not an image block.',
+    );
+  }
+  final updated = ImageBlock(
+    id: existing.id,
+    src: src ?? existing.src,
+    alt: alt ?? existing.alt,
+    caption: caption ?? existing.caption,
   );
   return updateBlock(doc, blockId, updated);
 }
