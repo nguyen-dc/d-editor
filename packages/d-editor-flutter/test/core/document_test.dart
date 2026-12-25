@@ -225,6 +225,39 @@ void main() {
         ),
       );
 
+      doc = updateImageBlock(doc, 'blk_001', caption: 'Golden hour at camp');
+      expect(
+        doc.blocks.first,
+        equals(
+          ImageBlock(
+            id: 'blk_001',
+            src: 'https://cdn.example.com/photo.png',
+            alt: 'Uploaded photo',
+            caption: 'Golden hour at camp',
+          ),
+        ),
+      );
+      expect(
+        serializeDocument(doc),
+        equals(
+          '{"schemaVersion":1,"id":"doc_img_ops","blocks":[{"id":"blk_001","type":"image","src":"https://cdn.example.com/photo.png","alt":"Uploaded photo","caption":"Golden hour at camp"}]}',
+        ),
+      );
+
+      // Clearing caption omits it from canonical JSON
+      doc = updateImageBlock(doc, 'blk_001', caption: '');
+      expect(
+        doc.blocks.first,
+        equals(
+          ImageBlock(
+            id: 'blk_001',
+            src: 'https://cdn.example.com/photo.png',
+            alt: 'Uploaded photo',
+          ),
+        ),
+      );
+      expect(serializeDocument(doc), isNot(contains('"caption"')));
+
       expect(
         () => updateTextBlockContent(doc, 'blk_001', 'nope'),
         throwsA(isA<DocumentValidationException>()),

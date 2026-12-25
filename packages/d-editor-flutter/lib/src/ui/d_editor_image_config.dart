@@ -29,6 +29,13 @@ typedef DEditorImagePickCallback = Future<DEditorPickedImage?> Function(
   BuildContext context,
 );
 
+/// Optional callback invoked before preview and upload to normalize or
+/// transcode picked image bytes (for example converting iPhone HEIC/HEIF photos
+/// to JPEG via platform or compressor plugins).
+typedef DEditorImagePrepareCallback = Future<DEditorPickedImage> Function(
+  DEditorPickedImage image,
+);
+
 /// Callback invoked to upload a chosen [DEditorPickedImage] to the host backend.
 typedef DEditorImageUploadCallback = Future<DEditorImageUploadResult> Function(
   DEditorPickedImage image, {
@@ -41,12 +48,94 @@ final class DEditorImageConfig {
   const DEditorImageConfig({
     required this.onPickImage,
     required this.onUploadImage,
+    this.onPrepareImage,
     this.maxSizeBytes,
   });
 
   final DEditorImagePickCallback onPickImage;
   final DEditorImageUploadCallback onUploadImage;
+  final DEditorImagePrepareCallback? onPrepareImage;
   final int? maxSizeBytes;
+}
+
+const Set<String> _heicMimeTypes = <String>{
+  'image/heic',
+  'image/heif',
+  'image/heic-sequence',
+  'image/heif-sequence',
+};
+
+const Set<String> _heicFtypBrands = <String>{
+  'heic',
+  'heix',
+  'hevc',
+  'hevx',
+  'heim',
+  'heis',
+  'hevm',
+  'hevs',
+  'mif1',
+  'msf1',
+};
+
+String _readAsciiFourCC(Uint8List bytes, int offset) {
+  if (offset + 4 > bytes.length) {
+    return '';
+  }
+  return String.fromCharCodes(bytes.sublist(offset, offset + 4));
+}
+
+/// Inspects ISO Base Media File Format (`ftyp` box) header bytes to detect
+/// iPhone/Apple HEIC and HEIF images even when MIME metadata or extensions are missing.
+bool isHeicImageBytes(Uint8List bytes) {
+  if (bytes.length < 12) {
+    return false;
+  }
+  if (_readAsciiFourCC(bytes, 4) != 'ftyp') {
+    return false;
+  }
+  final boxSize =
+      (bytes[0] << 24) | (bytes[1] << 16) | (bytes[2] << 8) | bytes[3];
+  final scanEnd = boxSize >= 12 && boxSize < bytes.length
+      ? boxSize
+      : bytes.length;
+
+  if (_heicFtypBrands.contains(_readAsciiFourCC(bytes, 8).toLowerCase())) {
+    return true;
+  }
+  for (var offset = 16; offset + 4 <= scanEnd; offset += 4) {
+    if (_heicFtypBrands.contains(
+      _readAsciiFourCC(bytes, offset).toLowerCase(),
+    )) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// Checks whether a picked image is in HEIC/HEIF format (by MIME type, filename
+/// extension, or ISO BMFF `ftyp` magic bytes).
+bool isHeicPickedImage(DEditorPickedImage image) {
+  final mime = image.mimeType?.trim().toLowerCase() ?? '';
+  if (_heicMimeTypes.contains(mime)) {
+    return true;
+  }
+  final name = image.fileName.trim().toLowerCase();
+  if (name.endsWith('.heic') || name.endsWith('.heif')) {
+    return true;
+  }
+  return isHeicImageBytes(image.bytes);
+}
+
+/// Checks whether an image `src` URL or data URI appears to reference a HEIC/HEIF photo.
+bool isLikelyHeicSrc(String src) {
+  final trimmed = src.trim().toLowerCase();
+  if (trimmed.startsWith('data:image/heic') ||
+      trimmed.startsWith('data:image/heif')) {
+    return true;
+  }
+  final withoutQuery = trimmed.split(RegExp('[?#]')).first;
+  return withoutQuery.endsWith('.heic') || withoutQuery.endsWith('.heif');
 }
 
 /// Checks whether an image `src` uses a safe renderable scheme (`http:`, `https:`,
@@ -84,7 +173,10 @@ Uint8List? tryDecodeBase64ImageDataUri(String src) {
     return null;
   }
   try {
-    return base64Decode(trimmed.substring(commaIndex + 1));
+    final cleaned = trimmed
+        .substring(commaIndex + 1)
+        .replaceAll(RegExp(r'\s+'), '');
+    return base64Decode(base64.normalize(cleaned));
   } on FormatException {
     return null;
   }

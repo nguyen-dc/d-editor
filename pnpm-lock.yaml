@@ -167,6 +167,10 @@ importers:
   .: {}
 
   packages/d-editor-web:
+    dependencies:
+      heic-to:
+        specifier: ^1.6.7
+        version: 1.6.7
     devDependencies:
       '@storybook/nextjs-vite':
         specifier: ^11.0.8
@@ -1647,6 +1651,9 @@ packages:
     engines: {node: ^8.16.0 || ^10.6.0 || >=11.0.0}
     os: [darwin]
 
+  heic-to@1.6.7:
+    resolution: {integrity: sha512-GCPYNl86u6eZ7mr2aa+uQB+PrQOVKSBYfH8esovr8kh2c6EYQSDYIJ6uhXSmM2hPC8PdBVJ/Trn0jnfM9H9gvg==}
+
   iconv-lite@0.4.24:
     resolution: {integrity: sha512-v3MXnZAcvnywkTUEZomIActle7RXXeedOR31wwl7VlyoXO4Qi9arvSenNQWne1TcRwhCL1HwLI21bEqdpj8/rA==}
     engines: {node: '>=0.10.0'}
@@ -3048,6 +3055,8 @@ snapshots:
 
   fsevents@2.3.3:
     optional: true
+
+  heic-to@1.6.7: {}
 
   iconv-lite@0.4.24:
     dependencies:

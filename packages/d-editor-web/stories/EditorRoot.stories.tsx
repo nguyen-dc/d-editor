@@ -32,8 +32,8 @@ function readFileAsDataUrl(file: File): Promise<string> {
 }
 
 const SANDBOX_IMAGE_CONFIG: DEditorImageConfig = {
-  accept: 'image/*',
-  maxSizeBytes: 5 * 1024 * 1024,
+  accept: 'image/*,.heic,.heif',
+  maxSizeBytes: 15 * 1024 * 1024,
   onUpload: async (file, { signal, onProgress }) => {
     onProgress?.(25);
     await new Promise<void>((resolve, reject) => {

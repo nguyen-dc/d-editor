@@ -88,5 +88,8 @@
     "typescript": "^5.9.3",
     "vite": "^6.3.5",
     "vitest": "^3.1.1"
+  },
+  "dependencies": {
+    "heic-to": "^1.6.7"
   }
 }

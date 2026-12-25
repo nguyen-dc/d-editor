@@ -37,13 +37,13 @@ All blocks in the Text Family share `id` and `text` and can be freely converted 
 
 | Component | Wire `type` | Canonical JSON Shape | Edit Mode (`DEditor` / `DEditorView`) | Read-Only Mode (`DEditorViewer`) | Status |
 | --- | --- | --- | --- | --- | --- |
-| **Image** | `"image"` | `{ "id", "type": "image", "src", "alt" }` | Upload-only via host-provided callbacks (`image.onUpload` on Web; `imageConfig.onPickImage` + `onUploadImage` on Flutter). Renders content-only image when unfocused (or clean empty upload placeholder when `src` is empty). Focusing opens the top-left floating menu bar with Upload/Replace, Alt text input, Move Up/Down, and Remove; shows local preview, progress, cancel, and error/retry strictly in transient UI state. | Semantic `<figure><img alt="..." /></figure>` (Web) / `Semantics(image: true)` + safe image widget (Flutter) with URL scheme validation, graceful empty fallback, and zero editing controls | Built (`v1`) |
+| **Image** | `"image"` | `{ "id", "type": "image", "src", "alt", "caption"? }` | Upload-only via host-provided callbacks (`image.onUpload` on Web; `imageConfig.onPickImage` + `onUploadImage` on Flutter). Renders content-only image (plus caption when set) when unfocused, or a clean empty upload placeholder when `src` is empty. Focusing opens the top-left floating menu bar with Upload/Replace, Alt text input, Move Up/Down, and Remove, and reveals an inline borderless caption field beneath the image; shows local preview, progress, cancel, and error/retry strictly in transient UI state. | Semantic `<figure><img alt="..." /><figcaption>…</figcaption></figure>` (Web) / `Semantics(image: true)` + safe image widget + optional caption `Text` (Flutter) with URL scheme validation, graceful empty fallback, and zero editing controls | Built (`v1`) |
 
 **Shared valid fixtures**:
 - `spec/fixtures/valid/image-blocks.v1.json`
 
 **Planned future upgrades for Image** (backwards-compatible optional fields):
-- Optional caption, width/alignment presets, aspect ratio, and rounded-corner styling.
+- Width/alignment presets, aspect ratio, and rounded-corner styling.
 
 ---
 
