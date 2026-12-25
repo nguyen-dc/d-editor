@@ -31,8 +31,22 @@ export interface TextBlock {
   readonly text: string;
 }
 
+export interface ImageBlock {
+  readonly id: string;
+  readonly type: 'image';
+  readonly src: string;
+  readonly alt: string;
+  readonly caption?: string;
+}
+
+export interface UpdateImageBlockPatch {
+  readonly src?: string;
+  readonly alt?: string;
+  readonly caption?: string;
+}
+
 export type TextLikeBlock = TitleBlock | HeadingBlock | TextBlock;
-export type EditorBlock = TextLikeBlock;
+export type EditorBlock = TextLikeBlock | ImageBlock;
 
 export interface DocumentEnvelopeV1 {
   readonly schemaVersion: typeof DOCUMENT_SCHEMA_VERSION;
@@ -55,6 +69,7 @@ const ENVELOPE_ALLOWED_KEYS = new Set(['schemaVersion', 'id', 'blocks']);
 const TITLE_ALLOWED_KEYS = new Set(['id', 'type', 'text']);
 const HEADING_ALLOWED_KEYS = new Set(['id', 'type', 'level', 'text']);
 const TEXT_ALLOWED_KEYS = new Set(['id', 'type', 'text']);
+const IMAGE_ALLOWED_KEYS = new Set(['id', 'type', 'src', 'alt', 'caption']);
 const VALID_HEADING_LEVELS = new Set<number>(HEADING_LEVELS);
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -110,6 +125,10 @@ export function isTextBlock(block: EditorBlock): block is TextLikeBlock {
   return block.type === 'title' || block.type === 'heading' || block.type === 'text';
 }
 
+export function isImageBlock(block: EditorBlock): block is ImageBlock {
+  return block.type === 'image';
+}
+
 export function getTextBlockVariant(block: TextLikeBlock): TextBlockVariant {
   switch (block.type) {
     case 'title':
@@ -161,6 +180,34 @@ export function createTextBlock(id: string, text = ''): TextBlock {
     id: validId,
     type: 'text',
     text: validText,
+  });
+}
+
+export function createImageBlock(
+  id: string,
+  src = '',
+  alt = '',
+  caption?: string,
+): ImageBlock {
+  const validId = assertNonEmptyString(id, 'block.id');
+  const validSrc = assertString(src, 'block.src');
+  const validAlt = assertString(alt, 'block.alt');
+  const validCaption =
+    caption === undefined ? undefined : assertString(caption, 'block.caption');
+  if (validCaption !== undefined && validCaption.length > 0) {
+    return Object.freeze({
+      id: validId,
+      type: 'image',
+      src: validSrc,
+      alt: validAlt,
+      caption: validCaption,
+    });
+  }
+  return Object.freeze({
+    id: validId,
+    type: 'image',
+    src: validSrc,
+    alt: validAlt,
   });
 }
 
@@ -220,6 +267,19 @@ function parseBlock(value: unknown, index: number): EditorBlock {
       assertAllowedKeys(value, TEXT_ALLOWED_KEYS, context);
       const text = assertString(value['text'], `${context}.text`);
       return Object.freeze({ id, type: 'text', text });
+    }
+    case 'image': {
+      assertAllowedKeys(value, IMAGE_ALLOWED_KEYS, context);
+      const src = assertString(value['src'], `${context}.src`);
+      const alt = assertString(value['alt'], `${context}.alt`);
+      const hasCaption = Object.prototype.hasOwnProperty.call(value, 'caption');
+      const caption = hasCaption
+        ? assertString(value['caption'], `${context}.caption`)
+        : undefined;
+      if (caption !== undefined && caption.length > 0) {
+        return Object.freeze({ id, type: 'image', src, alt, caption });
+      }
+      return Object.freeze({ id, type: 'image', src, alt });
     }
     default:
       throw new DocumentValidationError(
@@ -321,6 +381,9 @@ export function updateTextBlockContent(
   if (!existing) {
     throw new DocumentValidationError(`Block "${blockId}" not found.`);
   }
+  if (!isTextBlock(existing)) {
+    throw new DocumentValidationError(`Block "${blockId}" is not a text-type block.`);
+  }
   const validText = assertString(text, 'text');
   const nextBlock = createBlockFromVariant(
     existing.id,
@@ -328,6 +391,34 @@ export function updateTextBlockContent(
     validText,
   );
   return updateBlock(validatedDoc, blockId, nextBlock);
+}
+
+export function updateImageBlock(
+  doc: DocumentEnvelopeV1,
+  blockId: string,
+  patch: UpdateImageBlockPatch,
+): DocumentEnvelopeV1 {
+  const validatedDoc = parseDocument(doc);
+  const existing = validatedDoc.blocks.find((item) => item.id === blockId);
+  if (!existing) {
+    throw new DocumentValidationError(`Block "${blockId}" not found.`);
+  }
+  if (!isImageBlock(existing)) {
+    throw new DocumentValidationError(`Block "${blockId}" is not an image block.`);
+  }
+  const nextSrc =
+    patch.src === undefined ? existing.src : assertString(patch.src, 'src');
+  const nextAlt =
+    patch.alt === undefined ? existing.alt : assertString(patch.alt, 'alt');
+  const nextCaption =
+    patch.caption === undefined
+      ? existing.caption
+      : assertString(patch.caption, 'caption');
+  return updateBlock(
+    validatedDoc,
+    blockId,
+    createImageBlock(existing.id, nextSrc, nextAlt, nextCaption),
+  );
 }
 
 export function convertTextBlock(
@@ -458,6 +549,21 @@ function toCanonicalBlockObject(block: EditorBlock): EditorBlock {
         type: 'text',
         text: block.text,
       };
+    case 'image':
+      return block.caption !== undefined && block.caption.length > 0
+        ? {
+            id: block.id,
+            type: 'image',
+            src: block.src,
+            alt: block.alt,
+            caption: block.caption,
+          }
+        : {
+            id: block.id,
+            type: 'image',
+            src: block.src,
+            alt: block.alt,
+          };
   }
 }
 

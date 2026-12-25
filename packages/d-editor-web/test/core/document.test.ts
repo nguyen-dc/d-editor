@@ -6,16 +6,20 @@ import {
   createBlockFromVariant,
   createEmptyDocument,
   createHeadingBlock,
+  createImageBlock,
   createTextBlock,
   createTitleBlock,
   deserializeDocument,
   generateNextBlockId,
   getTextBlockVariant,
   insertBlock,
+  isImageBlock,
+  isTextBlock,
   moveBlock,
   parseDocument,
   removeBlock,
   serializeDocument,
+  updateImageBlock,
   updateTextBlockContent,
 } from '../../src/core/index.js';
 
@@ -80,7 +84,11 @@ describe('d-editor-web core document serialization and stack operations', () => 
       level: 1,
       text: 'Editable copy',
     });
-    expect(getTextBlockVariant(doc.blocks[0]!)).toBe('heading1');
+    const firstBlock = doc.blocks[0]!;
+    expect(isTextBlock(firstBlock)).toBe(true);
+    if (isTextBlock(firstBlock)) {
+      expect(getTextBlockVariant(firstBlock)).toBe('heading1');
+    }
 
     doc = convertTextBlock(doc, 'blk_001', 'heading3');
     expect(doc.blocks[0]).toEqual({
@@ -159,6 +167,89 @@ describe('d-editor-web core document serialization and stack operations', () => 
 
     const doc = insertBlock(createEmptyDocument('doc_dup'), createTextBlock('blk_1', 'a'));
     expect(() => insertBlock(doc, createTitleBlock('blk_1', 'b'))).toThrow(
+      DocumentValidationError,
+    );
+  });
+
+  it('creates, updates, round-trips, and guards image blocks with canonical key ordering', () => {
+    const raw = JSON.stringify({
+      blocks: [
+        {
+          alt: 'Alpine lake',
+          src: 'https://example.com/lake.jpg',
+          type: 'image',
+          id: 'blk_img_1',
+        },
+      ],
+      id: 'doc_img',
+      schemaVersion: 1,
+    });
+
+    const parsed = deserializeDocument(raw);
+    expect(serializeDocument(parsed)).toBe(
+      '{"schemaVersion":1,"id":"doc_img","blocks":[{"id":"blk_img_1","type":"image","src":"https://example.com/lake.jpg","alt":"Alpine lake"}]}',
+    );
+    expect(isImageBlock(parsed.blocks[0]!)).toBe(true);
+    expect(isTextBlock(parsed.blocks[0]!)).toBe(false);
+
+    let doc = createEmptyDocument('doc_img_ops');
+    doc = insertBlock(doc, createImageBlock('blk_001'));
+    expect(doc.blocks[0]).toEqual({
+      id: 'blk_001',
+      type: 'image',
+      src: '',
+      alt: '',
+    });
+
+    doc = updateImageBlock(doc, 'blk_001', {
+      src: 'https://cdn.example.com/photo.png',
+    });
+    expect(doc.blocks[0]).toEqual({
+      id: 'blk_001',
+      type: 'image',
+      src: 'https://cdn.example.com/photo.png',
+      alt: '',
+    });
+
+    doc = updateImageBlock(doc, 'blk_001', { alt: 'Uploaded photo' });
+    expect(doc.blocks[0]).toEqual({
+      id: 'blk_001',
+      type: 'image',
+      src: 'https://cdn.example.com/photo.png',
+      alt: 'Uploaded photo',
+    });
+
+    doc = updateImageBlock(doc, 'blk_001', { caption: 'Golden hour at camp' });
+    expect(doc.blocks[0]).toEqual({
+      id: 'blk_001',
+      type: 'image',
+      src: 'https://cdn.example.com/photo.png',
+      alt: 'Uploaded photo',
+      caption: 'Golden hour at camp',
+    });
+    expect(serializeDocument(doc)).toBe(
+      '{"schemaVersion":1,"id":"doc_img_ops","blocks":[{"id":"blk_001","type":"image","src":"https://cdn.example.com/photo.png","alt":"Uploaded photo","caption":"Golden hour at camp"}]}',
+    );
+
+    // Clearing caption omits it from canonical JSON
+    doc = updateImageBlock(doc, 'blk_001', { caption: '' });
+    expect(doc.blocks[0]).toEqual({
+      id: 'blk_001',
+      type: 'image',
+      src: 'https://cdn.example.com/photo.png',
+      alt: 'Uploaded photo',
+    });
+    expect(serializeDocument(doc)).not.toContain('"caption"');
+
+    expect(() => updateTextBlockContent(doc, 'blk_001', 'nope')).toThrow(
+      DocumentValidationError,
+    );
+    expect(() => convertTextBlock(doc, 'blk_001', 'title')).toThrow(
+      DocumentValidationError,
+    );
+
+    const textDoc = insertBlock(createEmptyDocument('doc_t'), createTextBlock('blk_t', 'hi'));
+    expect(() => updateImageBlock(textDoc, 'blk_t', { src: 'https://a.com/x.png' })).toThrow(
       DocumentValidationError,
     );
   });

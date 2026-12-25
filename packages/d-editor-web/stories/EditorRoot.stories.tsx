@@ -1,6 +1,7 @@
 import { useState, type ReactElement } from 'react';
 import type { Meta, StoryObj } from '@storybook/nextjs-vite';
 import emptyDocumentFixture from '../../../spec/fixtures/valid/empty-document.v1.json';
+import imageBlocksFixture from '../../../spec/fixtures/valid/image-blocks.v1.json';
 import textBlocksFixture from '../../../spec/fixtures/valid/text-blocks.v1.json';
 import {
   DocumentValidationError,
@@ -9,7 +10,53 @@ import {
   serializeDocument,
   type DocumentEnvelopeV1,
 } from '../src/core/index.js';
-import { DEditor, DEditorViewer } from '../src/ui/index.js';
+import {
+  DEditor,
+  DEditorViewer,
+  type DEditorImageConfig,
+} from '../src/ui/index.js';
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        resolve(reader.result);
+      } else {
+        reject(new Error('Could not read selected file.'));
+      }
+    };
+    reader.onerror = () => reject(new Error('Failed to read selected file.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+const SANDBOX_IMAGE_CONFIG: DEditorImageConfig = {
+  accept: 'image/*,.heic,.heif',
+  maxSizeBytes: 15 * 1024 * 1024,
+  onUpload: async (file, { signal, onProgress }) => {
+    onProgress?.(25);
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(resolve, 250);
+      signal.addEventListener(
+        'abort',
+        () => {
+          clearTimeout(timer);
+          reject(new Error('Upload canceled'));
+        },
+        { once: true },
+      );
+    });
+    onProgress?.(70);
+    const dataUrl = await readFileAsDataUrl(file);
+    if (signal.aborted) {
+      throw new Error('Upload canceled');
+    }
+    onProgress?.(100);
+    const defaultAlt = file.name.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ');
+    return { src: dataUrl, alt: defaultAlt };
+  },
+};
 
 type SandboxMode = 'edit' | 'readonly' | 'split';
 
@@ -236,6 +283,7 @@ function EditorSandbox({
               <DEditor
                 document={doc}
                 onChange={applyDocument}
+                image={SANDBOX_IMAGE_CONFIG}
                 className="d-editor-sandbox-root"
               />
             </div>
@@ -430,6 +478,30 @@ export const TextBlocksSplitV1: Story = {
   args: {
     fixtureName: 'text-blocks.v1.json',
     initialFixture: textBlocksFixture,
+    initialMode: 'split',
+  },
+};
+
+export const ImageBlocksEditV1: Story = {
+  args: {
+    fixtureName: 'image-blocks.v1.json',
+    initialFixture: imageBlocksFixture,
+    initialMode: 'edit',
+  },
+};
+
+export const ImageBlocksReadOnlyV1: Story = {
+  args: {
+    fixtureName: 'image-blocks.v1.json',
+    initialFixture: imageBlocksFixture,
+    initialMode: 'readonly',
+  },
+};
+
+export const ImageBlocksSplitV1: Story = {
+  args: {
+    fixtureName: 'image-blocks.v1.json',
+    initialFixture: imageBlocksFixture,
     initialMode: 'split',
   },
 };

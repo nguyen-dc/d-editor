@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "id": "doc_invalid_unexpected_image_field",
+  "blocks": [
+    {
+      "id": "blk_001",
+      "type": "image",
+      "src": "https://example.com/photo.jpg",
+      "alt": "Photo",
+      "width": 600
+    }
+  ]
+}

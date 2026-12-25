@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "id": "doc_invalid_non_string_image_caption",
+  "blocks": [
+    {
+      "id": "blk_001",
+      "type": "image",
+      "src": "https://example.com/photo.jpg",
+      "alt": "Photo",
+      "caption": 123
+    }
+  ]
+}

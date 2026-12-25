@@ -182,5 +182,103 @@ void main() {
         throwsA(isA<DocumentValidationException>()),
       );
     });
+
+    test('creates, updates, round-trips, and guards image blocks with canonical key ordering', () {
+      const raw =
+          '{"blocks":[{"alt":"Alpine lake","src":"https://example.com/lake.jpg","type":"image","id":"blk_img_1"}],"id":"doc_img","schemaVersion":1}';
+
+      final parsed = deserializeDocument(raw);
+      expect(
+        serializeDocument(parsed),
+        equals(
+          '{"schemaVersion":1,"id":"doc_img","blocks":[{"id":"blk_img_1","type":"image","src":"https://example.com/lake.jpg","alt":"Alpine lake"}]}',
+        ),
+      );
+      expect(isImageBlock(parsed.blocks.first), isTrue);
+      expect(isTextBlock(parsed.blocks.first), isFalse);
+
+      var doc = createEmptyDocument('doc_img_ops');
+      doc = insertBlock(doc, createImageBlock('blk_001'));
+      expect(doc.blocks.first, equals(ImageBlock(id: 'blk_001')));
+
+      doc = updateImageBlock(
+        doc,
+        'blk_001',
+        src: 'https://cdn.example.com/photo.png',
+      );
+      expect(
+        doc.blocks.first,
+        equals(
+          ImageBlock(id: 'blk_001', src: 'https://cdn.example.com/photo.png'),
+        ),
+      );
+
+      doc = updateImageBlock(doc, 'blk_001', alt: 'Uploaded photo');
+      expect(
+        doc.blocks.first,
+        equals(
+          ImageBlock(
+            id: 'blk_001',
+            src: 'https://cdn.example.com/photo.png',
+            alt: 'Uploaded photo',
+          ),
+        ),
+      );
+
+      doc = updateImageBlock(doc, 'blk_001', caption: 'Golden hour at camp');
+      expect(
+        doc.blocks.first,
+        equals(
+          ImageBlock(
+            id: 'blk_001',
+            src: 'https://cdn.example.com/photo.png',
+            alt: 'Uploaded photo',
+            caption: 'Golden hour at camp',
+          ),
+        ),
+      );
+      expect(
+        serializeDocument(doc),
+        equals(
+          '{"schemaVersion":1,"id":"doc_img_ops","blocks":[{"id":"blk_001","type":"image","src":"https://cdn.example.com/photo.png","alt":"Uploaded photo","caption":"Golden hour at camp"}]}',
+        ),
+      );
+
+      // Clearing caption omits it from canonical JSON
+      doc = updateImageBlock(doc, 'blk_001', caption: '');
+      expect(
+        doc.blocks.first,
+        equals(
+          ImageBlock(
+            id: 'blk_001',
+            src: 'https://cdn.example.com/photo.png',
+            alt: 'Uploaded photo',
+          ),
+        ),
+      );
+      expect(serializeDocument(doc), isNot(contains('"caption"')));
+
+      expect(
+        () => updateTextBlockContent(doc, 'blk_001', 'nope'),
+        throwsA(isA<DocumentValidationException>()),
+      );
+      expect(
+        () => convertTextBlock(doc, 'blk_001', TextBlockVariant.title),
+        throwsA(isA<DocumentValidationException>()),
+      );
+
+      final textDoc = insertBlock(
+        createEmptyDocument('doc_t'),
+        createTextBlock('blk_t', 'hi'),
+      );
+      expect(
+        () => updateImageBlock(
+          textDoc,
+          'blk_t',
+          src: 'https://example.com/x.png',
+        ),
+        throwsA(isA<DocumentValidationException>()),
+      );
+    });
   });
 }
