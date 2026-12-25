@@ -210,12 +210,8 @@ final class TextBlock extends TextLikeBlock {
 /// Image block referencing an uploaded media URL with accessible alternative
 /// text and an optional visible caption.
 final class ImageBlock extends EditorBlock {
-  ImageBlock({
-    required super.id,
-    this.src = '',
-    this.alt = '',
-    String? caption,
-  }) : caption = (caption == null || caption.isEmpty) ? null : caption {
+  ImageBlock({required super.id, this.src = '', this.alt = '', String? caption})
+    : caption = (caption == null || caption.isEmpty) ? null : caption {
     _assertNonEmptyString(id, 'block.id');
   }
 
