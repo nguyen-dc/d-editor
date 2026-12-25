@@ -54,6 +54,7 @@ class _EditorTestHostState extends State<_EditorTestHost> {
                 onTap: () {},
                 child: const SizedBox(height: 32, width: double.infinity),
               ),
+              const SizedBox(height: 56),
               DEditorView(
                 document: _doc,
                 imageConfig: widget.imageConfig,
