@@ -77,7 +77,12 @@ void main() {
         var doc = createEmptyDocument('doc_viewer_img');
         doc = insertBlock(
           doc,
-          createImageBlock('blk_001', src: pngDataUri, alt: 'Read-only image'),
+          createImageBlock(
+            'blk_001',
+            src: pngDataUri,
+            alt: 'Read-only image',
+            caption: 'Morning light over the ridge.',
+          ),
         );
         doc = insertBlock(
           doc,
@@ -99,6 +104,19 @@ void main() {
         expect(
           find.byKey(const ValueKey<String>('d-editor-viewer-image-blk_001')),
           findsOneWidget,
+        );
+        expect(
+          find.byKey(
+            const ValueKey<String>('d-editor-viewer-image-caption-blk_001'),
+          ),
+          findsOneWidget,
+        );
+        expect(find.text('Morning light over the ridge.'), findsOneWidget);
+        expect(
+          find.byKey(
+            const ValueKey<String>('d-editor-viewer-image-caption-blk_002'),
+          ),
+          findsNothing,
         );
         expect(
           find.byKey(

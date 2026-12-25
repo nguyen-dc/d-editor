@@ -16,7 +16,8 @@
       "id": "blk_003",
       "type": "image",
       "src": "https://picsum.photos/id/1018/900/500",
-      "alt": "Mountain ridge overlooking a calm alpine lake"
+      "alt": "Mountain ridge overlooking a calm alpine lake",
+      "caption": "Morning light over the alpine ridge."
     },
     {
       "id": "blk_004",

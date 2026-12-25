@@ -112,8 +112,11 @@ class _ReadOnlyImageBlock extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final safeSrc = isSafeImageSrc(block.src) ? block.src : null;
+    final caption = block.caption;
+    final subtleColor =
+        defaultColor?.withValues(alpha: 0.65) ?? const Color(0xFF64748B);
 
-    return Semantics(
+    final imageWidget = Semantics(
       image: true,
       label: block.alt.isEmpty ? null : block.alt,
       child: safeSrc != null
@@ -127,6 +130,24 @@ class _ReadOnlyImageBlock extends StatelessWidget {
               ),
             )
           : _buildEmptyFallback(),
+    );
+
+    if (caption == null || caption.isEmpty) {
+      return imageWidget;
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        imageWidget,
+        const SizedBox(height: 6),
+        Text(
+          caption,
+          key: ValueKey<String>('d-editor-viewer-image-caption-${block.id}'),
+          textAlign: TextAlign.center,
+          style: TextStyle(fontSize: 14, height: 1.45, color: subtleColor),
+        ),
+      ],
     );
   }
 

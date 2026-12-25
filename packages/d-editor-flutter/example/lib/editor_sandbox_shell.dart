@@ -41,7 +41,7 @@ class _EditorSandboxShellState extends State<EditorSandboxShell> {
   String? _validationError;
 
   late final DEditorImageConfig _sandboxImageConfig = DEditorImageConfig(
-    maxSizeBytes: 5 * 1024 * 1024,
+    maxSizeBytes: 15 * 1024 * 1024,
     onPickImage: (dialogContext) async {
       final choice = await showDialog<({String name, String base64})>(
         context: dialogContext,
@@ -226,6 +226,7 @@ class _EditorSandboxShellState extends State<EditorSandboxShell> {
           : doc == null
           ? const Center(child: CircularProgressIndicator())
           : ListView(
+              physics: const AlwaysScrollableScrollPhysics(),
               padding: const EdgeInsets.all(16),
               children: <Widget>[
                 Text(

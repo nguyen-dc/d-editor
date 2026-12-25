@@ -1,5 +1,8 @@
+import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/rendering.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/document.dart';
@@ -7,6 +10,11 @@ import 'd_editor_image_config.dart';
 import 'text_block_meta.dart';
 
 enum _InsertableComponent { title, heading1, heading2, heading3, text, image }
+
+enum _InsertSlotVisibilityMode { scrollTriggered, hoverTriggered, alwaysVisible }
+
+const double _kBlockStackGap = 14.0;
+const double _kHalfBlockStackGap = _kBlockStackGap / 2.0;
 
 String _labelForInsertable(_InsertableComponent kind) {
   return switch (kind) {
@@ -66,16 +74,28 @@ class _DEditorViewState extends State<DEditorView> {
       <String, TextEditingController>{};
   final Map<String, TextEditingController> _altControllers =
       <String, TextEditingController>{};
+  final Map<String, TextEditingController> _captionControllers =
+      <String, TextEditingController>{};
   final Map<String, FocusNode> _focusNodes = <String, FocusNode>{};
   final Map<String, VoidCallback> _focusListeners = <String, VoidCallback>{};
 
   int? _openSlotIndex;
   String? _focusedBlockId;
+  ScrollPosition? _scrollPosition;
+  double? _lastScrollPixels;
+  Timer? _hideScrollSlotsTimer;
+  bool _isScrollSlotsVisible = false;
 
   @override
   void initState() {
     super.initState();
     _syncBlockResources(widget.document);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncScrollPosition();
   }
 
   @override
@@ -90,6 +110,9 @@ class _DEditorViewState extends State<DEditorView> {
 
   @override
   void dispose() {
+    _hideScrollSlotsTimer?.cancel();
+    _hideScrollSlotsTimer = null;
+    _detachScrollPosition();
     for (final entry in _focusListeners.entries) {
       _focusNodes[entry.key]?.removeListener(entry.value);
     }
@@ -106,7 +129,105 @@ class _DEditorViewState extends State<DEditorView> {
       controller.dispose();
     }
     _altControllers.clear();
+    for (final controller in _captionControllers.values) {
+      controller.dispose();
+    }
+    _captionControllers.clear();
     super.dispose();
+  }
+
+  void _syncScrollPosition() {
+    final nextPosition = Scrollable.maybeOf(context)?.position;
+    if (identical(_scrollPosition, nextPosition)) {
+      return;
+    }
+    _detachScrollPosition();
+    _scrollPosition = nextPosition;
+    if (nextPosition != null) {
+      _lastScrollPixels = nextPosition.hasPixels ? nextPosition.pixels : null;
+      nextPosition.addListener(_handleScrollTick);
+      nextPosition.isScrollingNotifier.addListener(_handleIsScrollingChanged);
+    }
+  }
+
+  void _detachScrollPosition() {
+    final position = _scrollPosition;
+    if (position != null) {
+      position.removeListener(_handleScrollTick);
+      position.isScrollingNotifier.removeListener(_handleIsScrollingChanged);
+      _scrollPosition = null;
+      _lastScrollPixels = null;
+    }
+  }
+
+  void _revealScrollSlots({required bool scheduleHideImmediately}) {
+    _hideScrollSlotsTimer?.cancel();
+    _hideScrollSlotsTimer = null;
+    if (!_isScrollSlotsVisible && mounted) {
+      setState(() {
+        _isScrollSlotsVisible = true;
+      });
+    }
+    if (scheduleHideImmediately) {
+      _scheduleHideScrollSlots();
+    }
+  }
+
+  void _scheduleHideScrollSlots() {
+    _hideScrollSlotsTimer?.cancel();
+    _hideScrollSlotsTimer = Timer(const Duration(seconds: 1), () {
+      _hideScrollSlotsTimer = null;
+      if (!mounted) {
+        return;
+      }
+      if (_isScrollSlotsVisible) {
+        setState(() {
+          _isScrollSlotsVisible = false;
+        });
+      }
+    });
+  }
+
+  void _handleIsScrollingChanged() {
+    final position = _scrollPosition;
+    if (position == null) {
+      return;
+    }
+    if (position.isScrollingNotifier.value) {
+      _revealScrollSlots(scheduleHideImmediately: false);
+    } else if (_isScrollSlotsVisible) {
+      _scheduleHideScrollSlots();
+    }
+  }
+
+  void _handleScrollTick() {
+    final position = _scrollPosition;
+    if (position == null || !position.hasPixels) {
+      return;
+    }
+    final pixels = position.pixels;
+    if (_lastScrollPixels == pixels) {
+      return;
+    }
+    _lastScrollPixels = pixels;
+    _revealScrollSlots(
+      scheduleHideImmediately: !position.isScrollingNotifier.value,
+    );
+  }
+
+  _InsertSlotVisibilityMode _resolveInsertSlotVisibilityMode(
+    BuildContext context,
+  ) {
+    final platform = Theme.of(context).platform;
+    final isMobile =
+        platform == TargetPlatform.iOS || platform == TargetPlatform.android;
+    if (isMobile) {
+      return _InsertSlotVisibilityMode.scrollTriggered;
+    }
+    if (kIsWeb) {
+      return _InsertSlotVisibilityMode.hoverTriggered;
+    }
+    return _InsertSlotVisibilityMode.alwaysVisible;
   }
 
   void _ensureFocusNode(String blockId) {
@@ -163,6 +284,7 @@ class _DEditorViewState extends State<DEditorView> {
       } else if (block is ImageBlock) {
         activeImageIds.add(block.id);
         _syncController(_altControllers, block.id, block.alt);
+        _syncController(_captionControllers, block.id, block.caption ?? '');
       }
     }
 
@@ -178,6 +300,7 @@ class _DEditorViewState extends State<DEditorView> {
         .toList();
     for (final id in staleImageIds) {
       _altControllers.remove(id)?.dispose();
+      _captionControllers.remove(id)?.dispose();
     }
 
     final staleFocusIds = _focusNodes.keys
@@ -287,7 +410,12 @@ class _DEditorViewState extends State<DEditorView> {
     });
   }
 
-  void _handleImageChanged(String blockId, {String? src, String? alt}) {
+  void _handleImageChanged(
+    String blockId, {
+    String? src,
+    String? alt,
+    String? caption,
+  }) {
     final callback = widget.onChanged;
     if (callback == null) {
       return;
@@ -298,7 +426,15 @@ class _DEditorViewState extends State<DEditorView> {
     if (!exists) {
       return;
     }
-    callback(updateImageBlock(widget.document, blockId, src: src, alt: alt));
+    callback(
+      updateImageBlock(
+        widget.document,
+        blockId,
+        src: src,
+        alt: alt,
+        caption: caption,
+      ),
+    );
   }
 
   void _handleMove(int fromIndex, int toIndex) {
@@ -327,81 +463,116 @@ class _DEditorViewState extends State<DEditorView> {
     final doc = widget.document;
     final theme = Theme.of(context);
     final enabled = widget.onChanged != null;
+    final visibilityMode = _resolveInsertSlotVisibilityMode(context);
 
     return Semantics(
       container: true,
       explicitChildNodes: true,
       label: 'd-editor:${doc.id}',
-      child: Padding(
-        padding: const EdgeInsets.only(top: 48),
-        child: Column(
-          key: ValueKey<String>('d-editor-${doc.id}'),
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            if (doc.blocks.isEmpty)
-              Container(
-                key: const ValueKey<String>('d-editor-empty'),
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: theme.colorScheme.outlineVariant),
-                  color: theme.colorScheme.surfaceContainerLowest,
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: <Widget>[
-                    Text(
-                      'Start your document by inserting a component.',
-                      textAlign: TextAlign.center,
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
+      child: doc.blocks.isEmpty
+          ? Column(
+              key: ValueKey<String>('d-editor-${doc.id}'),
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Container(
+                  key: const ValueKey<String>('d-editor-empty'),
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: theme.colorScheme.outlineVariant,
+                    ),
+                    color: theme.colorScheme.surfaceContainerLowest,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      Text(
+                        'Start your document by inserting a component.',
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 10),
-                    _InsertSlot(
-                      index: 0,
-                      positionLabel: 'first component',
-                      isOpen: _openSlotIndex == 0,
-                      enabled: enabled,
-                      onToggle: _toggleSlot,
-                      onSelect: _handleInsert,
-                    ),
-                  ],
-                ),
-              )
-            else ...<Widget>[
-              _InsertSlot(
-                index: 0,
-                positionLabel: 'at top',
-                isOpen: _openSlotIndex == 0,
-                enabled: enabled,
-                onToggle: _toggleSlot,
-                onSelect: _handleInsert,
-              ),
-              for (var i = 0; i < doc.blocks.length; i++) ...<Widget>[
-                const SizedBox(height: 6),
-                _buildEditableBlock(
-                  block: doc.blocks[i],
-                  index: i,
-                  total: doc.blocks.length,
-                  enabled: enabled,
-                ),
-                const SizedBox(height: 6),
-                _InsertSlot(
-                  index: i + 1,
-                  positionLabel: i + 1 == doc.blocks.length
-                      ? 'at bottom'
-                      : 'between',
-                  isOpen: _openSlotIndex == i + 1,
-                  enabled: enabled,
-                  onToggle: _toggleSlot,
-                  onSelect: _handleInsert,
+                      const SizedBox(height: 10),
+                      _InsertSlot(
+                        index: 0,
+                        positionLabel: 'first component',
+                        isOpen: _openSlotIndex == 0,
+                        enabled: enabled,
+                        onToggle: _toggleSlot,
+                        onSelect: _handleInsert,
+                      ),
+                    ],
+                  ),
                 ),
               ],
-            ],
-          ],
-        ),
-      ),
+            )
+          : LayoutBuilder(
+              builder: (BuildContext context, BoxConstraints constraints) {
+                final slotWidth = constraints.hasBoundedWidth
+                    ? constraints.maxWidth
+                    : null;
+                return _EditorStack(
+                  key: ValueKey<String>('d-editor-${doc.id}'),
+                  children: <Widget>[
+                    _EditorOverlayChild(
+                      verticalOffset: 0.5,
+                      child: _CompactInsertSlotTrigger(
+                        index: 0,
+                        positionLabel: 'at top',
+                        isOpen: _openSlotIndex == 0,
+                        enabled: enabled,
+                        visibilityMode: visibilityMode,
+                        isScrollVisible: _isScrollSlotsVisible,
+                        slotWidth: slotWidth,
+                        onToggle: _toggleSlot,
+                        onSelect: _handleInsert,
+                      ),
+                    ),
+                    for (var i = 0; i < doc.blocks.length; i++) ...<Widget>[
+                      if (i > 0) ...<Widget>[
+                        const SizedBox(height: _kHalfBlockStackGap),
+                        _EditorOverlayChild(
+                          child: _CompactInsertSlotTrigger(
+                            index: i,
+                            positionLabel: 'between',
+                            isOpen: _openSlotIndex == i,
+                            enabled: enabled,
+                            visibilityMode: visibilityMode,
+                            isScrollVisible: _isScrollSlotsVisible,
+                            slotWidth: slotWidth,
+                            onToggle: _toggleSlot,
+                            onSelect: _handleInsert,
+                          ),
+                        ),
+                        const SizedBox(height: _kHalfBlockStackGap),
+                      ],
+                      _buildEditableBlock(
+                        block: doc.blocks[i],
+                        index: i,
+                        total: doc.blocks.length,
+                        enabled: enabled,
+                      ),
+                    ],
+                    _EditorOverlayChild(
+                      verticalOffset: -0.5,
+                      child: _CompactInsertSlotTrigger(
+                        index: doc.blocks.length,
+                        positionLabel: 'at bottom',
+                        isOpen: _openSlotIndex == doc.blocks.length,
+                        enabled: enabled,
+                        visibilityMode: visibilityMode,
+                        isScrollVisible: _isScrollSlotsVisible,
+                        slotWidth: slotWidth,
+                        onToggle: _toggleSlot,
+                        onSelect: _handleInsert,
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
     );
   }
 
@@ -416,6 +587,7 @@ class _DEditorViewState extends State<DEditorView> {
         key: ValueKey<String>('d-editor-block-${block.id}'),
         block: block,
         altController: _altControllers[block.id]!,
+        captionController: _captionControllers[block.id]!,
         focusNode: _focusNodes[block.id]!,
         index: index,
         total: total,
@@ -424,8 +596,13 @@ class _DEditorViewState extends State<DEditorView> {
         imageConfig: widget.imageConfig,
         onFocus: () => _handleFocusBlock(block.id),
         onDismissFocus: () => _handleDismissFocus(block.id),
-        onImageChanged: ({String? src, String? alt}) =>
-            _handleImageChanged(block.id, src: src, alt: alt),
+        onImageChanged: ({String? src, String? alt, String? caption}) =>
+            _handleImageChanged(
+              block.id,
+              src: src,
+              alt: alt,
+              caption: caption,
+            ),
         onMoveUp: () => _handleMove(index, index - 1),
         onMoveDown: () => _handleMove(index, index + 1),
         onRemove: () => _handleRemove(block.id),
@@ -448,6 +625,41 @@ class _DEditorViewState extends State<DEditorView> {
       onMoveUp: () => _handleMove(index, index - 1),
       onMoveDown: () => _handleMove(index, index + 1),
       onRemove: () => _handleRemove(textBlock.id),
+    );
+  }
+}
+
+class _InsertSlotPicker extends StatelessWidget {
+  const _InsertSlotPicker({required this.index, required this.onSelect});
+
+  final int index;
+  final void Function(int index, _InsertableComponent kind) onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      key: ValueKey<String>('d-editor-picker-$index'),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(8),
+        color: theme.colorScheme.surfaceContainerLow,
+        border: Border.all(color: theme.colorScheme.outlineVariant),
+      ),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        alignment: WrapAlignment.center,
+        children: _InsertableComponent.values
+            .map(
+              (kind) => FilledButton.tonal(
+                key: ValueKey<String>('d-editor-picker-$index-${kind.name}'),
+                onPressed: () => onSelect(index, kind),
+                child: Text(_labelForInsertable(kind)),
+              ),
+            )
+            .toList(growable: false),
+      ),
     );
   }
 }
@@ -509,34 +721,500 @@ class _InsertSlot extends StatelessWidget {
         ),
         if (isOpen) ...<Widget>[
           const SizedBox(height: 8),
-          Container(
-            key: ValueKey<String>('d-editor-picker-$index'),
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(8),
-              color: theme.colorScheme.surfaceContainerLow,
-              border: Border.all(color: theme.colorScheme.outlineVariant),
-            ),
-            child: Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              alignment: WrapAlignment.center,
-              children: _InsertableComponent.values
-                  .map(
-                    (kind) => FilledButton.tonal(
-                      key: ValueKey<String>(
-                        'd-editor-picker-$index-${kind.name}',
-                      ),
-                      onPressed: () => onSelect(index, kind),
-                      child: Text(_labelForInsertable(kind)),
-                    ),
-                  )
-                  .toList(growable: false),
-            ),
-          ),
+          _InsertSlotPicker(index: index, onSelect: onSelect),
         ],
       ],
     );
+  }
+}
+
+class _CompactInsertSlotTrigger extends StatefulWidget {
+  const _CompactInsertSlotTrigger({
+    required this.index,
+    required this.positionLabel,
+    required this.isOpen,
+    required this.enabled,
+    required this.visibilityMode,
+    required this.isScrollVisible,
+    required this.slotWidth,
+    required this.onToggle,
+    required this.onSelect,
+  });
+
+  final int index;
+  final String positionLabel;
+  final bool isOpen;
+  final bool enabled;
+  final _InsertSlotVisibilityMode visibilityMode;
+  final bool isScrollVisible;
+  final double? slotWidth;
+  final ValueChanged<int> onToggle;
+  final void Function(int index, _InsertableComponent kind) onSelect;
+
+  @override
+  State<_CompactInsertSlotTrigger> createState() =>
+      _CompactInsertSlotTriggerState();
+}
+
+class _CompactInsertSlotTriggerState extends State<_CompactInsertSlotTrigger> {
+  final LayerLink _pickerLink = LayerLink();
+  final OverlayPortalController _pickerOverlayController =
+      OverlayPortalController();
+  bool _isHovered = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _schedulePickerOverlaySync();
+  }
+
+  @override
+  void didUpdateWidget(covariant _CompactInsertSlotTrigger oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.isOpen != widget.isOpen) {
+      _schedulePickerOverlaySync();
+    }
+  }
+
+  void _schedulePickerOverlaySync() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) {
+        return;
+      }
+      if (widget.isOpen && !_pickerOverlayController.isShowing) {
+        _pickerOverlayController.show();
+      } else if (!widget.isOpen && _pickerOverlayController.isShowing) {
+        _pickerOverlayController.hide();
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isVisible = switch (widget.visibilityMode) {
+      _InsertSlotVisibilityMode.alwaysVisible => true,
+      _InsertSlotVisibilityMode.hoverTriggered => widget.isOpen || _isHovered,
+      _InsertSlotVisibilityMode.scrollTriggered =>
+        widget.isOpen || widget.isScrollVisible,
+    };
+
+    Widget slotVisual = OverlayPortal(
+      controller: _pickerOverlayController,
+      overlayChildBuilder: (BuildContext overlayContext) {
+        return Positioned(
+          left: 0,
+          top: 0,
+          child: CompositedTransformFollower(
+            link: _pickerLink,
+            showWhenUnlinked: false,
+            targetAnchor: Alignment.bottomCenter,
+            followerAnchor: Alignment.topCenter,
+            offset: const Offset(0, 6),
+            child: SizedBox(
+              width: widget.slotWidth,
+              child: Material(
+                elevation: 6,
+                borderRadius: BorderRadius.circular(8),
+                color: Colors.transparent,
+                child: _InsertSlotPicker(
+                  index: widget.index,
+                  onSelect: widget.onSelect,
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+      child: CompositedTransformTarget(
+        link: _pickerLink,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 22),
+          child: Stack(
+            alignment: Alignment.center,
+            children: <Widget>[
+              IgnorePointer(
+                child: AnimatedOpacity(
+                  key: ValueKey<String>(
+                    'd-editor-insert-opacity-${widget.index}',
+                  ),
+                  opacity: isVisible ? 1.0 : 0.0,
+                  duration: const Duration(milliseconds: 150),
+                  child: Divider(
+                    height: 1,
+                    thickness: 1,
+                    color: theme.colorScheme.outlineVariant,
+                  ),
+                ),
+              ),
+              IgnorePointer(
+                ignoring: !isVisible,
+                child: AnimatedOpacity(
+                  opacity: isVisible ? 1.0 : 0.0,
+                  duration: const Duration(milliseconds: 150),
+                  child: OutlinedButton.icon(
+                    key: ValueKey<String>(
+                      'd-editor-insert-trigger-${widget.index}',
+                    ),
+                    onPressed: widget.enabled
+                        ? () => widget.onToggle(widget.index)
+                        : null,
+                    icon: Icon(
+                      widget.isOpen ? Icons.close : Icons.add,
+                      size: 13,
+                    ),
+                    label: Text(
+                      widget.isOpen
+                          ? 'Close picker'
+                          : 'Insert ${widget.positionLabel}',
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      minimumSize: Size.zero,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 3,
+                      ),
+                      backgroundColor: widget.isOpen
+                          ? theme.colorScheme.onSurface
+                          : theme.colorScheme.surface,
+                      foregroundColor: widget.isOpen
+                          ? theme.colorScheme.surface
+                          : theme.colorScheme.onSurfaceVariant,
+                      side: BorderSide(
+                        color: widget.isOpen
+                            ? theme.colorScheme.onSurface
+                            : theme.colorScheme.outlineVariant,
+                      ),
+                      shape: const StadiumBorder(),
+                      textStyle: const TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        height: 1.2,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    if (widget.visibilityMode == _InsertSlotVisibilityMode.hoverTriggered) {
+      slotVisual = MouseRegion(
+        opaque: false,
+        onEnter: (_) {
+          if (!_isHovered) {
+            setState(() => _isHovered = true);
+          }
+        },
+        onExit: (_) {
+          if (_isHovered) {
+            setState(() => _isHovered = false);
+          }
+        },
+        child: slotVisual,
+      );
+    }
+
+    return _ZeroHeightFloatingSlot(
+      key: ValueKey<String>('d-editor-insert-slot-${widget.index}'),
+      child: slotVisual,
+    );
+  }
+}
+
+/// A layout wrapper that occupies 0 logical pixels in height while painting
+/// and hit-testing its overflowing child centered vertically on its anchor.
+class _ZeroHeightFloatingSlot extends SingleChildRenderObjectWidget {
+  const _ZeroHeightFloatingSlot({required super.child, super.key});
+
+  @override
+  _RenderZeroHeightFloatingSlot createRenderObject(BuildContext context) {
+    return _RenderZeroHeightFloatingSlot();
+  }
+}
+
+class _RenderZeroHeightFloatingSlot extends RenderProxyBox {
+  double get _childVerticalOffset {
+    final currentChild = child;
+    if (currentChild == null) {
+      return 0.0;
+    }
+    return -currentChild.size.height / 2.0;
+  }
+
+  @override
+  double computeMinIntrinsicHeight(double width) => 0.0;
+
+  @override
+  double computeMaxIntrinsicHeight(double width) => 0.0;
+
+  @override
+  Size computeDryLayout(BoxConstraints constraints) {
+    final width = constraints.hasBoundedWidth ? constraints.maxWidth : 0.0;
+    return constraints.constrain(Size(width, 0.0));
+  }
+
+  @override
+  void performLayout() {
+    final currentChild = child;
+    final width = constraints.hasBoundedWidth ? constraints.maxWidth : 0.0;
+    if (currentChild != null) {
+      currentChild.layout(
+        BoxConstraints(minWidth: width, maxWidth: width),
+        parentUsesSize: true,
+      );
+    }
+    size = constraints.constrain(Size(width, 0.0));
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    final currentChild = child;
+    if (currentChild != null) {
+      context.paintChild(currentChild, offset + Offset(0, _childVerticalOffset));
+    }
+  }
+
+  @override
+  void applyPaintTransform(RenderBox child, Matrix4 transform) {
+    transform.translateByDouble(0.0, _childVerticalOffset, 0.0, 1.0);
+  }
+
+  @override
+  bool hitTest(BoxHitTestResult result, {required Offset position}) {
+    final currentChild = child;
+    if (currentChild == null) {
+      return false;
+    }
+    return result.addWithPaintOffset(
+      offset: Offset(0, _childVerticalOffset),
+      position: position,
+      hitTest: (BoxHitTestResult result, Offset transformed) {
+        return currentChild.hitTest(result, position: transformed);
+      },
+    );
+  }
+}
+
+class _EditorStackParentData extends ContainerBoxParentData<RenderBox> {
+  bool isOverlayLayer = false;
+  double verticalOffset = 0.0;
+}
+
+class _EditorOverlayChild extends ParentDataWidget<_EditorStackParentData> {
+  const _EditorOverlayChild({required super.child, this.verticalOffset = 0.0});
+
+  final double verticalOffset;
+
+  @override
+  void applyParentData(RenderObject renderObject) {
+    final parentData = renderObject.parentData! as _EditorStackParentData;
+    var needsLayout = false;
+    if (!parentData.isOverlayLayer) {
+      parentData.isOverlayLayer = true;
+      needsLayout = true;
+    }
+    if (parentData.verticalOffset != verticalOffset) {
+      parentData.verticalOffset = verticalOffset;
+      needsLayout = true;
+    }
+    if (needsLayout) {
+      renderObject.parent?.markNeedsLayout();
+    }
+  }
+
+  @override
+  Type get debugTypicalAncestorWidgetClass => _EditorStack;
+}
+
+/// Vertical stack that lays out children sequentially while painting and
+/// hit-testing [_EditorOverlayChild] slots above normal block children so
+/// 1px floating insert triggers are never occluded by adjacent blocks.
+class _EditorStack extends MultiChildRenderObjectWidget {
+  const _EditorStack({required super.children, super.key});
+
+  @override
+  _RenderEditorStack createRenderObject(BuildContext context) {
+    return _RenderEditorStack();
+  }
+}
+
+class _RenderEditorStack extends RenderBox
+    with
+        ContainerRenderObjectMixin<RenderBox, _EditorStackParentData>,
+        RenderBoxContainerDefaultsMixin<RenderBox, _EditorStackParentData> {
+  @override
+  void setupParentData(RenderBox child) {
+    if (child.parentData is! _EditorStackParentData) {
+      child.parentData = _EditorStackParentData();
+    }
+  }
+
+  @override
+  double computeMinIntrinsicWidth(double height) {
+    var maxWidth = 0.0;
+    var child = firstChild;
+    while (child != null) {
+      final w = child.getMinIntrinsicWidth(height);
+      if (w > maxWidth) {
+        maxWidth = w;
+      }
+      child = childAfter(child);
+    }
+    return maxWidth;
+  }
+
+  @override
+  double computeMaxIntrinsicWidth(double height) {
+    var maxWidth = 0.0;
+    var child = firstChild;
+    while (child != null) {
+      final w = child.getMaxIntrinsicWidth(height);
+      if (w > maxWidth) {
+        maxWidth = w;
+      }
+      child = childAfter(child);
+    }
+    return maxWidth;
+  }
+
+  @override
+  double computeMinIntrinsicHeight(double width) {
+    var totalHeight = 0.0;
+    var child = firstChild;
+    while (child != null) {
+      totalHeight += child.getMinIntrinsicHeight(width);
+      child = childAfter(child);
+    }
+    return totalHeight;
+  }
+
+  @override
+  double computeMaxIntrinsicHeight(double width) {
+    var totalHeight = 0.0;
+    var child = firstChild;
+    while (child != null) {
+      totalHeight += child.getMaxIntrinsicHeight(width);
+      child = childAfter(child);
+    }
+    return totalHeight;
+  }
+
+  @override
+  Size computeDryLayout(BoxConstraints constraints) {
+    final width = constraints.hasBoundedWidth
+        ? constraints.maxWidth
+        : computeMaxIntrinsicWidth(double.infinity);
+    final childConstraints = BoxConstraints(minWidth: width, maxWidth: width);
+
+    var y = 0.0;
+    var child = firstChild;
+    while (child != null) {
+      y += child.getDryLayout(childConstraints).height;
+      child = childAfter(child);
+    }
+    return constraints.constrain(Size(width, y));
+  }
+
+  @override
+  void performLayout() {
+    final width = constraints.hasBoundedWidth
+        ? constraints.maxWidth
+        : computeMaxIntrinsicWidth(double.infinity);
+    final childConstraints = BoxConstraints(minWidth: width, maxWidth: width);
+
+    var y = 0.0;
+    var child = firstChild;
+    while (child != null) {
+      child.layout(childConstraints, parentUsesSize: true);
+      final childParentData = child.parentData! as _EditorStackParentData;
+      childParentData.offset = Offset(0, y + childParentData.verticalOffset);
+      y += child.size.height;
+      child = childParentData.nextSibling;
+    }
+
+    size = constraints.constrain(Size(width, y));
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    var child = firstChild;
+    while (child != null) {
+      final childParentData = child.parentData! as _EditorStackParentData;
+      if (!childParentData.isOverlayLayer) {
+        context.paintChild(child, childParentData.offset + offset);
+      }
+      child = childParentData.nextSibling;
+    }
+
+    child = firstChild;
+    while (child != null) {
+      final childParentData = child.parentData! as _EditorStackParentData;
+      if (childParentData.isOverlayLayer) {
+        context.paintChild(child, childParentData.offset + offset);
+      }
+      child = childParentData.nextSibling;
+    }
+  }
+
+  @override
+  void applyPaintTransform(RenderBox child, Matrix4 transform) {
+    final childParentData = child.parentData! as _EditorStackParentData;
+    transform.translateByDouble(
+      childParentData.offset.dx,
+      childParentData.offset.dy,
+      0.0,
+      1.0,
+    );
+  }
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) {
+    var child = lastChild;
+    while (child != null) {
+      final currentChild = child;
+      final childParentData =
+          currentChild.parentData! as _EditorStackParentData;
+      if (childParentData.isOverlayLayer) {
+        final isHit = result.addWithPaintOffset(
+          offset: childParentData.offset,
+          position: position,
+          hitTest: (BoxHitTestResult result, Offset transformed) {
+            return currentChild.hitTest(result, position: transformed);
+          },
+        );
+        if (isHit) {
+          return true;
+        }
+      }
+      child = childParentData.previousSibling;
+    }
+
+    child = lastChild;
+    while (child != null) {
+      final currentChild = child;
+      final childParentData =
+          currentChild.parentData! as _EditorStackParentData;
+      if (!childParentData.isOverlayLayer) {
+        final isHit = result.addWithPaintOffset(
+          offset: childParentData.offset,
+          position: position,
+          hitTest: (BoxHitTestResult result, Offset transformed) {
+            return currentChild.hitTest(result, position: transformed);
+          },
+        );
+        if (isHit) {
+          return true;
+        }
+      }
+      child = childParentData.previousSibling;
+    }
+
+    return false;
   }
 }
 
@@ -627,7 +1305,7 @@ class _EditableTextBlockItemState extends State<_EditableTextBlockItem> {
             link: _layerLink,
             showWhenUnlinked: false,
             followerAnchor: Alignment.bottomLeft,
-            offset: const Offset(0, -6),
+            offset: const Offset(0, -10),
             child: TapRegion(
               groupId: _tapGroupId,
               child: _FloatingTextMenuBar(
@@ -661,36 +1339,44 @@ class _EditableTextBlockItemState extends State<_EditableTextBlockItem> {
               widget.onDismissFocus();
             }
           },
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(8),
-              color: widget.isFocused
-                  ? theme.colorScheme.surfaceContainerLowest
-                  : Colors.transparent,
-              border: Border.all(
-                color: widget.isFocused
-                    ? theme.colorScheme.outline
-                    : Colors.transparent,
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: <Widget>[
+              if (widget.isFocused)
+                Positioned(
+                  left: -6,
+                  right: -6,
+                  top: -4,
+                  bottom: -4,
+                  child: IgnorePointer(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(8),
+                        color: theme.colorScheme.surfaceContainerLowest,
+                        border: Border.all(color: theme.colorScheme.outline),
+                      ),
+                    ),
+                  ),
+                ),
+              TextField(
+                key: ValueKey<String>('d-editor-input-${widget.block.id}'),
+                controller: widget.controller,
+                focusNode: widget.focusNode,
+                enabled: widget.enabled,
+                minLines: 1,
+                maxLines: null,
+                style: meta.textStyle,
+                decoration: InputDecoration(
+                  hintText: meta.placeholder,
+                  border: InputBorder.none,
+                  isDense: true,
+                  isCollapsed: true,
+                  contentPadding: EdgeInsets.zero,
+                ),
+                onChanged: (nextText) =>
+                    widget.onTextChanged(widget.block.id, nextText),
               ),
-            ),
-            child: TextField(
-              key: ValueKey<String>('d-editor-input-${widget.block.id}'),
-              controller: widget.controller,
-              focusNode: widget.focusNode,
-              enabled: widget.enabled,
-              minLines: widget.block is TextBlock ? 2 : 1,
-              maxLines: null,
-              style: meta.textStyle,
-              decoration: InputDecoration(
-                hintText: meta.placeholder,
-                border: InputBorder.none,
-                isDense: true,
-                contentPadding: const EdgeInsets.all(4),
-              ),
-              onChanged: (nextText) =>
-                  widget.onTextChanged(widget.block.id, nextText),
-            ),
+            ],
           ),
         ),
       ),
@@ -702,6 +1388,7 @@ class _EditableImageBlockItem extends StatefulWidget {
   const _EditableImageBlockItem({
     required this.block,
     required this.altController,
+    required this.captionController,
     required this.focusNode,
     required this.index,
     required this.total,
@@ -719,6 +1406,7 @@ class _EditableImageBlockItem extends StatefulWidget {
 
   final ImageBlock block;
   final TextEditingController altController;
+  final TextEditingController captionController;
   final FocusNode focusNode;
   final int index;
   final int total;
@@ -727,7 +1415,8 @@ class _EditableImageBlockItem extends StatefulWidget {
   final DEditorImageConfig? imageConfig;
   final VoidCallback onFocus;
   final VoidCallback onDismissFocus;
-  final void Function({String? src, String? alt}) onImageChanged;
+  final void Function({String? src, String? alt, String? caption})
+  onImageChanged;
   final VoidCallback onMoveUp;
   final VoidCallback onMoveDown;
   final VoidCallback onRemove;
@@ -740,6 +1429,7 @@ class _EditableImageBlockItem extends StatefulWidget {
 class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
   final LayerLink _layerLink = LayerLink();
   final OverlayPortalController _overlayController = OverlayPortalController();
+  final FocusNode _captionFocusNode = FocusNode();
 
   int _uploadCounter = 0;
   bool _isUploading = false;
@@ -753,7 +1443,21 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
   @override
   void initState() {
     super.initState();
+    _captionFocusNode.addListener(_handleCaptionFocusChanged);
     _scheduleOverlaySync();
+  }
+
+  @override
+  void dispose() {
+    _captionFocusNode.removeListener(_handleCaptionFocusChanged);
+    _captionFocusNode.dispose();
+    super.dispose();
+  }
+
+  void _handleCaptionFocusChanged() {
+    if (_captionFocusNode.hasFocus && !widget.isFocused) {
+      widget.onFocus();
+    }
   }
 
   @override
@@ -805,31 +1509,43 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
       return;
     }
 
-    final maxBytes = config.maxSizeBytes;
-    if (maxBytes != null && picked.bytes.lengthInBytes > maxBytes) {
-      setState(() {
-        _isUploading = false;
-        _uploadProgress = null;
-        _previewBytes = null;
-        _lastPickedImage = null;
-        _errorMessage =
-            'Image exceeds maximum size (${_formatMaxSize(maxBytes)}).';
-      });
-      return;
-    }
-
     final runId = ++_uploadCounter;
     setState(() {
       _isUploading = true;
       _uploadProgress = null;
-      _previewBytes = picked.bytes;
+      _previewBytes = null;
       _errorMessage = null;
       _lastPickedImage = picked;
     });
 
     try {
+      final prepared = config.onPrepareImage != null
+          ? await config.onPrepareImage!(picked)
+          : picked;
+      if (!mounted || runId != _uploadCounter) {
+        return;
+      }
+
+      final maxBytes = config.maxSizeBytes;
+      if (maxBytes != null && prepared.bytes.lengthInBytes > maxBytes) {
+        setState(() {
+          _isUploading = false;
+          _uploadProgress = null;
+          _previewBytes = null;
+          _lastPickedImage = null;
+          _errorMessage =
+              'Image exceeds maximum size (${_formatMaxSize(maxBytes)}).';
+        });
+        return;
+      }
+
+      setState(() {
+        _previewBytes = isHeicPickedImage(prepared) ? null : prepared.bytes;
+        _lastPickedImage = prepared;
+      });
+
       final result = await config.onUploadImage(
-        picked,
+        prepared,
         blockId: widget.block.id,
         onProgress: (progress) {
           if (!mounted || runId != _uploadCounter) {
@@ -892,7 +1608,7 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
             link: _layerLink,
             showWhenUnlinked: false,
             followerAnchor: Alignment.bottomLeft,
-            offset: const Offset(0, -6),
+            offset: const Offset(0, -10),
             child: TapRegion(
               groupId: _tapGroupId,
               child: _FloatingImageMenuBar(
@@ -932,107 +1648,168 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
               onTap: widget.onFocus,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(8),
-                  color: widget.isFocused
-                      ? theme.colorScheme.surfaceContainerLowest
-                      : Colors.transparent,
-                  border: Border.all(
-                    color: widget.isFocused
-                        ? theme.colorScheme.outline
-                        : Colors.transparent,
-                  ),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: <Widget>[
-                    if (_previewBytes != null)
-                      _buildImageFrame(
-                        theme: theme,
-                        child: Opacity(
-                          opacity: _isUploading ? 0.6 : 1,
-                          child: Image.memory(
-                            _previewBytes!,
-                            key: ValueKey<String>(
+              child: Stack(
+                clipBehavior: Clip.none,
+                children: <Widget>[
+                  if (widget.isFocused)
+                    Positioned(
+                      left: -6,
+                      right: -6,
+                      top: -4,
+                      bottom: -4,
+                      child: IgnorePointer(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(8),
+                            color: theme.colorScheme.surfaceContainerLowest,
+                            border: Border.all(
+                              color: theme.colorScheme.outline,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      if (_previewBytes != null)
+                        _buildImageFrame(
+                          theme: theme,
+                          child: Opacity(
+                            opacity: _isUploading ? 0.6 : 1,
+                            child: Image.memory(
+                              _previewBytes!,
+                              key: ValueKey<String>(
+                                'd-editor-image-preview-${widget.block.id}',
+                              ),
+                              fit: BoxFit.contain,
+                              errorBuilder: (context, _, _) =>
+                                  _buildPlaceholder(
+                                    theme: theme,
+                                    message: 'Uploading image…',
+                                    showChooseButton: false,
+                                  ),
+                            ),
+                          ),
+                        )
+                      else if (hasSafePersistedSrc)
+                        _buildImageFrame(
+                          theme: theme,
+                          child: buildSafeEditorImage(
+                            src: widget.block.src,
+                            alt: widget.block.alt,
+                            imageKey: ValueKey<String>(
                               'd-editor-image-preview-${widget.block.id}',
                             ),
-                            fit: BoxFit.contain,
-                          ),
-                        ),
-                      )
-                    else if (hasSafePersistedSrc)
-                      _buildImageFrame(
-                        theme: theme,
-                        child: buildSafeEditorImage(
-                          src: widget.block.src,
-                          alt: widget.block.alt,
-                          imageKey: ValueKey<String>(
-                            'd-editor-image-preview-${widget.block.id}',
-                          ),
-                          fallbackBuilder: (context) => _buildPlaceholder(
-                            theme: theme,
-                            message: 'Image could not be loaded.',
-                            showChooseButton: hasUploadConfig && widget.enabled,
-                          ),
-                        ),
-                      )
-                    else
-                      _buildPlaceholder(
-                        theme: theme,
-                        message: hasInvalidPersistedSrc
-                            ? 'Unsupported image URL.'
-                            : hasUploadConfig
-                            ? 'Choose an image to upload.'
-                            : 'Image upload is not configured.',
-                        showChooseButton: hasUploadConfig && widget.enabled,
-                      ),
-                    if (_errorMessage != null) ...<Widget>[
-                      const SizedBox(height: 8),
-                      Container(
-                        key: ValueKey<String>(
-                          'd-editor-image-error-${widget.block.id}',
-                        ),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 8,
-                        ),
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(6),
-                          color: theme.colorScheme.errorContainer,
-                        ),
-                        child: Row(
-                          children: <Widget>[
-                            Expanded(
-                              child: Text(
-                                _errorMessage!,
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  color: theme.colorScheme.onErrorContainer,
-                                ),
-                              ),
+                            fallbackBuilder: (context) => _buildPlaceholder(
+                              theme: theme,
+                              message: isLikelyHeicSrc(widget.block.src)
+                                  ? 'HEIC/HEIF image could not be decoded on this platform.'
+                                  : 'Image could not be loaded.',
+                              showChooseButton:
+                                  hasUploadConfig && widget.enabled,
                             ),
-                            if (_lastPickedImage != null &&
-                                widget.enabled &&
-                                hasUploadConfig)
-                              TextButton(
-                                key: ValueKey<String>(
-                                  'd-editor-image-retry-${widget.block.id}',
-                                ),
-                                onPressed: () {
-                                  final last = _lastPickedImage;
-                                  if (last != null) {
-                                    _uploadPickedImage(last);
-                                  }
-                                },
-                                child: const Text('Retry'),
-                              ),
-                          ],
+                          ),
+                        )
+                      else
+                        _buildPlaceholder(
+                          theme: theme,
+                          message: hasInvalidPersistedSrc
+                              ? 'Unsupported image URL.'
+                              : hasUploadConfig
+                              ? 'Choose an image to upload.'
+                              : 'Image upload is not configured.',
+                          showChooseButton: hasUploadConfig && widget.enabled,
                         ),
-                      ),
+                      if (widget.isFocused) ...<Widget>[
+                        const SizedBox(height: 6),
+                        TextField(
+                          key: ValueKey<String>(
+                            'd-editor-image-caption-${widget.block.id}',
+                          ),
+                          controller: widget.captionController,
+                          focusNode: _captionFocusNode,
+                          enabled: widget.enabled,
+                          minLines: 1,
+                          maxLines: null,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 14,
+                            height: 1.45,
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                          decoration: const InputDecoration(
+                            hintText: 'Add a caption…',
+                            border: InputBorder.none,
+                            isDense: true,
+                            isCollapsed: true,
+                            contentPadding: EdgeInsets.zero,
+                          ),
+                          onChanged: (nextCaption) =>
+                              widget.onImageChanged(caption: nextCaption),
+                        ),
+                      ] else if (widget.block.caption != null &&
+                          widget.block.caption!.isNotEmpty) ...<Widget>[
+                        const SizedBox(height: 6),
+                        Text(
+                          widget.block.caption!,
+                          key: ValueKey<String>(
+                            'd-editor-image-caption-text-${widget.block.id}',
+                          ),
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 14,
+                            height: 1.45,
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                      if (_errorMessage != null) ...<Widget>[
+                        const SizedBox(height: 8),
+                        Container(
+                          key: ValueKey<String>(
+                            'd-editor-image-error-${widget.block.id}',
+                          ),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(6),
+                            color: theme.colorScheme.errorContainer,
+                          ),
+                          child: Row(
+                            children: <Widget>[
+                              Expanded(
+                                child: Text(
+                                  _errorMessage!,
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: theme.colorScheme.onErrorContainer,
+                                  ),
+                                ),
+                              ),
+                              if (_lastPickedImage != null &&
+                                  widget.enabled &&
+                                  hasUploadConfig)
+                                TextButton(
+                                  key: ValueKey<String>(
+                                    'd-editor-image-retry-${widget.block.id}',
+                                  ),
+                                  onPressed: () {
+                                    final last = _lastPickedImage;
+                                    if (last != null) {
+                                      _uploadPickedImage(last);
+                                    }
+                                  },
+                                  child: const Text('Retry'),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ],
                     ],
-                  ],
-                ),
+                  ),
+                ],
               ),
             ),
           ),
@@ -1043,7 +1820,7 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
 
   Widget _buildImageFrame({required ThemeData theme, required Widget child}) {
     return ClipRRect(
-      borderRadius: BorderRadius.circular(6),
+      borderRadius: BorderRadius.circular(8),
       child: Stack(
         alignment: Alignment.center,
         children: <Widget>[

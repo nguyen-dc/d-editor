@@ -8,7 +8,14 @@ import {
   createTitleBlock,
   insertBlock,
 } from '../../src/core/index.js';
-import { DEditor, DEditorViewer, isSafeImageSrc } from '../../src/ui/index.js';
+import {
+  DEditor,
+  DEditorViewer,
+  isHeicBytes,
+  isHeicFile,
+  isLikelyHeicSrc,
+  isSafeImageSrc,
+} from '../../src/ui/index.js';
 
 function buildSampleTextDocument() {
   let doc = createEmptyDocument('doc_ssr_text');
@@ -33,18 +40,27 @@ describe('DEditor (edit mode) SSR safety', () => {
     expect(html).toContain('data-block-count="0"');
     expect(html).toContain('class="editor-shell"');
     expect(html).toContain('data-d-editor-insert-slot="0"');
+    expect(html).toContain('data-d-editor-insert-compact="false"');
   });
 
-  it('renders content-only text blocks with insert slots and hides floating menus until focused', () => {
+  it('renders content-only text blocks with zero-space floating insert slots matching viewer gap and hides floating menus until focused', () => {
     const doc = buildSampleTextDocument();
     const html = renderToString(
       <DEditor document={doc} onChange={() => {}} className="editor-shell" />,
     );
 
     expect(html).toContain('data-block-count="5"');
+    expect(html).toContain('gap:14px');
     expect(html).toContain('data-d-editor-insert-slot="0"');
     expect(html).toContain('data-d-editor-insert-slot="3"');
     expect(html).toContain('data-d-editor-insert-slot="5"');
+    expect(html).toContain('data-d-editor-insert-compact="true"');
+    expect(html).toContain('position:absolute');
+    expect(html).toContain('height:0');
+    expect(html).toContain('data-d-editor-insert-line=""');
+    expect(html).toContain('height:1px');
+    expect(html).toContain('@media (hover: hover)');
+    expect(html).toContain('@media (hover: none)');
     expect(html).toContain('data-d-editor-text-input="blk_001"');
     expect(html).toContain('Sample Title');
     expect(html).toContain('Heading One');
@@ -61,7 +77,12 @@ describe('DEditor (edit mode) SSR safety', () => {
     let doc = createEmptyDocument('doc_ssr_img');
     doc = insertBlock(
       doc,
-      createImageBlock('blk_img_1', 'https://cdn.example.com/photo.jpg', 'Mountain view'),
+      createImageBlock(
+        'blk_img_1',
+        'https://cdn.example.com/photo.jpg',
+        'Mountain view',
+        'Morning light over the ridge.',
+      ),
     );
     doc = insertBlock(doc, createImageBlock('blk_img_2', '', ''));
 
@@ -77,10 +98,13 @@ describe('DEditor (edit mode) SSR safety', () => {
     expect(html).toContain('data-d-editor-image-preview="blk_img_1"');
     expect(html).toContain('src="https://cdn.example.com/photo.jpg"');
     expect(html).toContain('alt="Mountain view"');
+    expect(html).toContain('data-d-editor-image-caption-text="blk_img_1"');
+    expect(html).toContain('Morning light over the ridge.');
     expect(html).toContain('data-d-editor-image-placeholder="blk_img_2"');
     expect(html).toContain('Choose image');
     expect(html).not.toContain('data-d-editor-floating-menu=');
     expect(html).not.toContain('data-d-editor-image-alt=');
+    expect(html).not.toContain('data-d-editor-image-caption=');
   });
 });
 
@@ -136,7 +160,12 @@ describe('DEditorViewer (read-only mode) SSR safety', () => {
     let doc = createEmptyDocument('doc_viewer_img');
     doc = insertBlock(
       doc,
-      createImageBlock('blk_img_1', 'https://cdn.example.com/one.jpg', 'First photo'),
+      createImageBlock(
+        'blk_img_1',
+        'https://cdn.example.com/one.jpg',
+        'First photo',
+        'Sunrise over the peaks.',
+      ),
     );
     doc = insertBlock(
       doc,
@@ -153,6 +182,9 @@ describe('DEditorViewer (read-only mode) SSR safety', () => {
     expect(html).toContain('data-block-type="image"');
     expect(html).toContain('src="https://cdn.example.com/one.jpg"');
     expect(html).toContain('alt="First photo"');
+    expect(html).toContain('<figcaption data-d-editor-viewer-image-caption="blk_img_1"');
+    expect(html).toContain('Sunrise over the peaks.</figcaption>');
+    expect(html).not.toContain('data-d-editor-viewer-image-caption="blk_img_2"');
     expect(html).toContain('src="https://cdn.example.com/two.jpg"');
     expect(html).toContain('loading="lazy"');
     expect(html).not.toContain('javascript:alert(1)');
@@ -175,5 +207,44 @@ describe('DEditorViewer (read-only mode) SSR safety', () => {
     expect(isSafeImageSrc('javascript:alert(1)')).toBe(false);
     expect(isSafeImageSrc('data:text/html,<script>alert(1)</script>')).toBe(false);
     expect(isSafeImageSrc('//evil.example.com/x.png')).toBe(false);
+  });
+
+  it('detects iPhone HEIC/HEIF photos by magic bytes, MIME type, filename, and src URL', async () => {
+    // Minimal ISO BMFF ftyp header with major brand "heic"
+    const heicHeader = new Uint8Array([
+      0x00, 0x00, 0x00, 0x18,
+      0x66, 0x74, 0x79, 0x70, // "ftyp"
+      0x68, 0x65, 0x69, 0x63, // "heic"
+      0x00, 0x00, 0x00, 0x00,
+      0x6d, 0x69, 0x66, 0x31, // "mif1"
+      0x68, 0x65, 0x69, 0x63, // "heic"
+    ]);
+    // Minimal ISO BMFF ftyp header with compatible brand "heic" (major "mif1")
+    const mif1HeicHeader = new Uint8Array([
+      0x00, 0x00, 0x00, 0x14,
+      0x66, 0x74, 0x79, 0x70, // "ftyp"
+      0x6d, 0x69, 0x66, 0x31, // "mif1"
+      0x00, 0x00, 0x00, 0x00,
+      0x68, 0x65, 0x69, 0x63, // "heic"
+    ]);
+    // Standard JPEG SOI bytes
+    const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]);
+
+    expect(isHeicBytes(heicHeader)).toBe(true);
+    expect(isHeicBytes(mif1HeicHeader)).toBe(true);
+    expect(isHeicBytes(jpegBytes)).toBe(false);
+
+    expect(isLikelyHeicSrc('https://cdn.example.com/IMG_1024.HEIC?token=abc')).toBe(true);
+    expect(isLikelyHeicSrc('data:image/heic;base64,AAAA')).toBe(true);
+    expect(isLikelyHeicSrc('data:image/heif;base64,AAAA')).toBe(true);
+    expect(isLikelyHeicSrc('https://cdn.example.com/photo.jpg')).toBe(false);
+
+    const heicFileWithEmptyMime = new File([heicHeader], 'IMG_0001.JPG', { type: '' });
+    const heicFileByExtension = new File([jpegBytes], 'IMG_0002.HEIC', { type: '' });
+    const normalJpeg = new File([jpegBytes], 'photo.jpg', { type: 'image/jpeg' });
+
+    expect(await isHeicFile(heicFileWithEmptyMime)).toBe(true);
+    expect(await isHeicFile(heicFileByExtension)).toBe(true);
+    expect(await isHeicFile(normalJpeg)).toBe(false);
   });
 });

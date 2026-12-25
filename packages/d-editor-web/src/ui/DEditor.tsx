@@ -28,7 +28,10 @@ import {
   type UpdateImageBlockPatch,
 } from '../core/index.js';
 import {
+  isHeicFile,
   isSafeImageSrc,
+  normalizeImageFileForUpload,
+  tryDecodeHeicSrcToObjectUrl,
   type DEditorImageConfig,
 } from './imageUpload.js';
 import {
@@ -58,9 +61,83 @@ const INSERT_PICKER_OPTIONS: readonly InsertPickerOption[] = [
   { kind: 'image', label: 'Image' },
 ];
 
+const BLOCK_STACK_GAP_PX = 14;
+const HALF_BLOCK_STACK_GAP_PX = BLOCK_STACK_GAP_PX / 2;
+
 const AUTO_SIZING_TEXTAREA_STYLE = {
   fieldSizing: 'content',
 } as CSSProperties;
+
+const FOCUSED_BLOCK_STYLE: CSSProperties = {
+  borderRadius: '4px',
+  backgroundColor: '#f8fafc',
+  boxShadow: '0 0 0 4px #f8fafc, 0 0 0 5px #94a3b8',
+};
+
+const INSERT_SLOT_STYLES = `
+[data-d-editor] [data-d-editor-insert-compact="true"] [data-d-editor-insert-rule],
+[data-d-editor] [data-d-editor-insert-compact="true"] [data-d-editor-insert-trigger] {
+  opacity: 0;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-d-editor] [data-d-editor-insert-compact="true"] [data-d-editor-insert-rule],
+  [data-d-editor] [data-d-editor-insert-compact="true"] [data-d-editor-insert-trigger] {
+    transition: opacity 150ms ease-out, box-shadow 150ms ease-out, scale 150ms ease-out;
+  }
+}
+
+[data-d-editor] [data-d-editor-insert-compact="true"]:focus-within [data-d-editor-insert-rule],
+[data-d-editor] [data-d-editor-insert-compact="true"][data-d-editor-insert-open="true"] [data-d-editor-insert-rule] {
+  opacity: 1;
+}
+
+[data-d-editor] [data-d-editor-insert-compact="true"]:focus-within [data-d-editor-insert-trigger],
+[data-d-editor] [data-d-editor-insert-compact="true"][data-d-editor-insert-open="true"] [data-d-editor-insert-trigger] {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: hover) {
+  [data-d-editor] [data-d-editor-insert-compact="true"]:hover [data-d-editor-insert-rule] {
+    opacity: 1;
+  }
+
+  [data-d-editor] [data-d-editor-insert-compact="true"]:hover [data-d-editor-insert-trigger] {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+@media (hover: none) {
+  [data-d-editor] [data-d-editor-insert-compact="true"] [data-d-editor-insert-hover-zone] {
+    pointer-events: none;
+  }
+
+  [data-d-editor][data-d-editor-scrolling="true"] [data-d-editor-insert-compact="true"] [data-d-editor-insert-rule] {
+    opacity: 1;
+  }
+
+  [data-d-editor][data-d-editor-scrolling="true"] [data-d-editor-insert-compact="true"] [data-d-editor-insert-trigger] {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+[data-d-editor] [data-d-editor-insert-compact="true"] [data-d-editor-insert-trigger]:hover:not(:disabled) {
+  box-shadow: 0 2px 8px rgb(15 23 42 / 0.14);
+}
+
+[data-d-editor] [data-d-editor-insert-compact="true"] [data-d-editor-insert-trigger]:active:not(:disabled) {
+  scale: 0.97;
+}
+
+[data-d-editor] [data-d-editor-insert-compact="true"] [data-d-editor-insert-trigger]:focus-visible {
+  outline: 2px solid CanvasText;
+  outline-offset: 2px;
+}
+`;
 
 function formatMaxSize(bytes: number): string {
   if (bytes >= 1024 * 1024) {
@@ -121,6 +198,8 @@ function handleToolbarKeyNavigation(
 interface InsertSlotProps {
   readonly index: number;
   readonly positionLabel: string;
+  readonly compact: boolean;
+  readonly placement?: 'top' | 'bottom';
   readonly isOpen: boolean;
   readonly pickerId: string;
   readonly disabled: boolean;
@@ -131,15 +210,155 @@ interface InsertSlotProps {
 function InsertSlot({
   index,
   positionLabel,
+  compact,
+  placement = 'bottom',
   isOpen,
   pickerId,
   disabled,
   onToggle,
   onSelect,
 }: InsertSlotProps): ReactElement {
+  const triggerButton = (
+    <button
+      type="button"
+      disabled={disabled}
+      aria-expanded={isOpen}
+      aria-controls={pickerId}
+      aria-label={`Insert component ${positionLabel}`}
+      data-d-editor-insert-trigger={String(index)}
+      onClick={() => onToggle(index)}
+      style={{
+        position: compact ? 'relative' : undefined,
+        zIndex: compact ? 1 : undefined,
+        padding: '2px 10px',
+        borderRadius: '9999px',
+        border: '1px solid #cbd5e1',
+        backgroundColor: isOpen ? '#0f172a' : '#ffffff',
+        color: isOpen ? '#ffffff' : '#475569',
+        fontSize: '0.75rem',
+        fontWeight: 600,
+        cursor: disabled ? 'not-allowed' : 'pointer',
+        lineHeight: 1.4,
+        whiteSpace: 'nowrap',
+        boxShadow: compact ? '0 1px 3px rgba(15, 23, 42, 0.08)' : undefined,
+      }}
+    >
+      {isOpen ? 'Close picker' : `+ Insert ${positionLabel}`}
+    </button>
+  );
+
+  const pickerPanel = isOpen ? (
+    <div
+      id={pickerId}
+      role="group"
+      aria-label={`Choose component to insert ${positionLabel}`}
+      data-d-editor-picker={String(index)}
+      style={{
+        ...(compact
+          ? {
+              position: 'absolute',
+              insetInline: 0,
+              top: '14px',
+              zIndex: 25,
+              boxShadow: '0 8px 24px rgba(15, 23, 42, 0.14)',
+            }
+          : {}),
+        display: 'flex',
+        flexWrap: 'wrap',
+        gap: '6px',
+        padding: '10px',
+        borderRadius: '8px',
+        backgroundColor: '#f8fafc',
+        border: '1px solid #cbd5e1',
+        justifyContent: 'center',
+      }}
+    >
+      {INSERT_PICKER_OPTIONS.map((option) => (
+        <button
+          key={option.kind}
+          type="button"
+          data-d-editor-picker-option={option.kind}
+          onClick={() => onSelect(index, option.kind)}
+          style={{
+            padding: '6px 12px',
+            borderRadius: '6px',
+            border: '1px solid #cbd5e1',
+            backgroundColor: '#ffffff',
+            color: '#0f172a',
+            fontSize: '0.8125rem',
+            fontWeight: 600,
+            cursor: 'pointer',
+          }}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  ) : null;
+
+  if (compact) {
+    return (
+      <div
+        data-d-editor-insert-slot={String(index)}
+        data-d-editor-insert-compact="true"
+        data-d-editor-insert-open={isOpen ? 'true' : 'false'}
+        style={{
+          position: 'absolute',
+          insetInline: 0,
+          ...(placement === 'top'
+            ? { top: `-${HALF_BLOCK_STACK_GAP_PX}px` }
+            : { bottom: `-${HALF_BLOCK_STACK_GAP_PX}px` }),
+          height: 0,
+          zIndex: isOpen ? 25 : 10,
+        }}
+      >
+        <div
+          data-d-editor-insert-line=""
+          style={{
+            position: 'relative',
+            height: '1px',
+            width: '100%',
+            transform: 'translateY(-0.5px)',
+          }}
+        >
+          <div
+            data-d-editor-insert-hover-zone=""
+            style={{
+              position: 'absolute',
+              insetInline: 0,
+              top: `-${HALF_BLOCK_STACK_GAP_PX}px`,
+              bottom: `-${HALF_BLOCK_STACK_GAP_PX}px`,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <span
+              aria-hidden="true"
+              data-d-editor-insert-rule=""
+              style={{
+                position: 'absolute',
+                insetInline: 0,
+                top: '50%',
+                height: '1px',
+                transform: 'translateY(-50%)',
+                backgroundColor: '#cbd5e1',
+                pointerEvents: 'none',
+              }}
+            />
+            {triggerButton}
+          </div>
+        </div>
+        {pickerPanel}
+      </div>
+    );
+  }
+
   return (
     <div
       data-d-editor-insert-slot={String(index)}
+      data-d-editor-insert-compact="false"
+      data-d-editor-insert-open={isOpen ? 'true' : 'false'}
       style={{
         display: 'flex',
         flexDirection: 'column',
@@ -162,27 +381,7 @@ function InsertSlot({
             backgroundColor: '#e2e8f0',
           }}
         />
-        <button
-          type="button"
-          disabled={disabled}
-          aria-expanded={isOpen}
-          aria-controls={pickerId}
-          aria-label={`Insert component ${positionLabel}`}
-          onClick={() => onToggle(index)}
-          style={{
-            padding: '2px 10px',
-            borderRadius: '9999px',
-            border: '1px solid #cbd5e1',
-            backgroundColor: isOpen ? '#0f172a' : '#ffffff',
-            color: isOpen ? '#ffffff' : '#475569',
-            fontSize: '0.75rem',
-            fontWeight: 600,
-            cursor: disabled ? 'not-allowed' : 'pointer',
-            lineHeight: 1.4,
-          }}
-        >
-          {isOpen ? 'Close picker' : `+ Insert ${positionLabel}`}
-        </button>
+        {triggerButton}
         <span
           aria-hidden="true"
           style={{
@@ -193,45 +392,7 @@ function InsertSlot({
         />
       </div>
 
-      {isOpen ? (
-        <div
-          id={pickerId}
-          role="group"
-          aria-label={`Choose component to insert ${positionLabel}`}
-          data-d-editor-picker={String(index)}
-          style={{
-            display: 'flex',
-            flexWrap: 'wrap',
-            gap: '6px',
-            padding: '10px',
-            borderRadius: '8px',
-            backgroundColor: '#f8fafc',
-            border: '1px solid #cbd5e1',
-            justifyContent: 'center',
-          }}
-        >
-          {INSERT_PICKER_OPTIONS.map((option) => (
-            <button
-              key={option.kind}
-              type="button"
-              data-d-editor-picker-option={option.kind}
-              onClick={() => onSelect(index, option.kind)}
-              style={{
-                padding: '6px 12px',
-                borderRadius: '6px',
-                border: '1px solid #cbd5e1',
-                backgroundColor: '#ffffff',
-                color: '#0f172a',
-                fontSize: '0.8125rem',
-                fontWeight: 600,
-                cursor: 'pointer',
-              }}
-            >
-              {option.label}
-            </button>
-          ))}
-        </div>
-      ) : null}
+      {pickerPanel}
     </div>
   );
 }
@@ -347,7 +508,7 @@ function BlockOrderActions({
 
 const FLOATING_BAR_STYLE: CSSProperties = {
   position: 'absolute',
-  bottom: 'calc(100% + 6px)',
+  bottom: 'calc(100% + 10px)',
   left: 0,
   zIndex: 20,
   display: 'inline-flex',
@@ -640,7 +801,7 @@ function EditableTextBlockItem({
   const meta = TEXT_BLOCK_VARIANT_META[variant];
   const inputId = `${idPrefix}-input-${block.id}`;
 
-  const rows = block.type === 'text' ? Math.max(2, block.text.split('\n').length) : 1;
+  const rows = Math.max(1, block.text.split('\n').length);
 
   useEffect(() => {
     if (shouldAutoFocus && inputRef.current) {
@@ -668,10 +829,7 @@ function EditableTextBlockItem({
       onBlur={handleBlur}
       style={{
         position: 'relative',
-        borderRadius: '8px',
-        border: isFocused ? '1px solid #94a3b8' : '1px solid transparent',
-        backgroundColor: isFocused ? '#f8fafc' : 'transparent',
-        padding: '4px 6px',
+        ...(isFocused ? FOCUSED_BLOCK_STYLE : {}),
       }}
     >
       {isFocused ? (
@@ -707,13 +865,16 @@ function EditableTextBlockItem({
           width: '100%',
           height: 'auto',
           boxSizing: 'border-box',
-          padding: '4px',
+          margin: 0,
+          padding: 0,
           border: 'none',
           backgroundColor: 'transparent',
-          color: '#0f172a',
+          color: 'inherit',
           fontFamily: 'inherit',
+          whiteSpace: 'pre-wrap',
+          wordBreak: 'break-word',
+          overflow: 'hidden',
           resize: 'none',
-          minBlockSize: block.type === 'text' ? '2.5rem' : '1.75rem',
         }}
       />
     </div>
@@ -783,13 +944,19 @@ function EditableImageBlockItem({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const activePreviewUrlRef = useRef<string | null>(null);
+  const decodedFallbackAbortRef = useRef<AbortController | null>(null);
+  const decodedFallbackUrlRef = useRef<string | null>(null);
   const isMountedRef = useRef<boolean>(true);
 
   const [uploadState, setUploadState] = useState<ImageUploadState>({ status: 'idle' });
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const [decodedFallback, setDecodedFallback] = useState<{
+    readonly sourceSrc: string;
+    readonly objectUrl: string;
+  } | null>(null);
 
   const altInputId = `${idPrefix}-image-alt-${block.id}`;
-  const accept = imageConfig?.accept ?? 'image/*';
+  const accept = imageConfig?.accept ?? 'image/*,.heic,.heif';
   const hasUploadHandler = Boolean(imageConfig?.onUpload);
   const isUploading = uploadState.status === 'uploading';
   const canUpload = !disabled && hasUploadHandler && !isUploading;
@@ -802,8 +969,22 @@ function EditableImageBlockItem({
       abortControllerRef.current = null;
       revokePreviewUrl(activePreviewUrlRef.current);
       activePreviewUrlRef.current = null;
+      decodedFallbackAbortRef.current?.abort();
+      decodedFallbackAbortRef.current = null;
+      revokePreviewUrl(decodedFallbackUrlRef.current);
+      decodedFallbackUrlRef.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    decodedFallbackAbortRef.current?.abort();
+    decodedFallbackAbortRef.current = null;
+    if (decodedFallbackUrlRef.current !== null) {
+      revokePreviewUrl(decodedFallbackUrlRef.current);
+      decodedFallbackUrlRef.current = null;
+    }
+    setDecodedFallback(null);
+  }, [block.src]);
 
   useEffect(() => {
     if (shouldAutoFocus && containerRef.current) {
@@ -840,40 +1021,64 @@ function EditableImageBlockItem({
       return;
     }
 
-    if (
-      imageConfig.maxSizeBytes !== undefined &&
-      file.size > imageConfig.maxSizeBytes
-    ) {
-      setUploadState({
-        status: 'error',
-        message: `Image exceeds maximum size (${formatMaxSize(imageConfig.maxSizeBytes)}).`,
-        file: null,
-      });
-      return;
-    }
-
     abortControllerRef.current?.abort();
     revokePreviewUrl(activePreviewUrlRef.current);
+    activePreviewUrlRef.current = null;
 
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
-    const previewUrl =
-      typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
-        ? URL.createObjectURL(file)
-        : null;
-    activePreviewUrlRef.current = previewUrl;
+    let previewUrl: string | null = null;
 
     setFailedSrc(null);
     setUploadState({
       status: 'uploading',
-      previewUrl,
+      previewUrl: null,
       progress: null,
       file,
     });
 
     try {
-      const result = await uploadHandler(file, {
+      const needsHeicConversion = await isHeicFile(file);
+      if (!isMountedRef.current || controller.signal.aborted) {
+        return;
+      }
+
+      const preparedFile = needsHeicConversion
+        ? await normalizeImageFileForUpload(file)
+        : file;
+      if (!isMountedRef.current || controller.signal.aborted) {
+        return;
+      }
+
+      if (
+        imageConfig.maxSizeBytes !== undefined &&
+        preparedFile.size > imageConfig.maxSizeBytes
+      ) {
+        if (abortControllerRef.current === controller) {
+          abortControllerRef.current = null;
+        }
+        setUploadState({
+          status: 'error',
+          message: `Image exceeds maximum size (${formatMaxSize(imageConfig.maxSizeBytes)}).`,
+          file: null,
+        });
+        return;
+      }
+
+      previewUrl =
+        typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+          ? URL.createObjectURL(preparedFile)
+          : null;
+      activePreviewUrlRef.current = previewUrl;
+      setUploadState({
+        status: 'uploading',
+        previewUrl,
+        progress: null,
+        file: preparedFile,
+      });
+
+      const result = await uploadHandler(preparedFile, {
         blockId: block.id,
         signal: controller.signal,
         onProgress: (rawProgress) => {
@@ -944,8 +1149,44 @@ function EditableImageBlockItem({
     uploadState.status === 'uploading' ? uploadState.previewUrl : null;
   const hasPersistedSafeSrc = isSafeImageSrc(block.src);
   const displaySrc = previewSrc ?? (hasPersistedSafeSrc ? block.src : null);
+  const effectiveDisplaySrc =
+    displaySrc !== null && decodedFallback?.sourceSrc === displaySrc
+      ? decodedFallback.objectUrl
+      : displaySrc;
   const hasInvalidPersistedSrc = block.src.trim().length > 0 && !hasPersistedSafeSrc;
   const imageLoadFailed = displaySrc !== null && failedSrc === displaySrc;
+  const captionText = block.caption ?? '';
+
+  const handleImageElementError = (): void => {
+    if (displaySrc === null) {
+      return;
+    }
+    if (decodedFallback?.sourceSrc === displaySrc) {
+      setFailedSrc(displaySrc);
+      return;
+    }
+
+    decodedFallbackAbortRef.current?.abort();
+    const controller = new AbortController();
+    decodedFallbackAbortRef.current = controller;
+
+    void tryDecodeHeicSrcToObjectUrl(displaySrc, controller.signal).then(
+      (decodedUrl) => {
+        if (!isMountedRef.current || controller.signal.aborted) {
+          revokePreviewUrl(decodedUrl);
+          return;
+        }
+        if (decodedUrl !== null) {
+          revokePreviewUrl(decodedFallbackUrlRef.current);
+          decodedFallbackUrlRef.current = decodedUrl;
+          setDecodedFallback({ sourceSrc: displaySrc, objectUrl: decodedUrl });
+          setFailedSrc(null);
+        } else {
+          setFailedSrc(displaySrc);
+        }
+      },
+    );
+  };
 
   return (
     <div
@@ -961,10 +1202,7 @@ function EditableImageBlockItem({
       onBlur={handleBlur}
       style={{
         position: 'relative',
-        borderRadius: '8px',
-        border: isFocused ? '1px solid #94a3b8' : '1px solid transparent',
-        backgroundColor: isFocused ? '#f8fafc' : 'transparent',
-        padding: '4px 6px',
+        ...(isFocused ? FOCUSED_BLOCK_STYLE : {}),
       }}
     >
       <input
@@ -1001,149 +1239,201 @@ function EditableImageBlockItem({
         />
       ) : null}
 
-      {displaySrc !== null && !imageLoadFailed ? (
-        <figure
-          style={{
-            margin: 0,
-            position: 'relative',
-            borderRadius: '6px',
-            overflow: 'hidden',
-          }}
-        >
-          <img
-            src={displaySrc}
-            alt={block.alt}
-            data-d-editor-image-preview={block.id}
-            onError={() => setFailedSrc(displaySrc)}
+      <figure style={{ margin: 0 }}>
+        {displaySrc !== null && !imageLoadFailed ? (
+          <div
             style={{
-              display: 'block',
-              maxWidth: '100%',
-              height: 'auto',
-              borderRadius: '6px',
-              opacity: isUploading ? 0.6 : 1,
+              position: 'relative',
+              borderRadius: '8px',
+              overflow: 'hidden',
             }}
-          />
-
-          {uploadState.status === 'uploading' ? (
-            <div
-              data-d-editor-image-uploading={block.id}
+          >
+            <img
+              src={effectiveDisplaySrc ?? displaySrc}
+              alt={block.alt}
+              data-d-editor-image-preview={block.id}
+              onError={handleImageElementError}
               style={{
-                position: 'absolute',
-                inset: 0,
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '8px',
-                backgroundColor: 'rgba(15, 23, 42, 0.45)',
-                color: '#ffffff',
-                padding: '16px',
+                display: 'block',
+                maxWidth: '100%',
+                height: 'auto',
+                borderRadius: '8px',
+                opacity: isUploading ? 0.6 : 1,
               }}
-            >
-              <progress
-                aria-label="Uploading image"
-                value={uploadState.progress ?? undefined}
-                max={100}
-                style={{ inlineSize: '180px', maxWidth: '100%' }}
-              />
-              <button
-                type="button"
-                onClick={cancelUpload}
+            />
+
+            {uploadState.status === 'uploading' ? (
+              <div
+                data-d-editor-image-uploading={block.id}
                 style={{
-                  minBlockSize: '28px',
-                  padding: '2px 10px',
-                  borderRadius: '6px',
-                  border: '1px solid rgba(255, 255, 255, 0.6)',
-                  backgroundColor: 'rgba(15, 23, 42, 0.75)',
+                  position: 'absolute',
+                  inset: 0,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '8px',
+                  backgroundColor: 'rgba(15, 23, 42, 0.45)',
                   color: '#ffffff',
-                  fontSize: '0.75rem',
-                  fontWeight: 600,
-                  cursor: 'pointer',
+                  padding: '16px',
                 }}
               >
-                Cancel
-              </button>
-            </div>
-          ) : null}
-        </figure>
-      ) : (
-        <div
-          data-d-editor-image-placeholder={block.id}
-          style={{
-            padding: '24px 16px',
-            borderRadius: '8px',
-            border: '1px dashed #cbd5e1',
-            backgroundColor: '#f8fafc',
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: '8px',
-            textAlign: 'center',
-            color: '#475569',
-          }}
-        >
-          {uploadState.status === 'uploading' ? (
-            <>
-              <progress
-                aria-label="Uploading image"
-                value={uploadState.progress ?? undefined}
-                max={100}
-                style={{ inlineSize: '180px', maxWidth: '100%' }}
-              />
-              <button
-                type="button"
-                onClick={cancelUpload}
-                style={{
-                  minBlockSize: '28px',
-                  padding: '2px 10px',
-                  borderRadius: '6px',
-                  border: '1px solid #cbd5e1',
-                  backgroundColor: '#ffffff',
-                  color: '#0f172a',
-                  fontSize: '0.75rem',
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                }}
-              >
-                Cancel
-              </button>
-            </>
-          ) : (
-            <>
-              <span style={{ fontSize: '0.875rem', fontWeight: 500 }}>
-                {hasInvalidPersistedSrc
-                  ? 'Unsupported image URL.'
-                  : imageLoadFailed
-                    ? 'Image could not be loaded.'
-                    : hasUploadHandler
-                      ? 'Choose an image to upload.'
-                      : 'Image upload is not configured.'}
-              </span>
-              {hasUploadHandler && !disabled ? (
+                <progress
+                  aria-label="Uploading image"
+                  value={uploadState.progress ?? undefined}
+                  max={100}
+                  style={{ inlineSize: '180px', maxWidth: '100%' }}
+                />
                 <button
                   type="button"
-                  data-d-editor-image-choose={block.id}
-                  onClick={triggerFilePicker}
+                  onClick={cancelUpload}
                   style={{
-                    minBlockSize: '32px',
-                    padding: '4px 14px',
+                    minBlockSize: '28px',
+                    padding: '2px 10px',
                     borderRadius: '6px',
-                    border: '1px solid #cbd5e1',
-                    backgroundColor: '#ffffff',
-                    color: '#0f172a',
-                    fontSize: '0.8125rem',
+                    border: '1px solid rgba(255, 255, 255, 0.6)',
+                    backgroundColor: 'rgba(15, 23, 42, 0.75)',
+                    color: '#ffffff',
+                    fontSize: '0.75rem',
                     fontWeight: 600,
                     cursor: 'pointer',
                   }}
                 >
-                  Choose image
+                  Cancel
                 </button>
-              ) : null}
-            </>
-          )}
-        </div>
-      )}
+              </div>
+            ) : null}
+          </div>
+        ) : (
+          <div
+            data-d-editor-image-placeholder={block.id}
+            style={{
+              padding: '24px 16px',
+              borderRadius: '8px',
+              border: '1px dashed #cbd5e1',
+              backgroundColor: '#f8fafc',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '8px',
+              textAlign: 'center',
+              color: '#475569',
+            }}
+          >
+            {uploadState.status === 'uploading' ? (
+              <>
+                <progress
+                  aria-label="Uploading image"
+                  value={uploadState.progress ?? undefined}
+                  max={100}
+                  style={{ inlineSize: '180px', maxWidth: '100%' }}
+                />
+                <button
+                  type="button"
+                  onClick={cancelUpload}
+                  style={{
+                    minBlockSize: '28px',
+                    padding: '2px 10px',
+                    borderRadius: '6px',
+                    border: '1px solid #cbd5e1',
+                    backgroundColor: '#ffffff',
+                    color: '#0f172a',
+                    fontSize: '0.75rem',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Cancel
+                </button>
+              </>
+            ) : (
+              <>
+                <span style={{ fontSize: '0.875rem', fontWeight: 500 }}>
+                  {hasInvalidPersistedSrc
+                    ? 'Unsupported image URL.'
+                    : imageLoadFailed
+                      ? 'Image could not be loaded.'
+                      : hasUploadHandler
+                        ? 'Choose an image to upload.'
+                        : 'Image upload is not configured.'}
+                </span>
+                {hasUploadHandler && !disabled ? (
+                  <button
+                    type="button"
+                    data-d-editor-image-choose={block.id}
+                    onClick={triggerFilePicker}
+                    style={{
+                      minBlockSize: '32px',
+                      padding: '4px 14px',
+                      borderRadius: '6px',
+                      border: '1px solid #cbd5e1',
+                      backgroundColor: '#ffffff',
+                      color: '#0f172a',
+                      fontSize: '0.8125rem',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Choose image
+                  </button>
+                ) : null}
+              </>
+            )}
+          </div>
+        )}
+
+        {isFocused ? (
+          <figcaption style={{ marginTop: '6px' }}>
+            <textarea
+              aria-label="Image caption"
+              value={captionText}
+              rows={Math.max(1, captionText.split('\n').length)}
+              disabled={disabled}
+              placeholder="Add a caption…"
+              data-d-editor-image-caption={block.id}
+              onChange={(event) =>
+                onImageChange(block.id, { caption: event.target.value })
+              }
+              style={{
+                ...AUTO_SIZING_TEXTAREA_STYLE,
+                display: 'block',
+                width: '100%',
+                height: 'auto',
+                boxSizing: 'border-box',
+                margin: 0,
+                padding: 0,
+                border: 'none',
+                backgroundColor: 'transparent',
+                color: '#64748b',
+                fontFamily: 'inherit',
+                fontSize: '0.875rem',
+                lineHeight: 1.45,
+                textAlign: 'center',
+                whiteSpace: 'pre-wrap',
+                wordBreak: 'break-word',
+                overflow: 'hidden',
+                resize: 'none',
+              }}
+            />
+          </figcaption>
+        ) : captionText.length > 0 ? (
+          <figcaption
+            data-d-editor-image-caption-text={block.id}
+            style={{
+              marginTop: '6px',
+              fontSize: '0.875rem',
+              lineHeight: 1.45,
+              color: '#64748b',
+              textAlign: 'center',
+              whiteSpace: 'pre-wrap',
+              wordBreak: 'break-word',
+            }}
+          >
+            {captionText}
+          </figcaption>
+        ) : null}
+      </figure>
 
       {uploadState.status === 'error' ? (
         <div
@@ -1211,7 +1501,62 @@ export function DEditor({
   const [openSlotIndex, setOpenSlotIndex] = useState<number | null>(null);
   const [focusedBlockId, setFocusedBlockId] = useState<string | null>(null);
   const [pendingFocusBlockId, setPendingFocusBlockId] = useState<string | null>(null);
+  const [isMobileScrolling, setIsMobileScrolling] = useState<boolean>(false);
   const disabled = !onChange;
+
+  useEffect(() => {
+    if (
+      typeof window === 'undefined' ||
+      typeof window.matchMedia !== 'function'
+    ) {
+      return;
+    }
+
+    const mobileQuery = window.matchMedia('(hover: none)');
+    let hideTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const clearHideTimer = (): void => {
+      if (hideTimer !== null) {
+        clearTimeout(hideTimer);
+        hideTimer = null;
+      }
+    };
+
+    const handleScroll = (): void => {
+      if (!mobileQuery.matches) {
+        return;
+      }
+      setIsMobileScrolling(true);
+      clearHideTimer();
+      hideTimer = setTimeout(() => {
+        hideTimer = null;
+        setIsMobileScrolling(false);
+      }, 1000);
+    };
+
+    const handleMediaChange = (): void => {
+      if (!mobileQuery.matches) {
+        clearHideTimer();
+        setIsMobileScrolling(false);
+      }
+    };
+
+    window.addEventListener('scroll', handleScroll, {
+      capture: true,
+      passive: true,
+    });
+    if (typeof mobileQuery.addEventListener === 'function') {
+      mobileQuery.addEventListener('change', handleMediaChange);
+    }
+
+    return () => {
+      clearHideTimer();
+      window.removeEventListener('scroll', handleScroll, { capture: true });
+      if (typeof mobileQuery.removeEventListener === 'function') {
+        mobileQuery.removeEventListener('change', handleMediaChange);
+      }
+    };
+  }, []);
 
   const activeFocusedId =
     focusedBlockId && document.blocks.some((block) => block.id === focusedBlockId)
@@ -1294,15 +1639,17 @@ export function DEditor({
       data-document-id={document.id}
       data-schema-version={String(document.schemaVersion)}
       data-block-count={String(document.blocks.length)}
+      data-d-editor-scrolling={isMobileScrolling ? 'true' : 'false'}
       className={className}
       style={{
         display: 'flex',
         flexDirection: 'column',
-        gap: '8px',
-        paddingTop: '44px',
+        gap: `${BLOCK_STACK_GAP_PX}px`,
+        color: '#0f172a',
         overflow: 'visible',
       }}
     >
+      <style>{INSERT_SLOT_STYLES}</style>
       {document.blocks.length === 0 ? (
         <div
           data-d-editor-empty=""
@@ -1323,6 +1670,7 @@ export function DEditor({
           <InsertSlot
             index={0}
             positionLabel="first component"
+            compact={false}
             isOpen={openSlotIndex === 0}
             pickerId={`${idPrefix}-picker-0`}
             disabled={disabled}
@@ -1331,78 +1679,81 @@ export function DEditor({
           />
         </div>
       ) : (
-        <>
-          <InsertSlot
-            index={0}
-            positionLabel="at top"
-            isOpen={openSlotIndex === 0}
-            pickerId={`${idPrefix}-picker-0`}
-            disabled={disabled}
-            onToggle={handleToggleSlot}
-            onSelect={handleInsert}
-          />
-          {document.blocks.map((block, index) => {
-            const nextIndex = index + 1;
-            const isBottom = nextIndex === document.blocks.length;
-            return (
-              <div
-                key={block.id}
-                style={{
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '8px',
-                }}
-              >
-                {isImageBlock(block) ? (
-                  <EditableImageBlockItem
-                    block={block}
-                    index={index}
-                    total={document.blocks.length}
-                    idPrefix={idPrefix}
-                    isFocused={activeFocusedId === block.id}
-                    shouldAutoFocus={pendingFocusBlockId === block.id}
-                    disabled={disabled}
-                    imageConfig={image}
-                    onFocusBlock={handleFocusBlock}
-                    onBlurBlock={handleBlurBlock}
-                    onAutoFocusHandled={() => setPendingFocusBlockId(null)}
-                    onImageChange={handleImageChange}
-                    onMoveUp={(idx) => handleMove(idx, idx - 1)}
-                    onMoveDown={(idx) => handleMove(idx, idx + 1)}
-                    onRemove={handleRemove}
-                  />
-                ) : (
-                  <EditableTextBlockItem
-                    block={block}
-                    index={index}
-                    total={document.blocks.length}
-                    idPrefix={idPrefix}
-                    isFocused={activeFocusedId === block.id}
-                    shouldAutoFocus={pendingFocusBlockId === block.id}
-                    disabled={disabled}
-                    onFocusBlock={handleFocusBlock}
-                    onBlurBlock={handleBlurBlock}
-                    onAutoFocusHandled={() => setPendingFocusBlockId(null)}
-                    onTextChange={handleTextChange}
-                    onVariantChange={handleVariantChange}
-                    onMoveUp={(idx) => handleMove(idx, idx - 1)}
-                    onMoveDown={(idx) => handleMove(idx, idx + 1)}
-                    onRemove={handleRemove}
-                  />
-                )}
+        document.blocks.map((block, index) => {
+          const nextIndex = index + 1;
+          const isBottom = nextIndex === document.blocks.length;
+          return (
+            <div
+              key={block.id}
+              data-d-editor-block-wrapper={block.id}
+              style={{ position: 'relative' }}
+            >
+              {index === 0 ? (
                 <InsertSlot
-                  index={nextIndex}
-                  positionLabel={isBottom ? 'at bottom' : 'between'}
-                  isOpen={openSlotIndex === nextIndex}
-                  pickerId={`${idPrefix}-picker-${nextIndex}`}
+                  index={0}
+                  positionLabel="at top"
+                  compact
+                  placement="top"
+                  isOpen={openSlotIndex === 0}
+                  pickerId={`${idPrefix}-picker-0`}
                   disabled={disabled}
                   onToggle={handleToggleSlot}
                   onSelect={handleInsert}
                 />
-              </div>
-            );
-          })}
-        </>
+              ) : null}
+
+              {isImageBlock(block) ? (
+                <EditableImageBlockItem
+                  block={block}
+                  index={index}
+                  total={document.blocks.length}
+                  idPrefix={idPrefix}
+                  isFocused={activeFocusedId === block.id}
+                  shouldAutoFocus={pendingFocusBlockId === block.id}
+                  disabled={disabled}
+                  imageConfig={image}
+                  onFocusBlock={handleFocusBlock}
+                  onBlurBlock={handleBlurBlock}
+                  onAutoFocusHandled={() => setPendingFocusBlockId(null)}
+                  onImageChange={handleImageChange}
+                  onMoveUp={(idx) => handleMove(idx, idx - 1)}
+                  onMoveDown={(idx) => handleMove(idx, idx + 1)}
+                  onRemove={handleRemove}
+                />
+              ) : (
+                <EditableTextBlockItem
+                  block={block}
+                  index={index}
+                  total={document.blocks.length}
+                  idPrefix={idPrefix}
+                  isFocused={activeFocusedId === block.id}
+                  shouldAutoFocus={pendingFocusBlockId === block.id}
+                  disabled={disabled}
+                  onFocusBlock={handleFocusBlock}
+                  onBlurBlock={handleBlurBlock}
+                  onAutoFocusHandled={() => setPendingFocusBlockId(null)}
+                  onTextChange={handleTextChange}
+                  onVariantChange={handleVariantChange}
+                  onMoveUp={(idx) => handleMove(idx, idx - 1)}
+                  onMoveDown={(idx) => handleMove(idx, idx + 1)}
+                  onRemove={handleRemove}
+                />
+              )}
+
+              <InsertSlot
+                index={nextIndex}
+                positionLabel={isBottom ? 'at bottom' : 'between'}
+                compact
+                placement="bottom"
+                isOpen={openSlotIndex === nextIndex}
+                pickerId={`${idPrefix}-picker-${nextIndex}`}
+                disabled={disabled}
+                onToggle={handleToggleSlot}
+                onSelect={handleInsert}
+              />
+            </div>
+          );
+        })
       )}
     </div>
   );

@@ -108,7 +108,7 @@
     },
     "imageBlock": {
       "type": "object",
-      "description": "Image block referencing an uploaded media URL with accessible alternative text.",
+      "description": "Image block referencing an uploaded media URL with accessible alternative text and an optional visible caption.",
       "required": ["id", "type", "src", "alt"],
       "additionalProperties": false,
       "properties": {
@@ -129,6 +129,10 @@
         "alt": {
           "type": "string",
           "description": "Accessible alternative text describing the image."
+        },
+        "caption": {
+          "type": "string",
+          "description": "Optional visible caption rendered beneath the image."
         }
       }
     }
