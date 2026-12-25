@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.2](https://github.com/nguyen-dc/d-editor/compare/v0.1.1...v0.1.2) (2026-12-25)
+
+
+### Features
+
+* add image block component with callback-based upload across web and flutter ([55ec21d](https://github.com/nguyen-dc/d-editor/commit/55ec21d22ad99136eb51d65443eeeca9096cfae0f42e1a6410fefe0fa42b311e))
+* Edit mode spacing exactly likes Viewer mode, iphone images upload, image caption ([6098609](https://github.com/nguyen-dc/d-editor/commit/60986094654d0f18feb7ce43ac2d7aaace61ace83d9e5ab903a8f1a0bf2c657a))
+
 ## [0.1.1](https://github.com/nguyen-dc/d-editor/compare/v0.1.0...v0.1.1) (2026-12-24)
 
 
