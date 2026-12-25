@@ -11,7 +11,11 @@ import 'text_block_meta.dart';
 
 enum _InsertableComponent { title, heading1, heading2, heading3, text, image }
 
-enum _InsertSlotVisibilityMode { scrollTriggered, hoverTriggered, alwaysVisible }
+enum _InsertSlotVisibilityMode {
+  scrollTriggered,
+  hoverTriggered,
+  alwaysVisible,
+}
 
 const double _kBlockStackGap = 14.0;
 const double _kHalfBlockStackGap = _kBlockStackGap / 2.0;
@@ -479,9 +483,7 @@ class _DEditorViewState extends State<DEditorView> {
                   padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(10),
-                    border: Border.all(
-                      color: theme.colorScheme.outlineVariant,
-                    ),
+                    border: Border.all(color: theme.colorScheme.outlineVariant),
                     color: theme.colorScheme.surfaceContainerLowest,
                   ),
                   child: Column(
@@ -597,12 +599,7 @@ class _DEditorViewState extends State<DEditorView> {
         onFocus: () => _handleFocusBlock(block.id),
         onDismissFocus: () => _handleDismissFocus(block.id),
         onImageChanged: ({String? src, String? alt, String? caption}) =>
-            _handleImageChanged(
-              block.id,
-              src: src,
-              alt: alt,
-              caption: caption,
-            ),
+            _handleImageChanged(block.id, src: src, alt: alt, caption: caption),
         onMoveUp: () => _handleMove(index, index - 1),
         onMoveDown: () => _handleMove(index, index + 1),
         onRemove: () => _handleRemove(block.id),
@@ -975,7 +972,10 @@ class _RenderZeroHeightFloatingSlot extends RenderProxyBox {
   void paint(PaintingContext context, Offset offset) {
     final currentChild = child;
     if (currentChild != null) {
-      context.paintChild(currentChild, offset + Offset(0, _childVerticalOffset));
+      context.paintChild(
+        currentChild,
+        offset + Offset(0, _childVerticalOffset),
+      );
     }
   }
 

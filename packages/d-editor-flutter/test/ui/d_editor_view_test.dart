@@ -38,8 +38,9 @@ class _EditorTestHostState extends State<_EditorTestHost> {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      theme:
-          widget.platform == null ? null : ThemeData(platform: widget.platform),
+      theme: widget.platform == null
+          ? null
+          : ThemeData(platform: widget.platform),
       home: Scaffold(
         body: SingleChildScrollView(
           key: const ValueKey<String>('editor-scroll-view'),
@@ -568,7 +569,9 @@ void main() {
         );
         expect(menuFinder, findsOneWidget);
         expect(
-          find.byKey(const ValueKey<String>('d-editor-image-placeholder-blk_001')),
+          find.byKey(
+            const ValueKey<String>('d-editor-image-placeholder-blk_001'),
+          ),
           findsOneWidget,
         );
 
