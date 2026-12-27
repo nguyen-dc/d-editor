@@ -36,6 +36,11 @@ import {
   resolveDropTargetIndex,
 } from './dragReorder.js';
 import {
+  resolvePostDeleteFocusTarget,
+  type DeleteFocusDirection,
+  type TextCaretPlacement,
+} from './keyboardDelete.js';
+import {
   isHeicFile,
   isSafeImageSrc,
   normalizeImageFileForUpload,
@@ -71,6 +76,7 @@ const INSERT_PICKER_OPTIONS: readonly InsertPickerOption[] = [
 
 const BLOCK_STACK_GAP_PX = 14;
 const HALF_BLOCK_STACK_GAP_PX = BLOCK_STACK_GAP_PX / 2;
+const EDITOR_VERTICAL_PADDING_PX = 24;
 
 const AUTO_SIZING_TEXTAREA_STYLE = {
   fieldSizing: 'content',
@@ -201,22 +207,13 @@ const INSERT_SLOT_STYLES = `
   background-color: #f1f5f9;
 }
 
-[data-d-editor] [data-d-editor-drag-handle]:focus-visible {
-  outline: none;
-}
-
+[data-d-editor] [data-d-editor-drag-handle]:focus-visible,
 [data-d-editor] [data-d-editor-remove]:focus-visible {
   outline: 2px solid var(--drop-marker-color, #2563eb);
   outline-offset: 2px;
 }
 
-[data-d-editor] [data-d-editor-block-wrapper]:has([data-d-editor-drag-handle]:focus-visible) {
-  outline: 2px solid var(--drop-marker-color, #2563eb);
-  outline-offset: 4px;
-  border-radius: 6px;
-}
-
-[data-d-editor] [data-d-editor-drag-handle][aria-pressed="true"] {
+[data-d-editor] [data-d-editor-drag-handle]:not(:disabled)[aria-pressed="true"] {
   opacity: 1;
   color: #ffffff;
   background-color: #0f172a;
@@ -491,6 +488,7 @@ interface InsertSlotProps {
   readonly isOpen: boolean;
   readonly pickerId: string;
   readonly disabled: boolean;
+  readonly triggerRef?: (node: HTMLButtonElement | null) => void;
   readonly onToggle: (index: number) => void;
   readonly onSelect: (index: number, kind: InsertableComponent) => void;
 }
@@ -503,11 +501,13 @@ function InsertSlot({
   isOpen,
   pickerId,
   disabled,
+  triggerRef,
   onToggle,
   onSelect,
 }: InsertSlotProps): ReactElement {
   const triggerButton = (
     <button
+      ref={triggerRef}
       type="button"
       disabled={disabled}
       aria-expanded={isOpen}
@@ -544,12 +544,12 @@ function InsertSlot({
       style={{
         ...(compact
           ? {
-              position: 'absolute',
-              insetInline: 0,
-              top: '14px',
-              zIndex: 25,
-              boxShadow: '0 8px 24px rgba(15, 23, 42, 0.14)',
-            }
+            position: 'absolute',
+            insetInline: 0,
+            top: '14px',
+            zIndex: 25,
+            boxShadow: '0 8px 24px rgba(15, 23, 42, 0.14)',
+          }
           : {}),
         display: 'flex',
         flexWrap: 'wrap',
@@ -960,6 +960,7 @@ interface EditableTextBlockItemProps {
   readonly idPrefix: string;
   readonly isFocused: boolean;
   readonly shouldAutoFocus: boolean;
+  readonly autoFocusCaret: TextCaretPlacement | undefined;
   readonly disabled: boolean;
   readonly onFocusBlock: (blockId: string) => void;
   readonly onBlurBlock: (blockId: string) => void;
@@ -967,6 +968,10 @@ interface EditableTextBlockItemProps {
   readonly onTextChange: (blockId: string, nextText: string) => void;
   readonly onVariantChange: (blockId: string, nextVariant: TextBlockVariant) => void;
   readonly onEnterInsertTextBlock: (blockId: string) => void;
+  readonly onKeyboardDelete: (
+    blockId: string,
+    direction: DeleteFocusDirection,
+  ) => void;
 }
 
 function EditableTextBlockItem({
@@ -974,6 +979,7 @@ function EditableTextBlockItem({
   idPrefix,
   isFocused,
   shouldAutoFocus,
+  autoFocusCaret,
   disabled,
   onFocusBlock,
   onBlurBlock,
@@ -981,6 +987,7 @@ function EditableTextBlockItem({
   onTextChange,
   onVariantChange,
   onEnterInsertTextBlock,
+  onKeyboardDelete,
 }: EditableTextBlockItemProps): ReactElement {
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const variant = getTextBlockVariant(block);
@@ -991,10 +998,17 @@ function EditableTextBlockItem({
 
   useEffect(() => {
     if (shouldAutoFocus && inputRef.current) {
-      inputRef.current.focus();
+      const input = inputRef.current;
+      input.focus();
+      if (autoFocusCaret === 'start') {
+        input.setSelectionRange(0, 0);
+      } else if (autoFocusCaret === 'end') {
+        const len = input.value.length;
+        input.setSelectionRange(len, len);
+      }
       onAutoFocusHandled();
     }
-  }, [shouldAutoFocus, onAutoFocusHandled]);
+  }, [shouldAutoFocus, autoFocusCaret, onAutoFocusHandled]);
 
   const handleBlur = (event: FocusEvent<HTMLDivElement>): void => {
     const nextTarget = event.relatedTarget as Node | null;
@@ -1006,7 +1020,6 @@ function EditableTextBlockItem({
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
     if (
       disabled ||
-      event.key !== 'Enter' ||
       event.shiftKey ||
       event.altKey ||
       event.ctrlKey ||
@@ -1015,9 +1028,26 @@ function EditableTextBlockItem({
     ) {
       return;
     }
-    event.preventDefault();
-    if (!event.repeat) {
-      onEnterInsertTextBlock(block.id);
+
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      if (!event.repeat) {
+        onEnterInsertTextBlock(block.id);
+      }
+      return;
+    }
+
+    if (
+      (event.key === 'Backspace' || event.key === 'Delete') &&
+      !event.repeat &&
+      block.text.length === 0 &&
+      event.currentTarget.value.length === 0
+    ) {
+      event.preventDefault();
+      onKeyboardDelete(
+        block.id,
+        event.key === 'Backspace' ? 'previous' : 'next',
+      );
     }
   };
 
@@ -1033,7 +1063,6 @@ function EditableTextBlockItem({
       onBlur={handleBlur}
       style={{
         position: 'relative',
-        ...(isFocused ? FOCUSED_BLOCK_STYLE : {}),
       }}
     >
       {isFocused ? (
@@ -1069,6 +1098,7 @@ function EditableTextBlockItem({
           margin: 0,
           padding: 0,
           border: 'none',
+          outline: 'none',
           backgroundColor: 'transparent',
           color: 'inherit',
           fontFamily: 'inherit',
@@ -1085,16 +1115,16 @@ function EditableTextBlockItem({
 type ImageUploadState =
   | { readonly status: 'idle' }
   | {
-      readonly status: 'uploading';
-      readonly previewUrl: string | null;
-      readonly progress: number | null;
-      readonly file: File;
-    }
+    readonly status: 'uploading';
+    readonly previewUrl: string | null;
+    readonly progress: number | null;
+    readonly file: File;
+  }
   | {
-      readonly status: 'error';
-      readonly message: string;
-      readonly file: File | null;
-    };
+    readonly status: 'error';
+    readonly message: string;
+    readonly file: File | null;
+  };
 
 interface EditableImageBlockItemProps {
   readonly block: ImageBlock;
@@ -1107,6 +1137,10 @@ interface EditableImageBlockItemProps {
   readonly onBlurBlock: (blockId: string) => void;
   readonly onAutoFocusHandled: () => void;
   readonly onImageChange: (blockId: string, patch: UpdateImageBlockPatch) => void;
+  readonly onKeyboardDelete: (
+    blockId: string,
+    direction: DeleteFocusDirection,
+  ) => void;
 }
 
 function revokePreviewUrl(url: string | null): void {
@@ -1130,6 +1164,7 @@ function EditableImageBlockItem({
   onBlurBlock,
   onAutoFocusHandled,
   onImageChange,
+  onKeyboardDelete,
 }: EditableImageBlockItemProps): ReactElement {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -1379,6 +1414,30 @@ function EditableImageBlockItem({
     );
   };
 
+  const handleContainerKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (
+      disabled ||
+      event.target !== event.currentTarget ||
+      event.repeat ||
+      event.shiftKey ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.nativeEvent.isComposing
+    ) {
+      return;
+    }
+
+    if (event.key === 'Backspace' || event.key === 'Delete') {
+      event.preventDefault();
+      cancelUpload();
+      onKeyboardDelete(
+        block.id,
+        event.key === 'Backspace' ? 'previous' : 'next',
+      );
+    }
+  };
+
   return (
     <div
       ref={containerRef}
@@ -1391,6 +1450,7 @@ function EditableImageBlockItem({
       data-block-focused={isFocused ? 'true' : 'false'}
       onFocus={() => onFocusBlock(block.id)}
       onBlur={handleBlur}
+      onKeyDown={handleContainerKeyDown}
       style={{
         position: 'relative',
         ...(isFocused ? FOCUSED_BLOCK_STYLE : {}),
@@ -1687,6 +1747,11 @@ interface KeyboardGrabSession {
   readonly originIndex: number;
 }
 
+interface PendingFocusBlock {
+  readonly blockId: string;
+  readonly caret?: TextCaretPlacement;
+}
+
 /**
  * Interactive SSR-safe React stack editor for `d-editor`.
  * Each component renders content only; controls live in a floating menu bar
@@ -1701,6 +1766,7 @@ export function DEditor({
 }: DEditorProps): ReactElement {
   const idPrefix = useId();
   const editorRef = useRef<HTMLDivElement | null>(null);
+  const emptyInsertTriggerRef = useRef<HTMLButtonElement | null>(null);
   const blockWrapperRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const dragHandleRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const pointerDragRef = useRef<PointerDragSession | null>(null);
@@ -1716,12 +1782,22 @@ export function DEditor({
 
   const [openSlotIndex, setOpenSlotIndex] = useState<number | null>(null);
   const [focusedBlockId, setFocusedBlockId] = useState<string | null>(null);
-  const [pendingFocusBlockId, setPendingFocusBlockId] = useState<string | null>(null);
+  const [pendingFocusBlock, setPendingFocusBlock] =
+    useState<PendingFocusBlock | null>(null);
+  const [pendingFocusEmptyTrigger, setPendingFocusEmptyTrigger] =
+    useState<boolean>(false);
   const [isMobileScrolling, setIsMobileScrolling] = useState<boolean>(false);
   const [draggingBlockId, setDraggingBlockId] = useState<string | null>(null);
   const [keyboardGrab, setKeyboardGrab] = useState<KeyboardGrabSession | null>(null);
   const [liveAnnouncement, setLiveAnnouncement] = useState<string>('');
   const disabled = !onChange;
+
+  useEffect(() => {
+    if (pendingFocusEmptyTrigger && document.blocks.length === 0) {
+      emptyInsertTriggerRef.current?.focus();
+      setPendingFocusEmptyTrigger(false);
+    }
+  }, [pendingFocusEmptyTrigger, document.blocks.length]);
 
   const announce = useCallback((message: string): void => {
     if (announceTimerRef.current !== null) {
@@ -2065,8 +2141,9 @@ export function DEditor({
         : createBlockFromVariant(nextId, kind, '');
     const nextDoc = insertBlock(currentDoc, nextBlock, index);
     setOpenSlotIndex(null);
+    setPendingFocusEmptyTrigger(false);
     setFocusedBlockId(nextId);
-    setPendingFocusBlockId(nextId);
+    setPendingFocusBlock({ blockId: nextId });
     onChange(nextDoc);
   };
 
@@ -2310,6 +2387,9 @@ export function DEditor({
 
     if (event.key === ' ' || event.key === 'Enter') {
       event.preventDefault();
+      if (event.repeat) {
+        return;
+      }
       if (isGrabbed) {
         setKeyboardGrab(null);
         announce(`Dropped ${label} at position ${index + 1} of ${total}.`);
@@ -2367,9 +2447,52 @@ export function DEditor({
     if (!onChange) {
       return;
     }
+    const currentDoc = documentRef.current;
+    const nextDoc = removeBlock(currentDoc, blockId);
     setFocusedBlockId((current) => (current === blockId ? null : current));
     setKeyboardGrab((current) => (current?.blockId === blockId ? null : current));
-    onChange(removeBlock(documentRef.current, blockId));
+    if (nextDoc.blocks.length === 0) {
+      setPendingFocusBlock(null);
+      setPendingFocusEmptyTrigger(true);
+    }
+    onChange(nextDoc);
+  };
+
+  const handleKeyboardDelete = (
+    blockId: string,
+    direction: DeleteFocusDirection,
+  ): void => {
+    if (!onChange) {
+      return;
+    }
+    const currentDoc = documentRef.current;
+    const deletedIndex = currentDoc.blocks.findIndex((b) => b.id === blockId);
+    if (deletedIndex === -1) {
+      return;
+    }
+    const focusTarget = resolvePostDeleteFocusTarget(
+      currentDoc.blocks,
+      deletedIndex,
+      direction,
+    );
+    const nextDoc = removeBlock(currentDoc, blockId);
+    setOpenSlotIndex(null);
+    setKeyboardGrab((current) => (current?.blockId === blockId ? null : current));
+
+    if (focusTarget.kind === 'empty-trigger') {
+      setFocusedBlockId(null);
+      setPendingFocusBlock(null);
+      setPendingFocusEmptyTrigger(true);
+    } else {
+      setPendingFocusEmptyTrigger(false);
+      setFocusedBlockId(focusTarget.blockId);
+      setPendingFocusBlock({
+        blockId: focusTarget.blockId,
+        caret: focusTarget.caret,
+      });
+    }
+
+    onChange(nextDoc);
   };
 
   return (
@@ -2387,6 +2510,7 @@ export function DEditor({
         display: 'flex',
         flexDirection: 'column',
         gap: `${BLOCK_STACK_GAP_PX}px`,
+        paddingBlock: `${EDITOR_VERTICAL_PADDING_PX}px`,
         color: '#0f172a',
         overflow: 'visible',
       }}
@@ -2424,6 +2548,9 @@ export function DEditor({
             isOpen={openSlotIndex === 0}
             pickerId={`${idPrefix}-picker-0`}
             disabled={disabled}
+            triggerRef={(node) => {
+              emptyInsertTriggerRef.current = node;
+            }}
             onToggle={handleToggleSlot}
             onSelect={handleInsert}
           />
@@ -2499,27 +2626,34 @@ export function DEditor({
                     block={block}
                     idPrefix={idPrefix}
                     isFocused={activeFocusedId === block.id}
-                    shouldAutoFocus={pendingFocusBlockId === block.id}
+                    shouldAutoFocus={pendingFocusBlock?.blockId === block.id}
                     disabled={disabled}
                     imageConfig={image}
                     onFocusBlock={handleFocusBlock}
                     onBlurBlock={handleBlurBlock}
-                    onAutoFocusHandled={() => setPendingFocusBlockId(null)}
+                    onAutoFocusHandled={() => setPendingFocusBlock(null)}
                     onImageChange={handleImageChange}
+                    onKeyboardDelete={handleKeyboardDelete}
                   />
                 ) : (
                   <EditableTextBlockItem
                     block={block}
                     idPrefix={idPrefix}
                     isFocused={activeFocusedId === block.id}
-                    shouldAutoFocus={pendingFocusBlockId === block.id}
+                    shouldAutoFocus={pendingFocusBlock?.blockId === block.id}
+                    autoFocusCaret={
+                      pendingFocusBlock?.blockId === block.id
+                        ? pendingFocusBlock.caret
+                        : undefined
+                    }
                     disabled={disabled}
                     onFocusBlock={handleFocusBlock}
                     onBlurBlock={handleBlurBlock}
-                    onAutoFocusHandled={() => setPendingFocusBlockId(null)}
+                    onAutoFocusHandled={() => setPendingFocusBlock(null)}
                     onTextChange={handleTextChange}
                     onVariantChange={handleVariantChange}
                     onEnterInsertTextBlock={handleInsertTextAfterBlock}
+                    onKeyboardDelete={handleKeyboardDelete}
                   />
                 )}
               </div>

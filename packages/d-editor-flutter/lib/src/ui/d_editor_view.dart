@@ -19,8 +19,11 @@ enum _InsertSlotVisibilityMode {
   alwaysVisible,
 }
 
+enum _DeleteFocusDirection { previous, next }
+
 const double _kBlockStackGap = 14.0;
 const double _kHalfBlockStackGap = _kBlockStackGap / 2.0;
+const double _kEditorVerticalPadding = 24.0;
 const double _kAutoScrollEdgeExtent = 56.0;
 const double _kAutoScrollMaxStep = 12.0;
 
@@ -115,6 +118,9 @@ class DEditorView extends StatefulWidget {
 
 class _DEditorViewState extends State<DEditorView> {
   final GlobalKey _editorStackKey = GlobalKey();
+  final FocusNode _emptyInsertTriggerFocusNode = FocusNode(
+    debugLabel: 'd-editor-empty-insert-trigger',
+  );
   final Map<String, GlobalKey> _blockRowKeys = <String, GlobalKey>{};
   final Map<String, TextEditingController> _controllers =
       <String, TextEditingController>{};
@@ -201,6 +207,7 @@ class _DEditorViewState extends State<DEditorView> {
     }
     _captionControllers.clear();
     _blockRowKeys.clear();
+    _emptyInsertTriggerFocusNode.dispose();
     super.dispose();
   }
 
@@ -304,8 +311,8 @@ class _DEditorViewState extends State<DEditorView> {
     }
     final node = FocusNode(
       debugLabel: 'd-editor-block-$blockId',
-      onKeyEvent: (FocusNode _, KeyEvent event) =>
-          _handleTextBlockKeyEvent(blockId, event),
+      onKeyEvent: (FocusNode focusNode, KeyEvent event) =>
+          _handleBlockKeyEvent(blockId, focusNode, event),
     );
     void listener() {
       if (!mounted) {
@@ -324,14 +331,12 @@ class _DEditorViewState extends State<DEditorView> {
     _focusListeners[blockId] = listener;
   }
 
-  KeyEventResult _handleTextBlockKeyEvent(String blockId, KeyEvent event) {
-    if (widget.onChanged == null ||
-        (event is! KeyDownEvent && event is! KeyRepeatEvent)) {
-      return KeyEventResult.ignored;
-    }
-    final key = event.logicalKey;
-    if (key != LogicalKeyboardKey.enter &&
-        key != LogicalKeyboardKey.numpadEnter) {
+  KeyEventResult _handleBlockKeyEvent(
+    String blockId,
+    FocusNode node,
+    KeyEvent event,
+  ) {
+    if (widget.onChanged == null) {
       return KeyEventResult.ignored;
     }
     final hardware = HardwareKeyboard.instance;
@@ -341,22 +346,70 @@ class _DEditorViewState extends State<DEditorView> {
         hardware.isAltPressed) {
       return KeyEventResult.ignored;
     }
-    final isText = widget.document.blocks.any(
-      (block) => block.id == blockId && block is TextLikeBlock,
-    );
-    if (!isText) {
-      return KeyEventResult.ignored;
+
+    final key = event.logicalKey;
+
+    if (key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.numpadEnter) {
+      if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+        return KeyEventResult.ignored;
+      }
+      final isText = widget.document.blocks.any(
+        (block) => block.id == blockId && block is TextLikeBlock,
+      );
+      if (!isText) {
+        return KeyEventResult.ignored;
+      }
+      final controller = _controllers[blockId];
+      if (controller != null &&
+          controller.value.composing.isValid &&
+          !controller.value.composing.isCollapsed) {
+        return KeyEventResult.ignored;
+      }
+      if (event is KeyDownEvent) {
+        _handleInsertTextAfterBlock(blockId);
+      }
+      return KeyEventResult.handled;
     }
-    final controller = _controllers[blockId];
-    if (controller != null &&
-        controller.value.composing.isValid &&
-        !controller.value.composing.isCollapsed) {
-      return KeyEventResult.ignored;
+
+    if (key == LogicalKeyboardKey.backspace ||
+        key == LogicalKeyboardKey.delete) {
+      if (event is! KeyDownEvent || !node.hasPrimaryFocus) {
+        return KeyEventResult.ignored;
+      }
+      final blockIndex = widget.document.blocks.indexWhere(
+        (block) => block.id == blockId,
+      );
+      if (blockIndex == -1) {
+        return KeyEventResult.ignored;
+      }
+      final block = widget.document.blocks[blockIndex];
+      final direction = key == LogicalKeyboardKey.backspace
+          ? _DeleteFocusDirection.previous
+          : _DeleteFocusDirection.next;
+
+      if (block is ImageBlock) {
+        _handleRemoveBlockWithFocus(blockId, direction: direction);
+        return KeyEventResult.handled;
+      }
+
+      if (block is TextLikeBlock) {
+        final controller = _controllers[blockId];
+        final isComposing =
+            controller != null &&
+            controller.value.composing.isValid &&
+            !controller.value.composing.isCollapsed;
+        final isEmpty =
+            block.text.isEmpty &&
+            (controller == null || controller.text.isEmpty);
+        if (!isComposing && isEmpty) {
+          _handleRemoveBlockWithFocus(blockId, direction: direction);
+          return KeyEventResult.handled;
+        }
+      }
     }
-    if (event is KeyDownEvent) {
-      _handleInsertTextAfterBlock(blockId);
-    }
-    return KeyEventResult.handled;
+
+    return KeyEventResult.ignored;
   }
 
   void _handleInsertTextAfterBlock(String blockId) {
@@ -781,6 +834,7 @@ class _DEditorViewState extends State<DEditorView> {
     if (callback == null) {
       return;
     }
+    final nextDoc = removeBlock(widget.document, blockId);
     if (_focusedBlockId == blockId || _hoveredBlockId == blockId) {
       setState(() {
         if (_focusedBlockId == blockId) {
@@ -791,7 +845,80 @@ class _DEditorViewState extends State<DEditorView> {
         }
       });
     }
-    callback(removeBlock(widget.document, blockId));
+    callback(nextDoc);
+    if (nextDoc.blocks.isEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) {
+          return;
+        }
+        _emptyInsertTriggerFocusNode.requestFocus();
+      });
+    }
+  }
+
+  void _handleRemoveBlockWithFocus(
+    String blockId, {
+    required _DeleteFocusDirection direction,
+  }) {
+    final callback = widget.onChanged;
+    if (callback == null) {
+      return;
+    }
+    final deletedIndex = widget.document.blocks.indexWhere(
+      (block) => block.id == blockId,
+    );
+    if (deletedIndex == -1) {
+      return;
+    }
+    final nextDoc = removeBlock(widget.document, blockId);
+    if (nextDoc.blocks.isEmpty) {
+      setState(() {
+        _openSlotIndex = null;
+        _focusedBlockId = null;
+        if (_hoveredBlockId == blockId) {
+          _hoveredBlockId = null;
+        }
+      });
+      callback(nextDoc);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) {
+          return;
+        }
+        _emptyInsertTriggerFocusNode.requestFocus();
+      });
+      return;
+    }
+
+    final targetIndex = direction == _DeleteFocusDirection.previous
+        ? (deletedIndex > 0 ? deletedIndex - 1 : 0)
+        : (deletedIndex < nextDoc.blocks.length
+              ? deletedIndex
+              : nextDoc.blocks.length - 1);
+    final targetBlock = nextDoc.blocks[targetIndex];
+
+    setState(() {
+      _openSlotIndex = null;
+      _focusedBlockId = targetBlock.id;
+      if (_hoveredBlockId == blockId) {
+        _hoveredBlockId = null;
+      }
+    });
+    callback(nextDoc);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) {
+        return;
+      }
+      if (targetBlock is TextLikeBlock) {
+        final controller = _controllers[targetBlock.id];
+        if (controller != null) {
+          final offset = direction == _DeleteFocusDirection.previous
+              ? controller.text.length
+              : 0;
+          controller.selection = TextSelection.collapsed(offset: offset);
+        }
+      }
+      _focusNodes[targetBlock.id]?.requestFocus();
+    });
   }
 
   @override
@@ -805,112 +932,119 @@ class _DEditorViewState extends State<DEditorView> {
       container: true,
       explicitChildNodes: true,
       label: 'd-editor:${doc.id}',
-      child: doc.blocks.isEmpty
-          ? Column(
-              key: ValueKey<String>('d-editor-${doc.id}'),
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                Container(
-                  key: const ValueKey<String>('d-editor-empty'),
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: theme.colorScheme.outlineVariant),
-                    color: theme.colorScheme.surfaceContainerLowest,
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: <Widget>[
-                      Text(
-                        'Start your document by inserting a component.',
-                        textAlign: TextAlign.center,
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: _kEditorVerticalPadding),
+        child: doc.blocks.isEmpty
+            ? Column(
+                key: ValueKey<String>('d-editor-${doc.id}'),
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Container(
+                    key: const ValueKey<String>('d-editor-empty'),
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: theme.colorScheme.outlineVariant,
                       ),
-                      const SizedBox(height: 10),
-                      _InsertSlot(
-                        index: 0,
-                        positionLabel: 'first component',
-                        isOpen: _openSlotIndex == 0,
-                        enabled: enabled,
+                      color: theme.colorScheme.surfaceContainerLowest,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        Text(
+                          'Start your document by inserting a component.',
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        _InsertSlot(
+                          index: 0,
+                          positionLabel: 'first component',
+                          isOpen: _openSlotIndex == 0,
+                          enabled: enabled,
+                          triggerFocusNode: _emptyInsertTriggerFocusNode,
+                          onToggle: _toggleSlot,
+                          onSelect: _handleInsert,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              )
+            : LayoutBuilder(
+                builder: (BuildContext context, BoxConstraints constraints) {
+                  final slotWidth = constraints.hasBoundedWidth
+                      ? constraints.maxWidth
+                      : null;
+                  final isDraggingAnyBlock = _draggingBlockId != null;
+
+                  Widget buildSlotOverlay(
+                    int slotIndex,
+                    String positionLabel, {
+                    double verticalOffset = 0.0,
+                  }) {
+                    if (isDraggingAnyBlock &&
+                        _dropInsertionIndex == slotIndex) {
+                      return _EditorOverlayChild(
+                        paintOrder: 2,
+                        verticalOffset: verticalOffset,
+                        child: _DropIndicatorSlot(
+                          key: ValueKey<String>(
+                            'd-editor-drop-indicator-$slotIndex',
+                          ),
+                        ),
+                      );
+                    }
+                    return _EditorOverlayChild(
+                      verticalOffset: verticalOffset,
+                      child: _CompactInsertSlotTrigger(
+                        index: slotIndex,
+                        positionLabel: positionLabel,
+                        isOpen:
+                            !isDraggingAnyBlock && _openSlotIndex == slotIndex,
+                        enabled: enabled && !isDraggingAnyBlock,
+                        forceHidden: isDraggingAnyBlock,
+                        visibilityMode: visibilityMode,
+                        isScrollVisible: _isScrollSlotsVisible,
+                        slotWidth: slotWidth,
                         onToggle: _toggleSlot,
                         onSelect: _handleInsert,
                       ),
-                    ],
-                  ),
-                ),
-              ],
-            )
-          : LayoutBuilder(
-              builder: (BuildContext context, BoxConstraints constraints) {
-                final slotWidth = constraints.hasBoundedWidth
-                    ? constraints.maxWidth
-                    : null;
-                final isDraggingAnyBlock = _draggingBlockId != null;
-
-                Widget buildSlotOverlay(
-                  int slotIndex,
-                  String positionLabel, {
-                  double verticalOffset = 0.0,
-                }) {
-                  if (isDraggingAnyBlock && _dropInsertionIndex == slotIndex) {
-                    return _EditorOverlayChild(
-                      paintOrder: 2,
-                      verticalOffset: verticalOffset,
-                      child: _DropIndicatorSlot(
-                        key: ValueKey<String>(
-                          'd-editor-drop-indicator-$slotIndex',
-                        ),
-                      ),
                     );
                   }
-                  return _EditorOverlayChild(
-                    verticalOffset: verticalOffset,
-                    child: _CompactInsertSlotTrigger(
-                      index: slotIndex,
-                      positionLabel: positionLabel,
-                      isOpen:
-                          !isDraggingAnyBlock && _openSlotIndex == slotIndex,
-                      enabled: enabled && !isDraggingAnyBlock,
-                      forceHidden: isDraggingAnyBlock,
-                      visibilityMode: visibilityMode,
-                      isScrollVisible: _isScrollSlotsVisible,
-                      slotWidth: slotWidth,
-                      onToggle: _toggleSlot,
-                      onSelect: _handleInsert,
-                    ),
-                  );
-                }
 
-                return KeyedSubtree(
-                  key: ValueKey<String>('d-editor-${doc.id}'),
-                  child: _EditorStack(
-                    key: _editorStackKey,
-                    children: <Widget>[
-                      buildSlotOverlay(0, 'at top', verticalOffset: 0.5),
-                      for (var i = 0; i < doc.blocks.length; i++) ...<Widget>[
-                        if (i > 0) ...<Widget>[
-                          const SizedBox(height: _kHalfBlockStackGap),
-                          buildSlotOverlay(i, 'between'),
-                          const SizedBox(height: _kHalfBlockStackGap),
+                  return KeyedSubtree(
+                    key: ValueKey<String>('d-editor-${doc.id}'),
+                    child: _EditorStack(
+                      key: _editorStackKey,
+                      children: <Widget>[
+                        buildSlotOverlay(0, 'at top', verticalOffset: 0.5),
+                        for (var i = 0; i < doc.blocks.length; i++) ...<Widget>[
+                          if (i > 0) ...<Widget>[
+                            const SizedBox(height: _kHalfBlockStackGap),
+                            buildSlotOverlay(i, 'between'),
+                            const SizedBox(height: _kHalfBlockStackGap),
+                          ],
+                          _buildDraggableBlockRow(
+                            block: doc.blocks[i],
+                            index: i,
+                            enabled: enabled,
+                          ),
                         ],
-                        _buildDraggableBlockRow(
-                          block: doc.blocks[i],
-                          index: i,
-                          enabled: enabled,
+                        buildSlotOverlay(
+                          doc.blocks.length,
+                          'at bottom',
+                          verticalOffset: -0.5,
                         ),
                       ],
-                      buildSlotOverlay(
-                        doc.blocks.length,
-                        'at bottom',
-                        verticalOffset: -0.5,
-                      ),
-                    ],
-                  ),
-                );
-              },
-            ),
+                    ),
+                  );
+                },
+              ),
+      ),
     );
   }
 
@@ -1076,6 +1210,7 @@ class _InsertSlot extends StatelessWidget {
     required this.positionLabel,
     required this.isOpen,
     required this.enabled,
+    this.triggerFocusNode,
     required this.onToggle,
     required this.onSelect,
   });
@@ -1084,6 +1219,7 @@ class _InsertSlot extends StatelessWidget {
   final String positionLabel;
   final bool isOpen;
   final bool enabled;
+  final FocusNode? triggerFocusNode;
   final ValueChanged<int> onToggle;
   final void Function(int index, _InsertableComponent kind) onSelect;
 
@@ -1105,6 +1241,7 @@ class _InsertSlot extends StatelessWidget {
             const SizedBox(width: 8),
             OutlinedButton.icon(
               key: ValueKey<String>('d-editor-insert-trigger-$index'),
+              focusNode: triggerFocusNode,
               onPressed: enabled ? () => onToggle(index) : null,
               icon: Icon(isOpen ? Icons.close : Icons.add, size: 16),
               label: Text(isOpen ? 'Close picker' : 'Insert $positionLabel'),
@@ -1946,7 +2083,6 @@ class _EditableTextBlockItemState extends State<_EditableTextBlockItem> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     final variant = getTextBlockVariant(widget.block);
     final meta = metaForTextVariant(variant);
 
@@ -1989,48 +2125,27 @@ class _EditableTextBlockItemState extends State<_EditableTextBlockItem> {
               widget.onDismissFocus();
             }
           },
-          child: Stack(
-            clipBehavior: Clip.none,
-            children: <Widget>[
-              if (widget.isFocused)
-                Positioned(
-                  left: -6,
-                  right: -6,
-                  top: -4,
-                  bottom: -4,
-                  child: IgnorePointer(
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(8),
-                        color: theme.colorScheme.surfaceContainerLowest,
-                        border: Border.all(color: theme.colorScheme.outline),
-                      ),
-                    ),
-                  ),
-                ),
-              TextField(
-                key: ValueKey<String>('d-editor-input-${widget.block.id}'),
-                controller: widget.controller,
-                focusNode: widget.focusNode,
-                enabled: widget.enabled,
-                keyboardType: TextInputType.text,
-                textInputAction: TextInputAction.next,
-                minLines: 1,
-                maxLines: null,
-                style: meta.textStyle,
-                decoration: InputDecoration(
-                  hintText: meta.placeholder,
-                  border: InputBorder.none,
-                  isDense: true,
-                  isCollapsed: true,
-                  contentPadding: EdgeInsets.zero,
-                ),
-                onEditingComplete: () {},
-                onSubmitted: (_) => widget.onEnterPressed(),
-                onChanged: (nextText) =>
-                    widget.onTextChanged(widget.block.id, nextText),
-              ),
-            ],
+          child: TextField(
+            key: ValueKey<String>('d-editor-input-${widget.block.id}'),
+            controller: widget.controller,
+            focusNode: widget.focusNode,
+            enabled: widget.enabled,
+            keyboardType: TextInputType.text,
+            textInputAction: TextInputAction.next,
+            minLines: 1,
+            maxLines: null,
+            style: meta.textStyle,
+            decoration: InputDecoration(
+              hintText: meta.placeholder,
+              border: InputBorder.none,
+              isDense: true,
+              isCollapsed: true,
+              contentPadding: EdgeInsets.zero,
+            ),
+            onEditingComplete: () {},
+            onSubmitted: (_) => widget.onEnterPressed(),
+            onChanged: (nextText) =>
+                widget.onTextChanged(widget.block.id, nextText),
           ),
         ),
       ),

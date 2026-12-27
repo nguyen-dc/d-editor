@@ -1123,5 +1123,115 @@ void main() {
         expect(rect4.top, lessThan(rect2.top));
       },
     );
+
+    testWidgets(
+      'supports Backspace/Delete on focused Image and empty Text-type components with boundary and empty-document focus fallback',
+      (tester) async {
+        var initial = createEmptyDocument('doc_kbd_delete');
+        initial = insertBlock(initial, createTitleBlock('blk_001', 'First'));
+        initial = insertBlock(initial, createImageBlock('blk_002'));
+        initial = insertBlock(initial, createTextBlock('blk_003', ''));
+        initial = insertBlock(initial, createTextBlock('blk_004', 'Last'));
+
+        await tester.pumpWidget(_EditorTestHost(initialDocument: initial));
+        await tester.pumpAndSettle();
+
+        // 1. Editing an Image caption with Backspace does NOT delete the Image block
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_002')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-image-caption-blk_002')),
+        );
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_002')),
+          findsOneWidget,
+        );
+
+        // 2. Focusing the Image container and pressing Delete removes it and focuses next block (blk_003)
+        await tester.tap(
+          find.byKey(
+            const ValueKey<String>('d-editor-image-placeholder-blk_002'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_002')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-floating-menu-blk_003')),
+          findsOneWidget,
+        );
+
+        // 3. Pressing Backspace in empty text block (blk_003) removes it and focuses previous block (blk_001) at end
+        await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_003')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-floating-menu-blk_001')),
+          findsOneWidget,
+        );
+        final firstField = tester.widget<TextField>(
+          find.byKey(const ValueKey<String>('d-editor-input-blk_001')),
+        );
+        expect(firstField.controller?.selection.baseOffset, equals(5));
+
+        // 4. Non-empty text block (blk_001) is NOT deleted by Backspace
+        await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_001')),
+          findsOneWidget,
+        );
+
+        // 5. Empty first block + Backspace deletes blk_001 and clamps focus to new first item (blk_004)
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('d-editor-input-blk_001')),
+          '',
+        );
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_001')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-floating-menu-blk_004')),
+          findsOneWidget,
+        );
+
+        // 6. Empty last remaining block + Delete empties the document and focuses empty-state insert trigger
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('d-editor-input-blk_004')),
+          '',
+        );
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-empty')),
+          findsOneWidget,
+        );
+        final triggerButton = tester.widget<OutlinedButton>(
+          find.byKey(const ValueKey<String>('d-editor-insert-trigger-0')),
+        );
+        expect(triggerButton.focusNode?.hasFocus, isTrue);
+      },
+    );
   });
 }

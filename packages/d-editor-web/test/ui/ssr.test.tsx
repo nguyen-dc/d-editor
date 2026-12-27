@@ -51,6 +51,7 @@ describe('DEditor (edit mode) SSR safety', () => {
 
     expect(html).toContain('data-block-count="5"');
     expect(html).toContain('gap:14px');
+    expect(html).toContain('padding-block:24px');
     expect(html).toContain('data-d-editor-insert-slot="0"');
     expect(html).toContain('data-d-editor-insert-slot="3"');
     expect(html).toContain('data-d-editor-insert-slot="5"');
@@ -63,8 +64,15 @@ describe('DEditor (edit mode) SSR safety', () => {
     expect(html).toContain('@media (hover: none)');
     expect(html).toContain('data-d-editor-text-input="blk_001"');
     expect(html).toContain('enterKeyHint="next"');
+    expect(html).toContain('outline:none');
     expect(html).toContain('data-d-editor-drag-handle="blk_001"');
     expect(html).toContain('data-d-editor-drag-handle="blk_005"');
+    expect(html).toContain(
+      '[data-d-editor] [data-d-editor-drag-handle]:not(:disabled):focus-visible',
+    );
+    expect(html).not.toContain(
+      '[data-d-editor-block-wrapper]:has([data-d-editor-drag-handle]:focus-visible)',
+    );
     expect(html).toContain('data-d-editor-drag-dots=""');
     expect(html).toContain('aria-label="Drag to reorder Title"');
     expect(html).toContain('data-d-editor-remove="blk_001"');
