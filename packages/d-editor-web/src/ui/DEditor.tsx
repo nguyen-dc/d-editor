@@ -1,12 +1,15 @@
 import {
+  useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type ChangeEvent,
   type CSSProperties,
   type FocusEvent,
   type KeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactElement,
 } from 'react';
 import {
@@ -22,11 +25,16 @@ import {
   updateImageBlock,
   updateTextBlockContent,
   type DocumentEnvelopeV1,
+  type EditorBlock,
   type ImageBlock,
   type TextBlockVariant,
   type TextLikeBlock,
   type UpdateImageBlockPatch,
 } from '../core/index.js';
+import {
+  computeInsertionIndexFromMidpoints,
+  resolveDropTargetIndex,
+} from './dragReorder.js';
 import {
   isHeicFile,
   isSafeImageSrc,
@@ -137,7 +145,287 @@ const INSERT_SLOT_STYLES = `
   outline: 2px solid CanvasText;
   outline-offset: 2px;
 }
+
+[data-d-editor] [data-d-editor-drag-handle],
+[data-d-editor] [data-d-editor-remove] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 22px;
+  block-size: 22px;
+  padding: 0;
+  margin: 0;
+  border: none;
+  border-radius: 6px;
+  background-color: transparent;
+  color: #64748b;
+  opacity: 0;
+  flex-shrink: 0;
+}
+
+[data-d-editor] [data-d-editor-drag-handle] {
+  cursor: grab;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+[data-d-editor] [data-d-editor-remove] {
+  cursor: pointer;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-d-editor] [data-d-editor-drag-handle],
+  [data-d-editor] [data-d-editor-remove] {
+    transition: opacity 150ms ease-out, background-color 150ms ease-out, color 150ms ease-out;
+  }
+}
+
+[data-d-editor] [data-d-editor-block-wrapper]:hover [data-d-editor-drag-handle]:not(:disabled),
+[data-d-editor] [data-d-editor-block-wrapper][data-d-editor-block-dragging="true"] [data-d-editor-drag-handle]:not(:disabled),
+[data-d-editor] [data-d-editor-drag-handle]:not(:disabled):focus-visible {
+  opacity: 1;
+}
+
+[data-d-editor] [data-d-editor-block-wrapper]:hover [data-d-editor-remove]:not(:disabled),
+[data-d-editor] [data-d-editor-remove]:not(:disabled):focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+[data-d-editor] [data-d-editor-drag-handle]:not(:disabled):is(:hover, :focus-visible),
+[data-d-editor] [data-d-editor-remove]:not(:disabled):is(:hover, :focus-visible),
+[data-d-editor] [data-d-editor-block-wrapper][data-d-editor-block-dragging="true"] [data-d-editor-drag-handle]:not(:disabled) {
+  color: #0f172a;
+  background-color: #f1f5f9;
+}
+
+[data-d-editor] [data-d-editor-drag-handle]:focus-visible {
+  outline: none;
+}
+
+[data-d-editor] [data-d-editor-remove]:focus-visible {
+  outline: 2px solid var(--drop-marker-color, #2563eb);
+  outline-offset: 2px;
+}
+
+[data-d-editor] [data-d-editor-block-wrapper]:has([data-d-editor-drag-handle]:focus-visible) {
+  outline: 2px solid var(--drop-marker-color, #2563eb);
+  outline-offset: 4px;
+  border-radius: 6px;
+}
+
+[data-d-editor] [data-d-editor-drag-handle][aria-pressed="true"] {
+  opacity: 1;
+  color: #ffffff;
+  background-color: #0f172a;
+}
+
+[data-d-editor] [data-d-editor-drag-handle]:disabled,
+[data-d-editor] [data-d-editor-remove]:disabled {
+  cursor: not-allowed;
+  opacity: 0;
+  pointer-events: none;
+}
+
+[data-d-editor][data-d-editor-dragging="true"],
+[data-d-editor][data-d-editor-dragging="true"] * {
+  cursor: grabbing !important;
+}
+
+[data-d-editor][data-d-editor-dragging="true"] [data-d-editor-insert-compact="true"],
+[data-d-editor][data-d-editor-dragging="true"] [data-d-editor-remove] {
+  opacity: 0;
+  pointer-events: none;
+}
+
+[data-d-editor] [data-d-editor-block-wrapper][data-d-editor-block-dragging="true"],
+[data-d-editor] [data-d-editor-block-wrapper][data-d-editor-block-grabbed="true"] {
+  position: relative;
+  z-index: 30;
+  border-radius: 8px;
+  background-color: #ffffff;
+  box-shadow: var(--drag-lifted-shadow, 0 10px 28px rgb(15 23 42 / 0.16));
+  scale: 1.01;
+}
+
+[data-d-editor] [data-d-editor-block-wrapper][data-d-editor-block-dragging="true"] {
+  pointer-events: none;
+  opacity: var(--drag-lifted-opacity, 0.96);
+}
+
+[data-d-editor][data-drop="true"]::before {
+  content: "";
+  position: fixed;
+  pointer-events: none;
+  z-index: 35;
+  left: var(--drop-x, 0px);
+  top: var(--drop-y, 0px);
+  width: var(--drop-ring-size, 8px);
+  height: var(--drop-ring-size, 8px);
+  border-radius: 9999px;
+  border: 2px solid var(--drop-marker-color, #2563eb);
+  background-color: #ffffff;
+  box-sizing: border-box;
+  transform: translate(-50%, -50%);
+}
+
+[data-d-editor][data-drop="true"]::after {
+  content: "";
+  position: fixed;
+  pointer-events: none;
+  z-index: 35;
+  left: calc(var(--drop-x, 0px) + var(--drop-ring-size, 8px) / 2);
+  top: var(--drop-y, 0px);
+  width: max(0px, calc(var(--drop-w, 0px) - var(--drop-ring-size, 8px) / 2));
+  height: var(--drop-line-size, 2px);
+  border-radius: 9999px;
+  background-color: var(--drop-marker-color, #2563eb);
+  transform: translateY(-50%);
+}
+
+@media (forced-colors: active) {
+  [data-d-editor][data-drop="true"]::before {
+    border-color: Highlight;
+    background-color: Canvas;
+  }
+
+  [data-d-editor][data-drop="true"]::after {
+    background-color: Highlight;
+  }
+}
+
+[data-d-editor] [data-d-editor-sr-live] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
 `;
+
+const useIsomorphicLayoutEffect =
+  typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
+function getBlockDisplayLabel(block: EditorBlock): string {
+  if (isImageBlock(block)) {
+    return 'Image';
+  }
+  return TEXT_BLOCK_VARIANT_META[getTextBlockVariant(block)].label;
+}
+
+function getDragHandleTopOffsetPx(block: EditorBlock): number {
+  if (isImageBlock(block)) {
+    return 2;
+  }
+  switch (getTextBlockVariant(block)) {
+    case 'title':
+      return 8;
+    case 'heading1':
+      return 4;
+    case 'heading2':
+      return 2;
+    case 'heading3':
+      return 0;
+    case 'text':
+      return 2;
+  }
+}
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
+}
+
+function findVerticalScrollContainer(element: HTMLElement): HTMLElement | Window {
+  let parent = element.parentElement;
+  while (parent) {
+    const style = window.getComputedStyle(parent);
+    const overflowY = style.overflowY;
+    if (
+      (overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay') &&
+      parent.scrollHeight > parent.clientHeight
+    ) {
+      return parent;
+    }
+    parent = parent.parentElement;
+  }
+  return window;
+}
+
+function SixDotGripIcon(): ReactElement {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 14 14"
+      fill="currentColor"
+      aria-hidden="true"
+      focusable="false"
+      data-d-editor-drag-dots=""
+      style={{ display: 'block', pointerEvents: 'none' }}
+    >
+      <circle cx="4.5" cy="3" r="1.25" />
+      <circle cx="9.5" cy="3" r="1.25" />
+      <circle cx="4.5" cy="7" r="1.25" />
+      <circle cx="9.5" cy="7" r="1.25" />
+      <circle cx="4.5" cy="11" r="1.25" />
+      <circle cx="9.5" cy="11" r="1.25" />
+    </svg>
+  );
+}
+
+interface DragHandleButtonProps {
+  readonly blockId: string;
+  readonly label: string;
+  readonly topOffsetPx: number;
+  readonly disabled: boolean;
+  readonly isKeyboardGrabbed: boolean;
+  readonly buttonRef: (node: HTMLButtonElement | null) => void;
+  readonly onPointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => void;
+  readonly onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => void;
+  readonly onBlur: () => void;
+}
+
+function DragHandleButton({
+  blockId,
+  label,
+  topOffsetPx,
+  disabled,
+  isKeyboardGrabbed,
+  buttonRef,
+  onPointerDown,
+  onKeyDown,
+  onBlur,
+}: DragHandleButtonProps): ReactElement {
+  return (
+    <button
+      ref={buttonRef}
+      type="button"
+      disabled={disabled}
+      aria-label={`Drag to reorder ${label}`}
+      aria-pressed={isKeyboardGrabbed}
+      title="Drag to reorder (or press Space to move with arrow keys)"
+      data-d-editor-drag-handle={blockId}
+      onPointerDown={onPointerDown}
+      onKeyDown={onKeyDown}
+      onBlur={onBlur}
+      style={{
+        marginTop: `${topOffsetPx}px`,
+      }}
+    >
+      <SixDotGripIcon />
+    </button>
+  );
+}
 
 function formatMaxSize(bytes: number): string {
   if (bytes >= 1024 * 1024) {
@@ -397,112 +685,64 @@ function InsertSlot({
   );
 }
 
-interface BlockOrderActionsProps {
+function TrashIcon(): ReactElement {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+      data-d-editor-remove-icon=""
+      style={{ display: 'block', pointerEvents: 'none' }}
+    >
+      <path d="M2.5 4h11" />
+      <path d="M6 4V2.75A.75.75 0 0 1 6.75 2h2.5a.75.75 0 0 1 .75.75V4" />
+      <path d="M4 4l.65 9.1a1 1 0 0 0 1 .9h4.7a1 1 0 0 0 1-.9L12 4" />
+      <path d="M6.5 7v4" />
+      <path d="M9.5 7v4" />
+    </svg>
+  );
+}
+
+interface DeleteBlockButtonProps {
   readonly blockId: string;
   readonly label: string;
-  readonly index: number;
-  readonly total: number;
+  readonly topOffsetPx: number;
   readonly disabled: boolean;
-  readonly onMoveUp: (index: number) => void;
-  readonly onMoveDown: (index: number) => void;
   readonly onRemove: (blockId: string) => void;
 }
 
-function BlockOrderActions({
+function DeleteBlockButton({
   blockId,
   label,
-  index,
-  total,
+  topOffsetPx,
   disabled,
-  onMoveUp,
-  onMoveDown,
   onRemove,
-}: BlockOrderActionsProps): ReactElement {
-  const canMoveUp = !disabled && index > 0;
-  const canMoveDown = !disabled && index < total - 1;
-
+}: DeleteBlockButtonProps): ReactElement {
   return (
-    <div
-      role="group"
-      aria-label="Block actions"
-      style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+    <button
+      type="button"
+      disabled={disabled}
+      aria-label={`Remove ${label}`}
+      title={`Remove ${label}`}
+      data-d-editor-remove={blockId}
+      onClick={() => {
+        if (!disabled) {
+          onRemove(blockId);
+        }
+      }}
+      style={{
+        marginTop: `${topOffsetPx}px`,
+      }}
     >
-      <button
-        type="button"
-        aria-label={`Move ${label} up`}
-        title="Move up"
-        aria-disabled={!canMoveUp}
-        onClick={() => {
-          if (canMoveUp) {
-            onMoveUp(index);
-          }
-        }}
-        style={{
-          minInlineSize: '28px',
-          minBlockSize: '28px',
-          padding: '2px 6px',
-          borderRadius: '6px',
-          border: '1px solid #cbd5e1',
-          backgroundColor: '#ffffff',
-          color: canMoveUp ? '#0f172a' : '#94a3b8',
-          fontSize: '0.75rem',
-          fontWeight: 600,
-          cursor: canMoveUp ? 'pointer' : 'not-allowed',
-        }}
-      >
-        ↑
-      </button>
-      <button
-        type="button"
-        aria-label={`Move ${label} down`}
-        title="Move down"
-        aria-disabled={!canMoveDown}
-        onClick={() => {
-          if (canMoveDown) {
-            onMoveDown(index);
-          }
-        }}
-        style={{
-          minInlineSize: '28px',
-          minBlockSize: '28px',
-          padding: '2px 6px',
-          borderRadius: '6px',
-          border: '1px solid #cbd5e1',
-          backgroundColor: '#ffffff',
-          color: canMoveDown ? '#0f172a' : '#94a3b8',
-          fontSize: '0.75rem',
-          fontWeight: 600,
-          cursor: canMoveDown ? 'pointer' : 'not-allowed',
-        }}
-      >
-        ↓
-      </button>
-      <button
-        type="button"
-        aria-label={`Remove ${label}`}
-        title="Remove"
-        aria-disabled={disabled}
-        onClick={() => {
-          if (!disabled) {
-            onRemove(blockId);
-          }
-        }}
-        style={{
-          minInlineSize: '28px',
-          minBlockSize: '28px',
-          padding: '2px 8px',
-          borderRadius: '6px',
-          border: '1px solid #fecaca',
-          backgroundColor: '#fff1f2',
-          color: disabled ? '#fda4af' : '#be123c',
-          fontSize: '0.75rem',
-          fontWeight: 600,
-          cursor: disabled ? 'not-allowed' : 'pointer',
-        }}
-      >
-        Remove
-      </button>
-    </div>
+      <TrashIcon />
+    </button>
   );
 }
 
@@ -535,13 +775,8 @@ interface FloatingTextMenuBarProps {
   readonly inputId: string;
   readonly variant: TextBlockVariant;
   readonly label: string;
-  readonly index: number;
-  readonly total: number;
   readonly disabled: boolean;
   readonly onVariantChange: (blockId: string, nextVariant: TextBlockVariant) => void;
-  readonly onMoveUp: (index: number) => void;
-  readonly onMoveDown: (index: number) => void;
-  readonly onRemove: (blockId: string) => void;
 }
 
 function FloatingTextMenuBar({
@@ -549,13 +784,8 @@ function FloatingTextMenuBar({
   inputId,
   variant,
   label,
-  index,
-  total,
   disabled,
   onVariantChange,
-  onMoveUp,
-  onMoveDown,
-  onRemove,
 }: FloatingTextMenuBarProps): ReactElement {
   const toolbarRef = useRef<HTMLDivElement | null>(null);
 
@@ -602,19 +832,6 @@ function FloatingTextMenuBar({
           ))}
         </select>
       </div>
-
-      <span role="separator" aria-orientation="vertical" style={SEPARATOR_STYLE} />
-
-      <BlockOrderActions
-        blockId={blockId}
-        label={label}
-        index={index}
-        total={total}
-        disabled={disabled}
-        onMoveUp={onMoveUp}
-        onMoveDown={onMoveDown}
-        onRemove={onRemove}
-      />
     </div>
   );
 }
@@ -627,14 +844,9 @@ interface FloatingImageMenuBarProps {
   readonly isUploading: boolean;
   readonly canUpload: boolean;
   readonly hasUploadHandler: boolean;
-  readonly index: number;
-  readonly total: number;
   readonly disabled: boolean;
   readonly onTriggerUpload: () => void;
   readonly onAltChange: (nextAlt: string) => void;
-  readonly onMoveUp: (index: number) => void;
-  readonly onMoveDown: (index: number) => void;
-  readonly onRemove: (blockId: string) => void;
 }
 
 function FloatingImageMenuBar({
@@ -645,14 +857,9 @@ function FloatingImageMenuBar({
   isUploading,
   canUpload,
   hasUploadHandler,
-  index,
-  total,
   disabled,
   onTriggerUpload,
   onAltChange,
-  onMoveUp,
-  onMoveDown,
-  onRemove,
 }: FloatingImageMenuBarProps): ReactElement {
   const toolbarRef = useRef<HTMLDivElement | null>(null);
   const uploadButtonLabel = isUploading
@@ -744,27 +951,12 @@ function FloatingImageMenuBar({
           }}
         />
       </div>
-
-      <span role="separator" aria-orientation="vertical" style={SEPARATOR_STYLE} />
-
-      <BlockOrderActions
-        blockId={blockId}
-        label="Image"
-        index={index}
-        total={total}
-        disabled={disabled}
-        onMoveUp={onMoveUp}
-        onMoveDown={onMoveDown}
-        onRemove={onRemove}
-      />
     </div>
   );
 }
 
 interface EditableTextBlockItemProps {
   readonly block: TextLikeBlock;
-  readonly index: number;
-  readonly total: number;
   readonly idPrefix: string;
   readonly isFocused: boolean;
   readonly shouldAutoFocus: boolean;
@@ -774,15 +966,11 @@ interface EditableTextBlockItemProps {
   readonly onAutoFocusHandled: () => void;
   readonly onTextChange: (blockId: string, nextText: string) => void;
   readonly onVariantChange: (blockId: string, nextVariant: TextBlockVariant) => void;
-  readonly onMoveUp: (index: number) => void;
-  readonly onMoveDown: (index: number) => void;
-  readonly onRemove: (blockId: string) => void;
+  readonly onEnterInsertTextBlock: (blockId: string) => void;
 }
 
 function EditableTextBlockItem({
   block,
-  index,
-  total,
   idPrefix,
   isFocused,
   shouldAutoFocus,
@@ -792,9 +980,7 @@ function EditableTextBlockItem({
   onAutoFocusHandled,
   onTextChange,
   onVariantChange,
-  onMoveUp,
-  onMoveDown,
-  onRemove,
+  onEnterInsertTextBlock,
 }: EditableTextBlockItemProps): ReactElement {
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const variant = getTextBlockVariant(block);
@@ -814,6 +1000,24 @@ function EditableTextBlockItem({
     const nextTarget = event.relatedTarget as Node | null;
     if (!event.currentTarget.contains(nextTarget)) {
       onBlurBlock(block.id);
+    }
+  };
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
+    if (
+      disabled ||
+      event.key !== 'Enter' ||
+      event.shiftKey ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.nativeEvent.isComposing
+    ) {
+      return;
+    }
+    event.preventDefault();
+    if (!event.repeat) {
+      onEnterInsertTextBlock(block.id);
     }
   };
 
@@ -838,13 +1042,8 @@ function EditableTextBlockItem({
           inputId={inputId}
           variant={variant}
           label={meta.label}
-          index={index}
-          total={total}
           disabled={disabled}
           onVariantChange={onVariantChange}
-          onMoveUp={onMoveUp}
-          onMoveDown={onMoveDown}
-          onRemove={onRemove}
         />
       ) : null}
 
@@ -855,9 +1054,11 @@ function EditableTextBlockItem({
         value={block.text}
         rows={rows}
         disabled={disabled}
+        enterKeyHint="next"
         placeholder={meta.placeholder}
         data-d-editor-text-input={block.id}
         onChange={(event) => onTextChange(block.id, event.target.value)}
+        onKeyDown={handleKeyDown}
         style={{
           ...AUTO_SIZING_TEXTAREA_STYLE,
           ...meta.typographyStyle,
@@ -897,8 +1098,6 @@ type ImageUploadState =
 
 interface EditableImageBlockItemProps {
   readonly block: ImageBlock;
-  readonly index: number;
-  readonly total: number;
   readonly idPrefix: string;
   readonly isFocused: boolean;
   readonly shouldAutoFocus: boolean;
@@ -908,9 +1107,6 @@ interface EditableImageBlockItemProps {
   readonly onBlurBlock: (blockId: string) => void;
   readonly onAutoFocusHandled: () => void;
   readonly onImageChange: (blockId: string, patch: UpdateImageBlockPatch) => void;
-  readonly onMoveUp: (index: number) => void;
-  readonly onMoveDown: (index: number) => void;
-  readonly onRemove: (blockId: string) => void;
 }
 
 function revokePreviewUrl(url: string | null): void {
@@ -925,8 +1121,6 @@ function revokePreviewUrl(url: string | null): void {
 
 function EditableImageBlockItem({
   block,
-  index,
-  total,
   idPrefix,
   isFocused,
   shouldAutoFocus,
@@ -936,9 +1130,6 @@ function EditableImageBlockItem({
   onBlurBlock,
   onAutoFocusHandled,
   onImageChange,
-  onMoveUp,
-  onMoveDown,
-  onRemove,
 }: EditableImageBlockItemProps): ReactElement {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -1225,17 +1416,9 @@ function EditableImageBlockItem({
           isUploading={isUploading}
           canUpload={canUpload}
           hasUploadHandler={hasUploadHandler}
-          index={index}
-          total={total}
           disabled={disabled}
           onTriggerUpload={triggerFilePicker}
           onAltChange={(nextAlt) => onImageChange(block.id, { alt: nextAlt })}
-          onMoveUp={onMoveUp}
-          onMoveDown={onMoveDown}
-          onRemove={(id) => {
-            cancelUpload();
-            onRemove(id);
-          }}
         />
       ) : null}
 
@@ -1483,10 +1666,32 @@ function EditableImageBlockItem({
   );
 }
 
+interface PointerDragSession {
+  readonly pointerId: number;
+  readonly blockId: string;
+  readonly fromIndex: number;
+  readonly label: string;
+  readonly handleElement: HTMLButtonElement;
+  readonly startClientY: number;
+  readonly startEditorTop: number;
+  readonly draggedHeight: number;
+  lastClientY: number;
+  insertionIndex: number;
+  rafId: number | null;
+  lastFrameTime: number | null;
+  cleanupListeners: (() => void) | null;
+}
+
+interface KeyboardGrabSession {
+  readonly blockId: string;
+  readonly originIndex: number;
+}
+
 /**
  * Interactive SSR-safe React stack editor for `d-editor`.
  * Each component renders content only; controls live in a floating menu bar
- * anchored to the component's top-left when focused.
+ * anchored to the component's top-left when focused, and a 6-dot handle on the
+ * left lets users drag and drop components to reorder them.
  */
 export function DEditor({
   document,
@@ -1495,14 +1700,295 @@ export function DEditor({
   className,
 }: DEditorProps): ReactElement {
   const idPrefix = useId();
+  const editorRef = useRef<HTMLDivElement | null>(null);
+  const blockWrapperRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const dragHandleRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const pointerDragRef = useRef<PointerDragSession | null>(null);
+  const pendingFlipRectsRef = useRef<Map<string, DOMRect> | null>(null);
+  const pendingRefocusHandleIdRef = useRef<string | null>(null);
+  const ignoringHandleBlurRef = useRef<boolean>(false);
+  const announceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   const documentRef = useRef<DocumentEnvelopeV1>(document);
   documentRef.current = document;
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
 
   const [openSlotIndex, setOpenSlotIndex] = useState<number | null>(null);
   const [focusedBlockId, setFocusedBlockId] = useState<string | null>(null);
   const [pendingFocusBlockId, setPendingFocusBlockId] = useState<string | null>(null);
   const [isMobileScrolling, setIsMobileScrolling] = useState<boolean>(false);
+  const [draggingBlockId, setDraggingBlockId] = useState<string | null>(null);
+  const [keyboardGrab, setKeyboardGrab] = useState<KeyboardGrabSession | null>(null);
+  const [liveAnnouncement, setLiveAnnouncement] = useState<string>('');
   const disabled = !onChange;
+
+  const announce = useCallback((message: string): void => {
+    if (announceTimerRef.current !== null) {
+      clearTimeout(announceTimerRef.current);
+      announceTimerRef.current = null;
+    }
+    setLiveAnnouncement('');
+    announceTimerRef.current = setTimeout(() => {
+      announceTimerRef.current = null;
+      setLiveAnnouncement(message);
+    }, 50);
+  }, []);
+
+  const clearDropMarker = useCallback((): void => {
+    const editorEl = editorRef.current;
+    if (!editorEl) {
+      return;
+    }
+    editorEl.removeAttribute('data-drop');
+    editorEl.style.removeProperty('--drop-x');
+    editorEl.style.removeProperty('--drop-y');
+    editorEl.style.removeProperty('--drop-w');
+  }, []);
+
+  const snapshotBlockRects = useCallback((): Map<string, DOMRect> => {
+    const snapshot = new Map<string, DOMRect>();
+    for (const [id, el] of blockWrapperRefs.current.entries()) {
+      if (typeof el.getAnimations === 'function') {
+        for (const anim of el.getAnimations()) {
+          anim.finish();
+        }
+      }
+      snapshot.set(id, el.getBoundingClientRect());
+    }
+    return snapshot;
+  }, []);
+
+  const updatePointerDragVisuals = useCallback(
+    (clientY: number): void => {
+      const session = pointerDragRef.current;
+      const editorEl = editorRef.current;
+      if (!session || !editorEl) {
+        return;
+      }
+
+      session.lastClientY = clientY;
+      const editorRect = editorEl.getBoundingClientRect();
+      const blocks = documentRef.current.blocks;
+
+      // Keep the lifted item glued under the pointer even while ancestors scroll
+      const draggedEl = blockWrapperRefs.current.get(session.blockId);
+      if (draggedEl) {
+        const dy = clientY - session.startClientY - (editorRect.top - session.startEditorTop);
+        draggedEl.style.translate = `0px ${dy}px`;
+      }
+
+      // Compute layout midpoints from untransformed offsetTop/offsetHeight
+      const pointerYInEditor =
+        Math.max(editorRect.top, Math.min(editorRect.bottom, clientY)) -
+        editorRect.top -
+        editorEl.clientTop +
+        editorEl.scrollTop;
+
+      const midpoints: number[] = [];
+      for (const block of blocks) {
+        const wrapper = blockWrapperRefs.current.get(block.id);
+        if (wrapper) {
+          midpoints.push(wrapper.offsetTop + wrapper.offsetHeight / 2);
+        } else {
+          midpoints.push(0);
+        }
+      }
+
+      const insertionIndex = computeInsertionIndexFromMidpoints(
+        pointerYInEditor,
+        midpoints,
+      );
+      session.insertionIndex = insertionIndex;
+
+      const targetIndex = resolveDropTargetIndex(session.fromIndex, insertionIndex);
+      if (targetIndex === null) {
+        clearDropMarker();
+        return;
+      }
+
+      let markerY: number | null = null;
+      if (insertionIndex === 0) {
+        const firstBlock = blocks[0];
+        const firstEl = firstBlock ? blockWrapperRefs.current.get(firstBlock.id) : null;
+        if (firstEl) {
+          markerY = firstEl.getBoundingClientRect().top - HALF_BLOCK_STACK_GAP_PX;
+        }
+      } else if (insertionIndex >= blocks.length) {
+        const lastBlock = blocks[blocks.length - 1];
+        const lastEl = lastBlock ? blockWrapperRefs.current.get(lastBlock.id) : null;
+        if (lastEl) {
+          markerY = lastEl.getBoundingClientRect().bottom + HALF_BLOCK_STACK_GAP_PX;
+        }
+      } else {
+        const prevBlock = blocks[insertionIndex - 1];
+        const nextBlock = blocks[insertionIndex];
+        const prevEl = prevBlock ? blockWrapperRefs.current.get(prevBlock.id) : null;
+        const nextEl = nextBlock ? blockWrapperRefs.current.get(nextBlock.id) : null;
+        if (prevEl && nextEl) {
+          markerY =
+            (prevEl.getBoundingClientRect().bottom +
+              nextEl.getBoundingClientRect().top) /
+            2;
+        }
+      }
+
+      if (markerY !== null) {
+        editorEl.setAttribute('data-drop', 'true');
+        editorEl.style.setProperty('--drop-x', `${editorRect.left}px`);
+        editorEl.style.setProperty('--drop-y', `${markerY}px`);
+        editorEl.style.setProperty('--drop-w', `${editorRect.width}px`);
+      } else {
+        clearDropMarker();
+      }
+    },
+    [clearDropMarker],
+  );
+
+  const finishPointerDrag = useCallback(
+    (mode: 'commit' | 'cancel'): void => {
+      const session = pointerDragRef.current;
+      if (!session) {
+        return;
+      }
+      pointerDragRef.current = null;
+
+      if (session.rafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(session.rafId);
+      }
+      session.cleanupListeners?.();
+      session.cleanupListeners = null;
+
+      try {
+        if (
+          typeof session.handleElement.hasPointerCapture === 'function' &&
+          session.handleElement.hasPointerCapture(session.pointerId)
+        ) {
+          session.handleElement.releasePointerCapture(session.pointerId);
+        }
+      } catch {
+        // Ignore if pointer capture was already released.
+      }
+
+      clearDropMarker();
+
+      const draggedEl = blockWrapperRefs.current.get(session.blockId);
+      const releasedRect = draggedEl?.getBoundingClientRect() ?? null;
+      const targetIndex =
+        mode === 'commit'
+          ? resolveDropTargetIndex(session.fromIndex, session.insertionIndex)
+          : null;
+
+      if (targetIndex !== null && onChangeRef.current) {
+        const snapshot = snapshotBlockRects();
+        if (releasedRect) {
+          snapshot.set(session.blockId, releasedRect);
+        }
+        if (draggedEl) {
+          draggedEl.style.translate = '';
+        }
+        pendingFlipRectsRef.current = snapshot;
+        setDraggingBlockId(null);
+        const currentDoc = documentRef.current;
+        if (
+          session.fromIndex >= 0 &&
+          session.fromIndex < currentDoc.blocks.length &&
+          targetIndex >= 0 &&
+          targetIndex < currentDoc.blocks.length
+        ) {
+          onChangeRef.current(moveBlock(currentDoc, session.fromIndex, targetIndex));
+          announce(
+            `Moved ${session.label} to position ${targetIndex + 1} of ${currentDoc.blocks.length}.`,
+          );
+        }
+        return;
+      }
+
+      if (draggedEl) {
+        draggedEl.style.translate = '';
+      }
+      setDraggingBlockId(null);
+
+      if (mode === 'cancel' && draggedEl && releasedRect) {
+        if (typeof draggedEl.scrollIntoView === 'function') {
+          draggedEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        }
+        if (!prefersReducedMotion() && typeof draggedEl.animate === 'function') {
+          const finalRect = draggedEl.getBoundingClientRect();
+          const dx = releasedRect.left - finalRect.left;
+          const dy = releasedRect.top - finalRect.top;
+          if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) {
+            draggedEl.animate(
+              [{ translate: `${dx}px ${dy}px` }, { translate: '0px 0px' }],
+              { duration: 200, easing: 'cubic-bezier(0.2, 0, 0, 1)' },
+            );
+          }
+        }
+        announce(`Cancelled moving ${session.label}.`);
+      }
+    },
+    [announce, clearDropMarker, snapshotBlockRects],
+  );
+
+  // Cleanup any in-flight drag or announcement timer on unmount
+  useEffect(() => {
+    return () => {
+      const session = pointerDragRef.current;
+      if (session) {
+        if (session.rafId !== null && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(session.rafId);
+        }
+        session.cleanupListeners?.();
+        session.cleanupListeners = null;
+      }
+      pointerDragRef.current = null;
+      if (announceTimerRef.current !== null) {
+        clearTimeout(announceTimerRef.current);
+        announceTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // FLIP animation + focus restoration after block reordering
+  useIsomorphicLayoutEffect(() => {
+    const prevRects = pendingFlipRectsRef.current;
+    pendingFlipRectsRef.current = null;
+
+    const refocusId = pendingRefocusHandleIdRef.current;
+    pendingRefocusHandleIdRef.current = null;
+    if (refocusId) {
+      const wrapperEl = blockWrapperRefs.current.get(refocusId);
+      if (wrapperEl && typeof wrapperEl.scrollIntoView === 'function') {
+        wrapperEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      }
+      const handleEl = dragHandleRefs.current.get(refocusId);
+      if (handleEl) {
+        ignoringHandleBlurRef.current = true;
+        handleEl.focus({ preventScroll: true });
+        ignoringHandleBlurRef.current = false;
+      }
+    }
+
+    if (!prevRects || prefersReducedMotion()) {
+      return;
+    }
+
+    for (const [id, prevRect] of prevRects.entries()) {
+      const el = blockWrapperRefs.current.get(id);
+      if (!el || typeof el.animate !== 'function') {
+        continue;
+      }
+      const nextRect = el.getBoundingClientRect();
+      const dx = prevRect.left - nextRect.left;
+      const dy = prevRect.top - nextRect.top;
+      if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) {
+        el.animate(
+          [{ translate: `${dx}px ${dy}px` }, { translate: '0px 0px' }],
+          { duration: 200, easing: 'cubic-bezier(0.2, 0, 0, 1)' },
+        );
+      }
+    }
+  }, [document.blocks]);
 
   useEffect(() => {
     if (
@@ -1584,6 +2070,19 @@ export function DEditor({
     onChange(nextDoc);
   };
 
+  const handleInsertTextAfterBlock = (blockId: string): void => {
+    if (!onChange) {
+      return;
+    }
+    const currentIndex = documentRef.current.blocks.findIndex(
+      (block) => block.id === blockId,
+    );
+    if (currentIndex === -1) {
+      return;
+    }
+    handleInsert(currentIndex + 1, 'text');
+  };
+
   const handleFocusBlock = (blockId: string): void => {
     setFocusedBlockId(blockId);
     setOpenSlotIndex(null);
@@ -1618,11 +2117,250 @@ export function DEditor({
     onChange(updateImageBlock(currentDoc, blockId, patch));
   };
 
-  const handleMove = (fromIndex: number, toIndex: number): void => {
-    if (!onChange) {
+  const handleDragHandlePointerDown = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+    block: EditorBlock,
+    index: number,
+  ): void => {
+    if (disabled || pointerDragRef.current !== null) {
       return;
     }
-    onChange(moveBlock(documentRef.current, fromIndex, toIndex));
+    if (event.pointerType === 'mouse' && event.button !== 0) {
+      return;
+    }
+    const editorEl = editorRef.current;
+    const wrapperEl = blockWrapperRefs.current.get(block.id);
+    if (!editorEl || !wrapperEl) {
+      return;
+    }
+
+    event.preventDefault();
+    setOpenSlotIndex(null);
+    setFocusedBlockId(null);
+    setKeyboardGrab(null);
+
+    const handleElement = event.currentTarget;
+    try {
+      if (typeof handleElement.setPointerCapture === 'function') {
+        handleElement.setPointerCapture(event.pointerId);
+      }
+    } catch {
+      // Ignore pointer capture errors in synthetic test environments.
+    }
+
+    const editorRect = editorEl.getBoundingClientRect();
+    const wrapperRect = wrapperEl.getBoundingClientRect();
+
+    const session: PointerDragSession = {
+      pointerId: event.pointerId,
+      blockId: block.id,
+      fromIndex: index,
+      label: getBlockDisplayLabel(block),
+      handleElement,
+      startClientY: event.clientY,
+      startEditorTop: editorRect.top,
+      draggedHeight: wrapperRect.height,
+      lastClientY: event.clientY,
+      insertionIndex: index,
+      rafId: null,
+      lastFrameTime: null,
+      cleanupListeners: null,
+    };
+
+    if (typeof window !== 'undefined') {
+      const handlePointerMove = (moveEvent: PointerEvent): void => {
+        const active = pointerDragRef.current;
+        if (!active || active !== session || moveEvent.pointerId !== active.pointerId) {
+          return;
+        }
+        updatePointerDragVisuals(moveEvent.clientY);
+      };
+
+      const handlePointerUp = (upEvent: PointerEvent): void => {
+        const active = pointerDragRef.current;
+        if (!active || active !== session || upEvent.pointerId !== active.pointerId) {
+          return;
+        }
+        updatePointerDragVisuals(upEvent.clientY);
+        finishPointerDrag('commit');
+      };
+
+      const handlePointerCancel = (cancelEvent: PointerEvent): void => {
+        const active = pointerDragRef.current;
+        if (!active || active !== session || cancelEvent.pointerId !== active.pointerId) {
+          return;
+        }
+        finishPointerDrag('cancel');
+      };
+
+      const handleLostPointerCapture = (lostEvent: PointerEvent): void => {
+        const active = pointerDragRef.current;
+        if (!active || active !== session || lostEvent.pointerId !== active.pointerId) {
+          return;
+        }
+        finishPointerDrag('commit');
+      };
+
+      const handleKeyDown = (keyEvent: globalThis.KeyboardEvent): void => {
+        if (keyEvent.key === 'Escape' && pointerDragRef.current === session) {
+          keyEvent.preventDefault();
+          finishPointerDrag('cancel');
+        }
+      };
+
+      window.document.addEventListener('pointermove', handlePointerMove);
+      window.document.addEventListener('pointerup', handlePointerUp);
+      window.document.addEventListener('pointercancel', handlePointerCancel);
+      window.document.addEventListener('keydown', handleKeyDown);
+      handleElement.addEventListener('lostpointercapture', handleLostPointerCapture);
+
+      session.cleanupListeners = () => {
+        window.document.removeEventListener('pointermove', handlePointerMove);
+        window.document.removeEventListener('pointerup', handlePointerUp);
+        window.document.removeEventListener('pointercancel', handlePointerCancel);
+        window.document.removeEventListener('keydown', handleKeyDown);
+        handleElement.removeEventListener(
+          'lostpointercapture',
+          handleLostPointerCapture,
+        );
+      };
+    }
+
+    pointerDragRef.current = session;
+    setDraggingBlockId(block.id);
+    updatePointerDragVisuals(event.clientY);
+
+    // Auto-scroll loop while dragging near top/bottom edge of scroll container
+    if (typeof requestAnimationFrame === 'function') {
+      const scrollContainer = findVerticalScrollContainer(editorEl);
+      const tick = (now: number): void => {
+        const active = pointerDragRef.current;
+        if (!active || active !== session) {
+          return;
+        }
+        const dt =
+          active.lastFrameTime === null
+            ? 16
+            : Math.min(64, Math.max(1, now - active.lastFrameTime));
+        active.lastFrameTime = now;
+
+        const isWindow = scrollContainer === window;
+        const containerTop = isWindow
+          ? 0
+          : (scrollContainer as HTMLElement).getBoundingClientRect().top;
+        const containerBottom = isWindow
+          ? window.innerHeight
+          : (scrollContainer as HTMLElement).getBoundingClientRect().bottom;
+        const containerHeight = Math.max(1, containerBottom - containerTop);
+        const edgeZone = Math.max(
+          48,
+          Math.min(active.draggedHeight, containerHeight / 3),
+        );
+
+        let velocityPxPerSec = 0;
+        if (active.lastClientY < containerTop + edgeZone) {
+          const depth = Math.min(
+            2,
+            (containerTop + edgeZone - active.lastClientY) / edgeZone,
+          );
+          velocityPxPerSec = -depth * 480;
+        } else if (active.lastClientY > containerBottom - edgeZone) {
+          const depth = Math.min(
+            2,
+            (active.lastClientY - (containerBottom - edgeZone)) / edgeZone,
+          );
+          velocityPxPerSec = depth * 480;
+        }
+
+        if (velocityPxPerSec !== 0) {
+          const step = (velocityPxPerSec * dt) / 1000;
+          if (isWindow) {
+            const beforeY = window.scrollY;
+            window.scrollBy(0, step);
+            if (window.scrollY !== beforeY) {
+              updatePointerDragVisuals(active.lastClientY);
+            }
+          } else {
+            const scroller = scrollContainer as HTMLElement;
+            const beforeTop = scroller.scrollTop;
+            scroller.scrollTop += step;
+            if (scroller.scrollTop !== beforeTop) {
+              updatePointerDragVisuals(active.lastClientY);
+            }
+          }
+        }
+
+        active.rafId = requestAnimationFrame(tick);
+      };
+      session.rafId = requestAnimationFrame(tick);
+    }
+  };
+
+  const handleDragHandleKeyDown = (
+    event: KeyboardEvent<HTMLButtonElement>,
+    block: EditorBlock,
+    index: number,
+  ): void => {
+    if (disabled || !onChange) {
+      return;
+    }
+    const label = getBlockDisplayLabel(block);
+    const total = document.blocks.length;
+    const isGrabbed = keyboardGrab?.blockId === block.id;
+
+    if (event.key === ' ' || event.key === 'Enter') {
+      event.preventDefault();
+      if (isGrabbed) {
+        setKeyboardGrab(null);
+        announce(`Dropped ${label} at position ${index + 1} of ${total}.`);
+      } else {
+        setOpenSlotIndex(null);
+        setFocusedBlockId(null);
+        setKeyboardGrab({ blockId: block.id, originIndex: index });
+        announce(
+          `Grabbed ${label}, position ${index + 1} of ${total}. Use Up and Down arrow keys to move, Space or Enter to drop, Escape to cancel.`,
+        );
+      }
+      return;
+    }
+
+    if (!isGrabbed) {
+      return;
+    }
+
+    if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+      event.preventDefault();
+      const nextIndex = event.key === 'ArrowUp' ? index - 1 : index + 1;
+      if (nextIndex < 0 || nextIndex >= total) {
+        return;
+      }
+      pendingFlipRectsRef.current = snapshotBlockRects();
+      pendingRefocusHandleIdRef.current = block.id;
+      ignoringHandleBlurRef.current = true;
+      onChange(moveBlock(documentRef.current, index, nextIndex));
+      announce(`Moved ${label} to position ${nextIndex + 1} of ${total}.`);
+      return;
+    }
+
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      const originIndex = keyboardGrab.originIndex;
+      setKeyboardGrab(null);
+      if (originIndex !== index && originIndex >= 0 && originIndex < total) {
+        pendingFlipRectsRef.current = snapshotBlockRects();
+        pendingRefocusHandleIdRef.current = block.id;
+        ignoringHandleBlurRef.current = true;
+        onChange(moveBlock(documentRef.current, index, originIndex));
+      }
+      announce(`Cancelled moving ${label}.`);
+    }
+  };
+
+  const handleDragHandleBlur = (blockId: string): void => {
+    if (ignoringHandleBlurRef.current) {
+      return;
+    }
+    setKeyboardGrab((current) => (current?.blockId === blockId ? null : current));
   };
 
   const handleRemove = (blockId: string): void => {
@@ -1630,18 +2368,22 @@ export function DEditor({
       return;
     }
     setFocusedBlockId((current) => (current === blockId ? null : current));
+    setKeyboardGrab((current) => (current?.blockId === blockId ? null : current));
     onChange(removeBlock(documentRef.current, blockId));
   };
 
   return (
     <div
+      ref={editorRef}
       data-d-editor=""
       data-document-id={document.id}
       data-schema-version={String(document.schemaVersion)}
       data-block-count={String(document.blocks.length)}
       data-d-editor-scrolling={isMobileScrolling ? 'true' : 'false'}
+      data-d-editor-dragging={draggingBlockId !== null ? 'true' : 'false'}
       className={className}
       style={{
+        position: 'relative',
         display: 'flex',
         flexDirection: 'column',
         gap: `${BLOCK_STACK_GAP_PX}px`,
@@ -1650,6 +2392,14 @@ export function DEditor({
       }}
     >
       <style>{INSERT_SLOT_STYLES}</style>
+      <div
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        data-d-editor-sr-live=""
+      >
+        {liveAnnouncement}
+      </div>
       {document.blocks.length === 0 ? (
         <div
           data-d-editor-empty=""
@@ -1682,11 +2432,30 @@ export function DEditor({
         document.blocks.map((block, index) => {
           const nextIndex = index + 1;
           const isBottom = nextIndex === document.blocks.length;
+          const isDraggingThis = draggingBlockId === block.id;
+          const isKeyboardGrabbed = keyboardGrab?.blockId === block.id;
+          const blockLabel = getBlockDisplayLabel(block);
+
           return (
             <div
               key={block.id}
+              ref={(node) => {
+                if (node) {
+                  blockWrapperRefs.current.set(block.id, node);
+                } else {
+                  blockWrapperRefs.current.delete(block.id);
+                }
+              }}
               data-d-editor-block-wrapper={block.id}
-              style={{ position: 'relative' }}
+              data-d-editor-block-dragging={isDraggingThis ? 'true' : undefined}
+              data-d-editor-block-grabbed={isKeyboardGrabbed ? 'true' : undefined}
+              style={{
+                position: 'relative',
+                display: 'grid',
+                gridTemplateColumns: 'auto minmax(0, 1fr) auto',
+                columnGap: '4px',
+                alignItems: 'start',
+              }}
             >
               {index === 0 ? (
                 <InsertSlot
@@ -1702,43 +2471,66 @@ export function DEditor({
                 />
               ) : null}
 
-              {isImageBlock(block) ? (
-                <EditableImageBlockItem
-                  block={block}
-                  index={index}
-                  total={document.blocks.length}
-                  idPrefix={idPrefix}
-                  isFocused={activeFocusedId === block.id}
-                  shouldAutoFocus={pendingFocusBlockId === block.id}
-                  disabled={disabled}
-                  imageConfig={image}
-                  onFocusBlock={handleFocusBlock}
-                  onBlurBlock={handleBlurBlock}
-                  onAutoFocusHandled={() => setPendingFocusBlockId(null)}
-                  onImageChange={handleImageChange}
-                  onMoveUp={(idx) => handleMove(idx, idx - 1)}
-                  onMoveDown={(idx) => handleMove(idx, idx + 1)}
-                  onRemove={handleRemove}
-                />
-              ) : (
-                <EditableTextBlockItem
-                  block={block}
-                  index={index}
-                  total={document.blocks.length}
-                  idPrefix={idPrefix}
-                  isFocused={activeFocusedId === block.id}
-                  shouldAutoFocus={pendingFocusBlockId === block.id}
-                  disabled={disabled}
-                  onFocusBlock={handleFocusBlock}
-                  onBlurBlock={handleBlurBlock}
-                  onAutoFocusHandled={() => setPendingFocusBlockId(null)}
-                  onTextChange={handleTextChange}
-                  onVariantChange={handleVariantChange}
-                  onMoveUp={(idx) => handleMove(idx, idx - 1)}
-                  onMoveDown={(idx) => handleMove(idx, idx + 1)}
-                  onRemove={handleRemove}
-                />
-              )}
+              <DragHandleButton
+                blockId={block.id}
+                label={blockLabel}
+                topOffsetPx={getDragHandleTopOffsetPx(block)}
+                disabled={disabled}
+                isKeyboardGrabbed={isKeyboardGrabbed}
+                buttonRef={(node) => {
+                  if (node) {
+                    dragHandleRefs.current.set(block.id, node);
+                  } else {
+                    dragHandleRefs.current.delete(block.id);
+                  }
+                }}
+                onPointerDown={(event) =>
+                  handleDragHandlePointerDown(event, block, index)
+                }
+                onKeyDown={(event) =>
+                  handleDragHandleKeyDown(event, block, index)
+                }
+                onBlur={() => handleDragHandleBlur(block.id)}
+              />
+
+              <div style={{ minWidth: 0 }}>
+                {isImageBlock(block) ? (
+                  <EditableImageBlockItem
+                    block={block}
+                    idPrefix={idPrefix}
+                    isFocused={activeFocusedId === block.id}
+                    shouldAutoFocus={pendingFocusBlockId === block.id}
+                    disabled={disabled}
+                    imageConfig={image}
+                    onFocusBlock={handleFocusBlock}
+                    onBlurBlock={handleBlurBlock}
+                    onAutoFocusHandled={() => setPendingFocusBlockId(null)}
+                    onImageChange={handleImageChange}
+                  />
+                ) : (
+                  <EditableTextBlockItem
+                    block={block}
+                    idPrefix={idPrefix}
+                    isFocused={activeFocusedId === block.id}
+                    shouldAutoFocus={pendingFocusBlockId === block.id}
+                    disabled={disabled}
+                    onFocusBlock={handleFocusBlock}
+                    onBlurBlock={handleBlurBlock}
+                    onAutoFocusHandled={() => setPendingFocusBlockId(null)}
+                    onTextChange={handleTextChange}
+                    onVariantChange={handleVariantChange}
+                    onEnterInsertTextBlock={handleInsertTextAfterBlock}
+                  />
+                )}
+              </div>
+
+              <DeleteBlockButton
+                blockId={block.id}
+                label={blockLabel}
+                topOffsetPx={getDragHandleTopOffsetPx(block)}
+                disabled={disabled}
+                onRemove={handleRemove}
+              />
 
               <InsertSlot
                 index={nextIndex}

@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/document.dart';
@@ -19,6 +21,44 @@ enum _InsertSlotVisibilityMode {
 
 const double _kBlockStackGap = 14.0;
 const double _kHalfBlockStackGap = _kBlockStackGap / 2.0;
+const double _kAutoScrollEdgeExtent = 56.0;
+const double _kAutoScrollMaxStep = 12.0;
+
+String _labelForBlock(EditorBlock block) {
+  if (block is ImageBlock) {
+    return 'Image';
+  }
+  return metaForTextVariant(getTextBlockVariant(block as TextLikeBlock)).label;
+}
+
+double _dragHandleTopOffset(EditorBlock block) {
+  if (block is ImageBlock) {
+    return 2.0;
+  }
+  return switch (getTextBlockVariant(block as TextLikeBlock)) {
+    TextBlockVariant.title => 8.0,
+    TextBlockVariant.heading1 => 4.0,
+    TextBlockVariant.heading2 => 2.0,
+    TextBlockVariant.heading3 => 0.0,
+    TextBlockVariant.text => 2.0,
+  };
+}
+
+int _computeInsertionIndexFromMidpoints(double localY, List<double> midpoints) {
+  for (var i = 0; i < midpoints.length; i++) {
+    if (localY < midpoints[i]) {
+      return i;
+    }
+  }
+  return midpoints.length;
+}
+
+int? _resolveDropTargetIndex(int fromIndex, int insertionIndex) {
+  if (insertionIndex == fromIndex || insertionIndex == fromIndex + 1) {
+    return null;
+  }
+  return insertionIndex > fromIndex ? insertionIndex - 1 : insertionIndex;
+}
 
 String _labelForInsertable(_InsertableComponent kind) {
   return switch (kind) {
@@ -74,6 +114,8 @@ class DEditorView extends StatefulWidget {
 }
 
 class _DEditorViewState extends State<DEditorView> {
+  final GlobalKey _editorStackKey = GlobalKey();
+  final Map<String, GlobalKey> _blockRowKeys = <String, GlobalKey>{};
   final Map<String, TextEditingController> _controllers =
       <String, TextEditingController>{};
   final Map<String, TextEditingController> _altControllers =
@@ -85,10 +127,21 @@ class _DEditorViewState extends State<DEditorView> {
 
   int? _openSlotIndex;
   String? _focusedBlockId;
+  String? _hoveredBlockId;
   ScrollPosition? _scrollPosition;
   double? _lastScrollPixels;
   Timer? _hideScrollSlotsTimer;
   bool _isScrollSlotsVisible = false;
+
+  String? _draggingBlockId;
+  int? _dragFromIndex;
+  double _dragStartLocalY = 0.0;
+  double _dragCurrentLocalY = 0.0;
+  Offset _dragLastGlobalPosition = Offset.zero;
+  List<double> _dragBlockMidpoints = const <double>[];
+  int? _dropInsertionIndex;
+  Timer? _autoScrollTimer;
+  _BlockHandleDrag? _activeDragSession;
 
   @override
   void initState() {
@@ -110,10 +163,20 @@ class _DEditorViewState extends State<DEditorView> {
         !widget.document.blocks.any((block) => block.id == _focusedBlockId)) {
       _focusedBlockId = null;
     }
+    if (_hoveredBlockId != null &&
+        !widget.document.blocks.any((block) => block.id == _hoveredBlockId)) {
+      _hoveredBlockId = null;
+    }
+    if (_draggingBlockId != null &&
+        !widget.document.blocks.any((block) => block.id == _draggingBlockId)) {
+      _clearDragState(notify: false);
+    }
   }
 
   @override
   void dispose() {
+    _stopAutoScroll();
+    _activeDragSession = null;
     _hideScrollSlotsTimer?.cancel();
     _hideScrollSlotsTimer = null;
     _detachScrollPosition();
@@ -137,6 +200,7 @@ class _DEditorViewState extends State<DEditorView> {
       controller.dispose();
     }
     _captionControllers.clear();
+    _blockRowKeys.clear();
     super.dispose();
   }
 
@@ -238,7 +302,11 @@ class _DEditorViewState extends State<DEditorView> {
     if (_focusNodes.containsKey(blockId)) {
       return;
     }
-    final node = FocusNode(debugLabel: 'd-editor-block-$blockId');
+    final node = FocusNode(
+      debugLabel: 'd-editor-block-$blockId',
+      onKeyEvent: (FocusNode _, KeyEvent event) =>
+          _handleTextBlockKeyEvent(blockId, event),
+    );
     void listener() {
       if (!mounted) {
         return;
@@ -254,6 +322,54 @@ class _DEditorViewState extends State<DEditorView> {
     node.addListener(listener);
     _focusNodes[blockId] = node;
     _focusListeners[blockId] = listener;
+  }
+
+  KeyEventResult _handleTextBlockKeyEvent(String blockId, KeyEvent event) {
+    if (widget.onChanged == null ||
+        (event is! KeyDownEvent && event is! KeyRepeatEvent)) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    if (key != LogicalKeyboardKey.enter &&
+        key != LogicalKeyboardKey.numpadEnter) {
+      return KeyEventResult.ignored;
+    }
+    final hardware = HardwareKeyboard.instance;
+    if (hardware.isShiftPressed ||
+        hardware.isControlPressed ||
+        hardware.isMetaPressed ||
+        hardware.isAltPressed) {
+      return KeyEventResult.ignored;
+    }
+    final isText = widget.document.blocks.any(
+      (block) => block.id == blockId && block is TextLikeBlock,
+    );
+    if (!isText) {
+      return KeyEventResult.ignored;
+    }
+    final controller = _controllers[blockId];
+    if (controller != null &&
+        controller.value.composing.isValid &&
+        !controller.value.composing.isCollapsed) {
+      return KeyEventResult.ignored;
+    }
+    if (event is KeyDownEvent) {
+      _handleInsertTextAfterBlock(blockId);
+    }
+    return KeyEventResult.handled;
+  }
+
+  void _handleInsertTextAfterBlock(String blockId) {
+    if (widget.onChanged == null) {
+      return;
+    }
+    final currentIndex = widget.document.blocks.indexWhere(
+      (block) => block.id == blockId,
+    );
+    if (currentIndex == -1) {
+      return;
+    }
+    _handleInsert(currentIndex + 1, _InsertableComponent.text);
   }
 
   void _syncController(
@@ -280,6 +396,7 @@ class _DEditorViewState extends State<DEditorView> {
 
     for (final block in doc.blocks) {
       activeAllIds.add(block.id);
+      _blockRowKeys.putIfAbsent(block.id, GlobalKey.new);
       _ensureFocusNode(block.id);
 
       if (block is TextLikeBlock) {
@@ -291,6 +408,8 @@ class _DEditorViewState extends State<DEditorView> {
         _syncController(_captionControllers, block.id, block.caption ?? '');
       }
     }
+
+    _blockRowKeys.removeWhere((id, _) => !activeAllIds.contains(id));
 
     final staleTextIds = _controllers.keys
         .where((id) => !activeTextIds.contains(id))
@@ -441,12 +560,220 @@ class _DEditorViewState extends State<DEditorView> {
     );
   }
 
-  void _handleMove(int fromIndex, int toIndex) {
-    final callback = widget.onChanged;
-    if (callback == null) {
+  void _stopAutoScroll() {
+    _autoScrollTimer?.cancel();
+    _autoScrollTimer = null;
+  }
+
+  void _clearDragState({bool notify = true}) {
+    _stopAutoScroll();
+    _activeDragSession = null;
+    void reset() {
+      _draggingBlockId = null;
+      _dragFromIndex = null;
+      _dragStartLocalY = 0.0;
+      _dragCurrentLocalY = 0.0;
+      _dragBlockMidpoints = const <double>[];
+      _dropInsertionIndex = null;
+    }
+
+    if (notify && mounted) {
+      setState(reset);
+    } else {
+      reset();
+    }
+  }
+
+  Drag? _startBlockDrag(int fromIndex, String blockId, Offset globalPosition) {
+    if (widget.onChanged == null || _draggingBlockId != null) {
+      return null;
+    }
+    final stackBox =
+        _editorStackKey.currentContext?.findRenderObject() as RenderBox?;
+    if (stackBox == null || !stackBox.hasSize) {
+      return null;
+    }
+
+    final startLocalY = stackBox.globalToLocal(globalPosition).dy;
+    final midpoints = <double>[];
+    for (final block in widget.document.blocks) {
+      final rowBox =
+          _blockRowKeys[block.id]?.currentContext?.findRenderObject()
+              as RenderBox?;
+      if (rowBox != null && rowBox.hasSize) {
+        final topLeft = stackBox.globalToLocal(
+          rowBox.localToGlobal(Offset.zero),
+        );
+        midpoints.add(topLeft.dy + rowBox.size.height / 2.0);
+      } else {
+        midpoints.add(0.0);
+      }
+    }
+
+    FocusManager.instance.primaryFocus?.unfocus();
+
+    late final _BlockHandleDrag session;
+    session = _BlockHandleDrag(
+      onUpdate: (Offset nextGlobalPosition) {
+        if (!identical(_activeDragSession, session)) {
+          return;
+        }
+        _updateBlockDrag(nextGlobalPosition);
+      },
+      onEnd: () {
+        if (!identical(_activeDragSession, session)) {
+          return;
+        }
+        _finishBlockDrag();
+      },
+      onCancel: () {
+        if (!identical(_activeDragSession, session)) {
+          return;
+        }
+        _clearDragState();
+      },
+    );
+
+    _activeDragSession = session;
+    setState(() {
+      _focusedBlockId = null;
+      _openSlotIndex = null;
+      _draggingBlockId = blockId;
+      _dragFromIndex = fromIndex;
+      _dragStartLocalY = startLocalY;
+      _dragCurrentLocalY = startLocalY;
+      _dragLastGlobalPosition = globalPosition;
+      _dragBlockMidpoints = midpoints;
+      _dropInsertionIndex = null;
+    });
+
+    return session;
+  }
+
+  void _updateBlockDrag(Offset globalPosition) {
+    final fromIndex = _dragFromIndex;
+    if (fromIndex == null || _draggingBlockId == null) {
       return;
     }
-    callback(moveBlock(widget.document, fromIndex, toIndex));
+    final stackBox =
+        _editorStackKey.currentContext?.findRenderObject() as RenderBox?;
+    if (stackBox == null || !stackBox.hasSize) {
+      return;
+    }
+
+    _dragLastGlobalPosition = globalPosition;
+    final localY = stackBox.globalToLocal(globalPosition).dy;
+    final insertionIndex = _computeInsertionIndexFromMidpoints(
+      localY,
+      _dragBlockMidpoints,
+    );
+    final targetIndex = _resolveDropTargetIndex(fromIndex, insertionIndex);
+    final nextDropInsertion = targetIndex == null ? null : insertionIndex;
+
+    if (localY != _dragCurrentLocalY ||
+        nextDropInsertion != _dropInsertionIndex) {
+      setState(() {
+        _dragCurrentLocalY = localY;
+        _dropInsertionIndex = nextDropInsertion;
+      });
+    }
+
+    _syncAutoScroll(globalPosition);
+  }
+
+  void _syncAutoScroll(Offset globalPosition) {
+    final position = _scrollPosition;
+    final scrollableState = Scrollable.maybeOf(context);
+    final viewportBox =
+        scrollableState?.context.findRenderObject() as RenderBox?;
+    if (position == null ||
+        !position.hasPixels ||
+        viewportBox == null ||
+        !viewportBox.hasSize) {
+      _stopAutoScroll();
+      return;
+    }
+
+    final viewportTop = viewportBox.localToGlobal(Offset.zero).dy;
+    final viewportBottom = viewportTop + viewportBox.size.height;
+    final inTopEdge = globalPosition.dy < viewportTop + _kAutoScrollEdgeExtent;
+    final inBottomEdge =
+        globalPosition.dy > viewportBottom - _kAutoScrollEdgeExtent;
+
+    if (!inTopEdge && !inBottomEdge) {
+      _stopAutoScroll();
+      return;
+    }
+
+    _autoScrollTimer ??= Timer.periodic(const Duration(milliseconds: 16), (_) {
+      if (!mounted || _draggingBlockId == null) {
+        _stopAutoScroll();
+        return;
+      }
+      final currentPosition = _scrollPosition;
+      final currentScrollable = Scrollable.maybeOf(context);
+      final currentViewport =
+          currentScrollable?.context.findRenderObject() as RenderBox?;
+      if (currentPosition == null ||
+          !currentPosition.hasPixels ||
+          currentViewport == null ||
+          !currentViewport.hasSize) {
+        _stopAutoScroll();
+        return;
+      }
+
+      final top = currentViewport.localToGlobal(Offset.zero).dy;
+      final bottom = top + currentViewport.size.height;
+      final pointerY = _dragLastGlobalPosition.dy;
+
+      var delta = 0.0;
+      if (pointerY < top + _kAutoScrollEdgeExtent) {
+        final factor =
+            ((top + _kAutoScrollEdgeExtent - pointerY) / _kAutoScrollEdgeExtent)
+                .clamp(0.0, 2.0);
+        delta = -factor * _kAutoScrollMaxStep;
+      } else if (pointerY > bottom - _kAutoScrollEdgeExtent) {
+        final factor =
+            ((pointerY - (bottom - _kAutoScrollEdgeExtent)) /
+                    _kAutoScrollEdgeExtent)
+                .clamp(0.0, 2.0);
+        delta = factor * _kAutoScrollMaxStep;
+      } else {
+        _stopAutoScroll();
+        return;
+      }
+
+      final nextPixels = (currentPosition.pixels + delta).clamp(
+        currentPosition.minScrollExtent,
+        currentPosition.maxScrollExtent,
+      );
+      if (nextPixels != currentPosition.pixels) {
+        currentPosition.jumpTo(nextPixels);
+        _updateBlockDrag(_dragLastGlobalPosition);
+      }
+    });
+  }
+
+  void _finishBlockDrag() {
+    final fromIndex = _dragFromIndex;
+    final insertionIndex = _dropInsertionIndex;
+    final callback = widget.onChanged;
+
+    _clearDragState();
+
+    if (fromIndex == null || insertionIndex == null || callback == null) {
+      return;
+    }
+    final targetIndex = _resolveDropTargetIndex(fromIndex, insertionIndex);
+    if (targetIndex == null) {
+      return;
+    }
+    if (fromIndex >= 0 &&
+        fromIndex < widget.document.blocks.length &&
+        targetIndex >= 0 &&
+        targetIndex < widget.document.blocks.length) {
+      callback(moveBlock(widget.document, fromIndex, targetIndex));
+    }
   }
 
   void _handleRemove(String blockId) {
@@ -454,9 +781,14 @@ class _DEditorViewState extends State<DEditorView> {
     if (callback == null) {
       return;
     }
-    if (_focusedBlockId == blockId) {
+    if (_focusedBlockId == blockId || _hoveredBlockId == blockId) {
       setState(() {
-        _focusedBlockId = null;
+        if (_focusedBlockId == blockId) {
+          _focusedBlockId = null;
+        }
+        if (_hoveredBlockId == blockId) {
+          _hoveredBlockId = null;
+        }
       });
     }
     callback(removeBlock(widget.document, blockId));
@@ -515,73 +847,159 @@ class _DEditorViewState extends State<DEditorView> {
                 final slotWidth = constraints.hasBoundedWidth
                     ? constraints.maxWidth
                     : null;
-                return _EditorStack(
-                  key: ValueKey<String>('d-editor-${doc.id}'),
-                  children: <Widget>[
-                    _EditorOverlayChild(
-                      verticalOffset: 0.5,
-                      child: _CompactInsertSlotTrigger(
-                        index: 0,
-                        positionLabel: 'at top',
-                        isOpen: _openSlotIndex == 0,
-                        enabled: enabled,
-                        visibilityMode: visibilityMode,
-                        isScrollVisible: _isScrollSlotsVisible,
-                        slotWidth: slotWidth,
-                        onToggle: _toggleSlot,
-                        onSelect: _handleInsert,
-                      ),
-                    ),
-                    for (var i = 0; i < doc.blocks.length; i++) ...<Widget>[
-                      if (i > 0) ...<Widget>[
-                        const SizedBox(height: _kHalfBlockStackGap),
-                        _EditorOverlayChild(
-                          child: _CompactInsertSlotTrigger(
-                            index: i,
-                            positionLabel: 'between',
-                            isOpen: _openSlotIndex == i,
-                            enabled: enabled,
-                            visibilityMode: visibilityMode,
-                            isScrollVisible: _isScrollSlotsVisible,
-                            slotWidth: slotWidth,
-                            onToggle: _toggleSlot,
-                            onSelect: _handleInsert,
-                          ),
+                final isDraggingAnyBlock = _draggingBlockId != null;
+
+                Widget buildSlotOverlay(
+                  int slotIndex,
+                  String positionLabel, {
+                  double verticalOffset = 0.0,
+                }) {
+                  if (isDraggingAnyBlock && _dropInsertionIndex == slotIndex) {
+                    return _EditorOverlayChild(
+                      paintOrder: 2,
+                      verticalOffset: verticalOffset,
+                      child: _DropIndicatorSlot(
+                        key: ValueKey<String>(
+                          'd-editor-drop-indicator-$slotIndex',
                         ),
-                        const SizedBox(height: _kHalfBlockStackGap),
+                      ),
+                    );
+                  }
+                  return _EditorOverlayChild(
+                    verticalOffset: verticalOffset,
+                    child: _CompactInsertSlotTrigger(
+                      index: slotIndex,
+                      positionLabel: positionLabel,
+                      isOpen:
+                          !isDraggingAnyBlock && _openSlotIndex == slotIndex,
+                      enabled: enabled && !isDraggingAnyBlock,
+                      forceHidden: isDraggingAnyBlock,
+                      visibilityMode: visibilityMode,
+                      isScrollVisible: _isScrollSlotsVisible,
+                      slotWidth: slotWidth,
+                      onToggle: _toggleSlot,
+                      onSelect: _handleInsert,
+                    ),
+                  );
+                }
+
+                return KeyedSubtree(
+                  key: ValueKey<String>('d-editor-${doc.id}'),
+                  child: _EditorStack(
+                    key: _editorStackKey,
+                    children: <Widget>[
+                      buildSlotOverlay(0, 'at top', verticalOffset: 0.5),
+                      for (var i = 0; i < doc.blocks.length; i++) ...<Widget>[
+                        if (i > 0) ...<Widget>[
+                          const SizedBox(height: _kHalfBlockStackGap),
+                          buildSlotOverlay(i, 'between'),
+                          const SizedBox(height: _kHalfBlockStackGap),
+                        ],
+                        _buildDraggableBlockRow(
+                          block: doc.blocks[i],
+                          index: i,
+                          enabled: enabled,
+                        ),
                       ],
-                      _buildEditableBlock(
-                        block: doc.blocks[i],
-                        index: i,
-                        total: doc.blocks.length,
-                        enabled: enabled,
+                      buildSlotOverlay(
+                        doc.blocks.length,
+                        'at bottom',
+                        verticalOffset: -0.5,
                       ),
                     ],
-                    _EditorOverlayChild(
-                      verticalOffset: -0.5,
-                      child: _CompactInsertSlotTrigger(
-                        index: doc.blocks.length,
-                        positionLabel: 'at bottom',
-                        isOpen: _openSlotIndex == doc.blocks.length,
-                        enabled: enabled,
-                        visibilityMode: visibilityMode,
-                        isScrollVisible: _isScrollSlotsVisible,
-                        slotWidth: slotWidth,
-                        onToggle: _toggleSlot,
-                        onSelect: _handleInsert,
-                      ),
-                    ),
-                  ],
+                  ),
                 );
               },
             ),
     );
   }
 
-  Widget _buildEditableBlock({
+  Widget _buildDraggableBlockRow({
     required EditorBlock block,
     required int index,
-    required int total,
+    required bool enabled,
+  }) {
+    final theme = Theme.of(context);
+    final isDraggingThis = _draggingBlockId == block.id;
+    final isHoveredThis = _hoveredBlockId == block.id;
+    final rowKey = _blockRowKeys.putIfAbsent(block.id, GlobalKey.new);
+
+    final Widget row = MouseRegion(
+      opaque: false,
+      onEnter: (_) {
+        if (_hoveredBlockId != block.id) {
+          setState(() => _hoveredBlockId = block.id);
+        }
+      },
+      onExit: (_) {
+        if (_hoveredBlockId == block.id) {
+          setState(() => _hoveredBlockId = null);
+        }
+      },
+      child: Container(
+        key: rowKey,
+        decoration: isDraggingThis
+            ? BoxDecoration(
+                borderRadius: BorderRadius.circular(8),
+                color: theme.colorScheme.surface,
+                border: Border.all(color: theme.colorScheme.outlineVariant),
+                boxShadow: <BoxShadow>[
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.14),
+                    blurRadius: 16,
+                    offset: const Offset(0, 6),
+                  ),
+                ],
+              )
+            : null,
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            _BlockDragHandle(
+              key: ValueKey<String>('d-editor-drag-handle-${block.id}'),
+              blockId: block.id,
+              label: _labelForBlock(block),
+              topPadding: _dragHandleTopOffset(block),
+              enabled: enabled,
+              isVisible: enabled && (isHoveredThis || isDraggingThis),
+              isDragging: isDraggingThis,
+              onDragStart: enabled
+                  ? (Offset globalPosition) =>
+                        _startBlockDrag(index, block.id, globalPosition)
+                  : null,
+            ),
+            const SizedBox(width: 4),
+            Expanded(
+              child: _buildEditableBlock(block: block, enabled: enabled),
+            ),
+            const SizedBox(width: 4),
+            _BlockDeleteButton(
+              key: ValueKey<String>('d-editor-remove-${block.id}'),
+              blockId: block.id,
+              label: _labelForBlock(block),
+              topPadding: _dragHandleTopOffset(block),
+              enabled: enabled,
+              isVisible: enabled && isHoveredThis && _draggingBlockId == null,
+              onRemove: () => _handleRemove(block.id),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    return _EditorOverlayChild(
+      paintOrder: isDraggingThis ? 1 : 0,
+      child: Transform.translate(
+        offset: isDraggingThis
+            ? Offset(0, _dragCurrentLocalY - _dragStartLocalY)
+            : Offset.zero,
+        child: Opacity(opacity: isDraggingThis ? 0.96 : 1.0, child: row),
+      ),
+    );
+  }
+
+  Widget _buildEditableBlock({
+    required EditorBlock block,
     required bool enabled,
   }) {
     if (block is ImageBlock) {
@@ -591,8 +1009,6 @@ class _DEditorViewState extends State<DEditorView> {
         altController: _altControllers[block.id]!,
         captionController: _captionControllers[block.id]!,
         focusNode: _focusNodes[block.id]!,
-        index: index,
-        total: total,
         isFocused: _focusedBlockId == block.id,
         enabled: enabled,
         imageConfig: widget.imageConfig,
@@ -600,9 +1016,6 @@ class _DEditorViewState extends State<DEditorView> {
         onDismissFocus: () => _handleDismissFocus(block.id),
         onImageChanged: ({String? src, String? alt, String? caption}) =>
             _handleImageChanged(block.id, src: src, alt: alt, caption: caption),
-        onMoveUp: () => _handleMove(index, index - 1),
-        onMoveDown: () => _handleMove(index, index + 1),
-        onRemove: () => _handleRemove(block.id),
       );
     }
 
@@ -612,16 +1025,12 @@ class _DEditorViewState extends State<DEditorView> {
       block: textBlock,
       controller: _controllers[textBlock.id]!,
       focusNode: _focusNodes[textBlock.id]!,
-      index: index,
-      total: total,
       isFocused: _focusedBlockId == textBlock.id,
       enabled: enabled,
       onDismissFocus: () => _handleDismissFocus(textBlock.id),
       onTextChanged: _handleTextChanged,
       onVariantChanged: _handleVariantChanged,
-      onMoveUp: () => _handleMove(index, index - 1),
-      onMoveDown: () => _handleMove(index, index + 1),
-      onRemove: () => _handleRemove(textBlock.id),
+      onEnterPressed: () => _handleInsertTextAfterBlock(textBlock.id),
     );
   }
 }
@@ -731,6 +1140,7 @@ class _CompactInsertSlotTrigger extends StatefulWidget {
     required this.positionLabel,
     required this.isOpen,
     required this.enabled,
+    this.forceHidden = false,
     required this.visibilityMode,
     required this.isScrollVisible,
     required this.slotWidth,
@@ -742,6 +1152,7 @@ class _CompactInsertSlotTrigger extends StatefulWidget {
   final String positionLabel;
   final bool isOpen;
   final bool enabled;
+  final bool forceHidden;
   final _InsertSlotVisibilityMode visibilityMode;
   final bool isScrollVisible;
   final double? slotWidth;
@@ -789,12 +1200,15 @@ class _CompactInsertSlotTriggerState extends State<_CompactInsertSlotTrigger> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isVisible = switch (widget.visibilityMode) {
-      _InsertSlotVisibilityMode.alwaysVisible => true,
-      _InsertSlotVisibilityMode.hoverTriggered => widget.isOpen || _isHovered,
-      _InsertSlotVisibilityMode.scrollTriggered =>
-        widget.isOpen || widget.isScrollVisible,
-    };
+    final isVisible = widget.forceHidden
+        ? false
+        : switch (widget.visibilityMode) {
+            _InsertSlotVisibilityMode.alwaysVisible => true,
+            _InsertSlotVisibilityMode.hoverTriggered =>
+              widget.isOpen || _isHovered,
+            _InsertSlotVisibilityMode.scrollTriggered =>
+              widget.isOpen || widget.isScrollVisible,
+          };
 
     Widget slotVisual = OverlayPortal(
       controller: _pickerOverlayController,
@@ -1000,22 +1414,296 @@ class _RenderZeroHeightFloatingSlot extends RenderProxyBox {
   }
 }
 
+class _BlockHandleDrag extends Drag {
+  _BlockHandleDrag({
+    required this.onUpdate,
+    required this.onEnd,
+    required this.onCancel,
+  });
+
+  final ValueChanged<Offset> onUpdate;
+  final VoidCallback onEnd;
+  final VoidCallback onCancel;
+
+  @override
+  void update(DragUpdateDetails details) {
+    onUpdate(details.globalPosition);
+  }
+
+  @override
+  void end(DragEndDetails details) {
+    onEnd();
+  }
+
+  @override
+  void cancel() {
+    onCancel();
+  }
+}
+
+class _BlockDragHandle extends StatefulWidget {
+  const _BlockDragHandle({
+    required this.blockId,
+    required this.label,
+    required this.topPadding,
+    required this.enabled,
+    required this.isVisible,
+    required this.isDragging,
+    required this.onDragStart,
+    super.key,
+  });
+
+  final String blockId;
+  final String label;
+  final double topPadding;
+  final bool enabled;
+  final bool isVisible;
+  final bool isDragging;
+  final GestureMultiDragStartCallback? onDragStart;
+
+  @override
+  State<_BlockDragHandle> createState() => _BlockDragHandleState();
+}
+
+class _BlockDragHandleState extends State<_BlockDragHandle> {
+  bool _isHovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isHighlighted = widget.enabled && (_isHovered || widget.isDragging);
+
+    final iconColor = isHighlighted
+        ? theme.colorScheme.onSurface
+        : theme.colorScheme.onSurfaceVariant;
+
+    final backgroundColor = widget.isDragging
+        ? theme.colorScheme.surfaceContainerHighest
+        : isHighlighted
+        ? theme.colorScheme.surfaceContainerHigh
+        : Colors.transparent;
+
+    Widget handleVisual = AnimatedOpacity(
+      key: ValueKey<String>('d-editor-drag-handle-opacity-${widget.blockId}'),
+      opacity: widget.isVisible ? 1.0 : 0.0,
+      duration: const Duration(milliseconds: 150),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 120),
+        width: 22,
+        height: 22,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(6),
+          color: backgroundColor,
+        ),
+        child: Icon(Icons.drag_indicator, size: 16, color: iconColor),
+      ),
+    );
+
+    if (widget.enabled && widget.onDragStart != null) {
+      handleVisual = RawGestureDetector(
+        behavior: HitTestBehavior.opaque,
+        gestures: <Type, GestureRecognizerFactory>{
+          ImmediateMultiDragGestureRecognizer:
+              GestureRecognizerFactoryWithHandlers<
+                ImmediateMultiDragGestureRecognizer
+              >(ImmediateMultiDragGestureRecognizer.new, (
+                ImmediateMultiDragGestureRecognizer instance,
+              ) {
+                instance.onStart = widget.onDragStart;
+              }),
+        },
+        child: handleVisual,
+      );
+    }
+
+    return Padding(
+      padding: EdgeInsets.only(top: widget.topPadding),
+      child: Semantics(
+        button: true,
+        enabled: widget.enabled,
+        label: 'Drag to reorder ${widget.label}',
+        child: Tooltip(
+          message: 'Drag to reorder',
+          child: MouseRegion(
+            cursor: !widget.enabled
+                ? SystemMouseCursors.forbidden
+                : widget.isDragging
+                ? SystemMouseCursors.grabbing
+                : SystemMouseCursors.grab,
+            onEnter: (_) {
+              if (!_isHovered) {
+                setState(() => _isHovered = true);
+              }
+            },
+            onExit: (_) {
+              if (_isHovered) {
+                setState(() => _isHovered = false);
+              }
+            },
+            child: handleVisual,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _BlockDeleteButton extends StatefulWidget {
+  const _BlockDeleteButton({
+    required this.blockId,
+    required this.label,
+    required this.topPadding,
+    required this.enabled,
+    required this.isVisible,
+    required this.onRemove,
+    super.key,
+  });
+
+  final String blockId;
+  final String label;
+  final double topPadding;
+  final bool enabled;
+  final bool isVisible;
+  final VoidCallback onRemove;
+
+  @override
+  State<_BlockDeleteButton> createState() => _BlockDeleteButtonState();
+}
+
+class _BlockDeleteButtonState extends State<_BlockDeleteButton> {
+  bool _isHovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isHighlighted = widget.enabled && _isHovered;
+
+    final iconColor = isHighlighted
+        ? theme.colorScheme.onSurface
+        : theme.colorScheme.onSurfaceVariant;
+
+    final backgroundColor = isHighlighted
+        ? theme.colorScheme.surfaceContainerHigh
+        : Colors.transparent;
+
+    return Padding(
+      padding: EdgeInsets.only(top: widget.topPadding),
+      child: IgnorePointer(
+        ignoring: !widget.isVisible,
+        child: AnimatedOpacity(
+          key: ValueKey<String>('d-editor-remove-opacity-${widget.blockId}'),
+          opacity: widget.isVisible ? 1.0 : 0.0,
+          duration: const Duration(milliseconds: 150),
+          child: Semantics(
+            button: true,
+            enabled: widget.enabled,
+            label: 'Remove ${widget.label}',
+            child: Tooltip(
+              message: 'Remove ${widget.label}',
+              child: MouseRegion(
+                cursor: widget.enabled
+                    ? SystemMouseCursors.click
+                    : SystemMouseCursors.forbidden,
+                onEnter: (_) {
+                  if (!_isHovered) {
+                    setState(() => _isHovered = true);
+                  }
+                },
+                onExit: (_) {
+                  if (_isHovered) {
+                    setState(() => _isHovered = false);
+                  }
+                },
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: widget.enabled ? widget.onRemove : null,
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 120),
+                    width: 22,
+                    height: 22,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(6),
+                      color: backgroundColor,
+                    ),
+                    child: Icon(
+                      Icons.delete_outline,
+                      size: 16,
+                      color: iconColor,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _DropIndicatorSlot extends StatelessWidget {
+  const _DropIndicatorSlot({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final accent = theme.colorScheme.primary;
+
+    return _ZeroHeightFloatingSlot(
+      child: IgnorePointer(
+        child: SizedBox(
+          height: 8,
+          child: Row(
+            children: <Widget>[
+              Container(
+                width: 8,
+                height: 8,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: theme.colorScheme.surface,
+                  border: Border.all(color: accent, width: 2),
+                ),
+              ),
+              Expanded(
+                child: Container(
+                  height: 2,
+                  decoration: BoxDecoration(
+                    color: accent,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _EditorStackParentData extends ContainerBoxParentData<RenderBox> {
-  bool isOverlayLayer = false;
+  int paintOrder = 0;
   double verticalOffset = 0.0;
 }
 
 class _EditorOverlayChild extends ParentDataWidget<_EditorStackParentData> {
-  const _EditorOverlayChild({required super.child, this.verticalOffset = 0.0});
+  const _EditorOverlayChild({
+    required super.child,
+    this.paintOrder = 1,
+    this.verticalOffset = 0.0,
+  });
 
+  final int paintOrder;
   final double verticalOffset;
 
   @override
   void applyParentData(RenderObject renderObject) {
     final parentData = renderObject.parentData! as _EditorStackParentData;
     var needsLayout = false;
-    if (!parentData.isOverlayLayer) {
-      parentData.isOverlayLayer = true;
+    if (parentData.paintOrder != paintOrder) {
+      parentData.paintOrder = paintOrder;
       needsLayout = true;
     }
     if (parentData.verticalOffset != verticalOffset) {
@@ -1142,22 +1830,15 @@ class _RenderEditorStack extends RenderBox
 
   @override
   void paint(PaintingContext context, Offset offset) {
-    var child = firstChild;
-    while (child != null) {
-      final childParentData = child.parentData! as _EditorStackParentData;
-      if (!childParentData.isOverlayLayer) {
-        context.paintChild(child, childParentData.offset + offset);
+    for (final layer in const <int>[0, 1, 2]) {
+      var child = firstChild;
+      while (child != null) {
+        final childParentData = child.parentData! as _EditorStackParentData;
+        if (childParentData.paintOrder == layer) {
+          context.paintChild(child, childParentData.offset + offset);
+        }
+        child = childParentData.nextSibling;
       }
-      child = childParentData.nextSibling;
-    }
-
-    child = firstChild;
-    while (child != null) {
-      final childParentData = child.parentData! as _EditorStackParentData;
-      if (childParentData.isOverlayLayer) {
-        context.paintChild(child, childParentData.offset + offset);
-      }
-      child = childParentData.nextSibling;
     }
   }
 
@@ -1174,44 +1855,26 @@ class _RenderEditorStack extends RenderBox
 
   @override
   bool hitTestChildren(BoxHitTestResult result, {required Offset position}) {
-    var child = lastChild;
-    while (child != null) {
-      final currentChild = child;
-      final childParentData =
-          currentChild.parentData! as _EditorStackParentData;
-      if (childParentData.isOverlayLayer) {
-        final isHit = result.addWithPaintOffset(
-          offset: childParentData.offset,
-          position: position,
-          hitTest: (BoxHitTestResult result, Offset transformed) {
-            return currentChild.hitTest(result, position: transformed);
-          },
-        );
-        if (isHit) {
-          return true;
+    for (final layer in const <int>[2, 1, 0]) {
+      var child = lastChild;
+      while (child != null) {
+        final currentChild = child;
+        final childParentData =
+            currentChild.parentData! as _EditorStackParentData;
+        if (childParentData.paintOrder == layer) {
+          final isHit = result.addWithPaintOffset(
+            offset: childParentData.offset,
+            position: position,
+            hitTest: (BoxHitTestResult result, Offset transformed) {
+              return currentChild.hitTest(result, position: transformed);
+            },
+          );
+          if (isHit) {
+            return true;
+          }
         }
+        child = childParentData.previousSibling;
       }
-      child = childParentData.previousSibling;
-    }
-
-    child = lastChild;
-    while (child != null) {
-      final currentChild = child;
-      final childParentData =
-          currentChild.parentData! as _EditorStackParentData;
-      if (!childParentData.isOverlayLayer) {
-        final isHit = result.addWithPaintOffset(
-          offset: childParentData.offset,
-          position: position,
-          hitTest: (BoxHitTestResult result, Offset transformed) {
-            return currentChild.hitTest(result, position: transformed);
-          },
-        );
-        if (isHit) {
-          return true;
-        }
-      }
-      child = childParentData.previousSibling;
     }
 
     return false;
@@ -1223,33 +1886,25 @@ class _EditableTextBlockItem extends StatefulWidget {
     required this.block,
     required this.controller,
     required this.focusNode,
-    required this.index,
-    required this.total,
     required this.isFocused,
     required this.enabled,
     required this.onDismissFocus,
     required this.onTextChanged,
     required this.onVariantChanged,
-    required this.onMoveUp,
-    required this.onMoveDown,
-    required this.onRemove,
+    required this.onEnterPressed,
     super.key,
   });
 
   final TextLikeBlock block;
   final TextEditingController controller;
   final FocusNode focusNode;
-  final int index;
-  final int total;
   final bool isFocused;
   final bool enabled;
   final VoidCallback onDismissFocus;
   final void Function(String blockId, String nextText) onTextChanged;
   final void Function(String blockId, TextBlockVariant nextVariant)
   onVariantChanged;
-  final VoidCallback onMoveUp;
-  final VoidCallback onMoveDown;
-  final VoidCallback onRemove;
+  final VoidCallback onEnterPressed;
 
   @override
   State<_EditableTextBlockItem> createState() => _EditableTextBlockItemState();
@@ -1312,8 +1967,6 @@ class _EditableTextBlockItemState extends State<_EditableTextBlockItem> {
                 blockId: widget.block.id,
                 variant: variant,
                 label: meta.label,
-                index: widget.index,
-                total: widget.total,
                 enabled: widget.enabled,
                 onMenuOpenChanged: (isOpen) {
                   _isTypeMenuOpen = isOpen;
@@ -1322,9 +1975,6 @@ class _EditableTextBlockItemState extends State<_EditableTextBlockItem> {
                   _isTypeMenuOpen = false;
                   widget.onVariantChanged(widget.block.id, nextVariant);
                 },
-                onMoveUp: widget.onMoveUp,
-                onMoveDown: widget.onMoveDown,
-                onRemove: widget.onRemove,
               ),
             ),
           ),
@@ -1363,6 +2013,8 @@ class _EditableTextBlockItemState extends State<_EditableTextBlockItem> {
                 controller: widget.controller,
                 focusNode: widget.focusNode,
                 enabled: widget.enabled,
+                keyboardType: TextInputType.text,
+                textInputAction: TextInputAction.next,
                 minLines: 1,
                 maxLines: null,
                 style: meta.textStyle,
@@ -1373,6 +2025,8 @@ class _EditableTextBlockItemState extends State<_EditableTextBlockItem> {
                   isCollapsed: true,
                   contentPadding: EdgeInsets.zero,
                 ),
+                onEditingComplete: () {},
+                onSubmitted: (_) => widget.onEnterPressed(),
                 onChanged: (nextText) =>
                     widget.onTextChanged(widget.block.id, nextText),
               ),
@@ -1390,17 +2044,12 @@ class _EditableImageBlockItem extends StatefulWidget {
     required this.altController,
     required this.captionController,
     required this.focusNode,
-    required this.index,
-    required this.total,
     required this.isFocused,
     required this.enabled,
     required this.imageConfig,
     required this.onFocus,
     required this.onDismissFocus,
     required this.onImageChanged,
-    required this.onMoveUp,
-    required this.onMoveDown,
-    required this.onRemove,
     super.key,
   });
 
@@ -1408,8 +2057,6 @@ class _EditableImageBlockItem extends StatefulWidget {
   final TextEditingController altController;
   final TextEditingController captionController;
   final FocusNode focusNode;
-  final int index;
-  final int total;
   final bool isFocused;
   final bool enabled;
   final DEditorImageConfig? imageConfig;
@@ -1417,9 +2064,6 @@ class _EditableImageBlockItem extends StatefulWidget {
   final VoidCallback onDismissFocus;
   final void Function({String? src, String? alt, String? caption})
   onImageChanged;
-  final VoidCallback onMoveUp;
-  final VoidCallback onMoveDown;
-  final VoidCallback onRemove;
 
   @override
   State<_EditableImageBlockItem> createState() =>
@@ -1618,17 +2262,9 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
                 isUploading: _isUploading,
                 canUpload: widget.enabled && hasUploadConfig && !_isUploading,
                 hasUploadConfig: hasUploadConfig,
-                index: widget.index,
-                total: widget.total,
                 enabled: widget.enabled,
                 onUploadPressed: _pickAndUpload,
                 onAltChanged: (nextAlt) => widget.onImageChanged(alt: nextAlt),
-                onMoveUp: widget.onMoveUp,
-                onMoveDown: widget.onMoveDown,
-                onRemove: () {
-                  _cancelUpload();
-                  widget.onRemove();
-                },
               ),
             ),
           ),
@@ -1908,27 +2544,17 @@ class _FloatingTextMenuBar extends StatelessWidget {
     required this.blockId,
     required this.variant,
     required this.label,
-    required this.index,
-    required this.total,
     required this.enabled,
     required this.onMenuOpenChanged,
     required this.onVariantChanged,
-    required this.onMoveUp,
-    required this.onMoveDown,
-    required this.onRemove,
   });
 
   final String blockId;
   final TextBlockVariant variant;
   final String label;
-  final int index;
-  final int total;
   final bool enabled;
   final ValueChanged<bool> onMenuOpenChanged;
   final ValueChanged<TextBlockVariant> onVariantChanged;
-  final VoidCallback onMoveUp;
-  final VoidCallback onMoveDown;
-  final VoidCallback onRemove;
 
   @override
   Widget build(BuildContext context) {
@@ -1944,60 +2570,38 @@ class _FloatingTextMenuBar extends StatelessWidget {
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            PopupMenuButton<TextBlockVariant>(
-              key: ValueKey<String>('d-editor-type-$blockId'),
-              enabled: enabled,
-              initialValue: variant,
-              tooltip: 'Change component type',
-              onOpened: () => onMenuOpenChanged(true),
-              onCanceled: () => onMenuOpenChanged(false),
-              onSelected: onVariantChanged,
-              itemBuilder: (context) => TextBlockVariant.values
-                  .map(
-                    (option) => PopupMenuItem<TextBlockVariant>(
-                      value: option,
-                      child: Text(metaForTextVariant(option).label),
-                    ),
-                  )
-                  .toList(growable: false),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    Text(
-                      label,
-                      style: theme.textTheme.labelMedium?.copyWith(
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const SizedBox(width: 2),
-                    const Icon(Icons.arrow_drop_down, size: 18),
-                  ],
+        child: PopupMenuButton<TextBlockVariant>(
+          key: ValueKey<String>('d-editor-type-$blockId'),
+          enabled: enabled,
+          initialValue: variant,
+          tooltip: 'Change component type',
+          onOpened: () => onMenuOpenChanged(true),
+          onCanceled: () => onMenuOpenChanged(false),
+          onSelected: onVariantChanged,
+          itemBuilder: (context) => TextBlockVariant.values
+              .map(
+                (option) => PopupMenuItem<TextBlockVariant>(
+                  value: option,
+                  child: Text(metaForTextVariant(option).label),
                 ),
-              ),
+              )
+              .toList(growable: false),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Text(
+                  label,
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(width: 2),
+                const Icon(Icons.arrow_drop_down, size: 18),
+              ],
             ),
-            SizedBox(
-              height: 18,
-              child: VerticalDivider(
-                width: 8,
-                color: theme.colorScheme.outlineVariant,
-              ),
-            ),
-            _BlockOrderButtons(
-              blockId: blockId,
-              label: label,
-              index: index,
-              total: total,
-              enabled: enabled,
-              onMoveUp: onMoveUp,
-              onMoveDown: onMoveDown,
-              onRemove: onRemove,
-            ),
-          ],
+          ),
         ),
       ),
     );
@@ -2012,14 +2616,9 @@ class _FloatingImageMenuBar extends StatelessWidget {
     required this.isUploading,
     required this.canUpload,
     required this.hasUploadConfig,
-    required this.index,
-    required this.total,
     required this.enabled,
     required this.onUploadPressed,
     required this.onAltChanged,
-    required this.onMoveUp,
-    required this.onMoveDown,
-    required this.onRemove,
   });
 
   final String blockId;
@@ -2028,14 +2627,9 @@ class _FloatingImageMenuBar extends StatelessWidget {
   final bool isUploading;
   final bool canUpload;
   final bool hasUploadConfig;
-  final int index;
-  final int total;
   final bool enabled;
   final VoidCallback onUploadPressed;
   final ValueChanged<String> onAltChanged;
-  final VoidCallback onMoveUp;
-  final VoidCallback onMoveDown;
-  final VoidCallback onRemove;
 
   @override
   Widget build(BuildContext context) {
@@ -2105,83 +2699,9 @@ class _FloatingImageMenuBar extends StatelessWidget {
                 onChanged: onAltChanged,
               ),
             ),
-            SizedBox(
-              height: 18,
-              child: VerticalDivider(
-                width: 10,
-                color: theme.colorScheme.outlineVariant,
-              ),
-            ),
-            _BlockOrderButtons(
-              blockId: blockId,
-              label: 'Image',
-              index: index,
-              total: total,
-              enabled: enabled,
-              onMoveUp: onMoveUp,
-              onMoveDown: onMoveDown,
-              onRemove: onRemove,
-            ),
           ],
         ),
       ),
-    );
-  }
-}
-
-class _BlockOrderButtons extends StatelessWidget {
-  const _BlockOrderButtons({
-    required this.blockId,
-    required this.label,
-    required this.index,
-    required this.total,
-    required this.enabled,
-    required this.onMoveUp,
-    required this.onMoveDown,
-    required this.onRemove,
-  });
-
-  final String blockId;
-  final String label;
-  final int index;
-  final int total;
-  final bool enabled;
-  final VoidCallback onMoveUp;
-  final VoidCallback onMoveDown;
-  final VoidCallback onRemove;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        IconButton(
-          key: ValueKey<String>('d-editor-move-up-$blockId'),
-          tooltip: 'Move $label up',
-          visualDensity: VisualDensity.compact,
-          icon: const Icon(Icons.arrow_upward, size: 16),
-          onPressed: enabled && index > 0 ? onMoveUp : null,
-        ),
-        IconButton(
-          key: ValueKey<String>('d-editor-move-down-$blockId'),
-          tooltip: 'Move $label down',
-          visualDensity: VisualDensity.compact,
-          icon: const Icon(Icons.arrow_downward, size: 16),
-          onPressed: enabled && index < total - 1 ? onMoveDown : null,
-        ),
-        IconButton(
-          key: ValueKey<String>('d-editor-remove-$blockId'),
-          tooltip: 'Remove $label',
-          visualDensity: VisualDensity.compact,
-          icon: Icon(
-            Icons.delete_outline,
-            size: 16,
-            color: enabled ? theme.colorScheme.error : null,
-          ),
-          onPressed: enabled ? onRemove : null,
-        ),
-      ],
     );
   }
 }

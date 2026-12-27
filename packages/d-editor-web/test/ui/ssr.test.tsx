@@ -62,6 +62,26 @@ describe('DEditor (edit mode) SSR safety', () => {
     expect(html).toContain('@media (hover: hover)');
     expect(html).toContain('@media (hover: none)');
     expect(html).toContain('data-d-editor-text-input="blk_001"');
+    expect(html).toContain('enterKeyHint="next"');
+    expect(html).toContain('data-d-editor-drag-handle="blk_001"');
+    expect(html).toContain('data-d-editor-drag-handle="blk_005"');
+    expect(html).toContain('data-d-editor-drag-dots=""');
+    expect(html).toContain('aria-label="Drag to reorder Title"');
+    expect(html).toContain('data-d-editor-remove="blk_001"');
+    expect(html).toContain('data-d-editor-remove="blk_005"');
+    expect(html).toContain('data-d-editor-remove-icon=""');
+    expect(html).toContain('aria-label="Remove Title"');
+    expect(html).toContain(
+      '[data-d-editor] [data-d-editor-block-wrapper]:hover [data-d-editor-drag-handle]:not(:disabled)',
+    );
+    expect(html).toContain(
+      '[data-d-editor] [data-d-editor-block-wrapper]:hover [data-d-editor-remove]:not(:disabled)',
+    );
+    expect(html).toContain('touch-action: none');
+    expect(html).toContain('-webkit-user-select: none');
+    expect(html).not.toContain('Move up');
+    expect(html).not.toContain('Move down');
+    expect(html).not.toContain('>Remove</button>');
     expect(html).toContain('Sample Title');
     expect(html).toContain('Heading One');
     expect(html).toContain('Heading Two');
@@ -95,6 +115,12 @@ describe('DEditor (edit mode) SSR safety', () => {
     );
 
     expect(html).toContain('data-block-type="image"');
+    expect(html).toContain('data-d-editor-drag-handle="blk_img_1"');
+    expect(html).toContain('data-d-editor-drag-handle="blk_img_2"');
+    expect(html).toContain('aria-label="Drag to reorder Image"');
+    expect(html).toContain('data-d-editor-remove="blk_img_1"');
+    expect(html).toContain('data-d-editor-remove="blk_img_2"');
+    expect(html).toContain('aria-label="Remove Image"');
     expect(html).toContain('data-d-editor-image-preview="blk_img_1"');
     expect(html).toContain('src="https://cdn.example.com/photo.jpg"');
     expect(html).toContain('alt="Mountain view"');
@@ -139,11 +165,13 @@ describe('DEditorViewer (read-only mode) SSR safety', () => {
     expect(html).toContain('data-block-type="text"');
     expect(html).toContain('Plain line 1\nPlain line 2</p>');
 
-    // Strictly read-only: zero interactive form/edit controls
+    // Strictly read-only: zero interactive form/edit controls, drag handles, or delete icons
     expect(html).not.toContain('<textarea');
     expect(html).not.toContain('<select');
     expect(html).not.toContain('<input');
     expect(html).not.toContain('<button');
+    expect(html).not.toContain('data-d-editor-drag-handle');
+    expect(html).not.toContain('data-d-editor-remove');
   });
 
   it('renders optional emptyMessage when document has zero blocks', () => {

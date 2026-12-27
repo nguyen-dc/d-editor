@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:d_editor/d_editor.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -134,6 +136,29 @@ void main() {
         final blockRect = tester.getRect(blockFinder);
         expect(menuRect.left, closeTo(blockRect.left, 1.0));
         expect(menuRect.bottom, lessThanOrEqualTo(blockRect.top));
+
+        // Move up/down controls are removed and Delete lives on the right of the component (not in the floating menu)
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-move-up-blk_001')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-move-down-blk_001')),
+          findsNothing,
+        );
+        expect(
+          find.descendant(
+            of: menuFinder,
+            matching: find.byKey(
+              const ValueKey<String>('d-editor-remove-blk_001'),
+            ),
+          ),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-remove-blk_001')),
+          findsOneWidget,
+        );
 
         // Tap outside: floating menu bar hides again
         await tester.tap(
@@ -410,6 +435,29 @@ void main() {
         expect(menuRect.left, closeTo(blockRect.left, 1.0));
         expect(menuRect.bottom, lessThanOrEqualTo(blockRect.top));
 
+        // Move up/down controls are removed and Delete lives on the right of the component (not in the floating menu)
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-move-up-blk_001')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-move-down-blk_001')),
+          findsNothing,
+        );
+        expect(
+          find.descendant(
+            of: menuFinder,
+            matching: find.byKey(
+              const ValueKey<String>('d-editor-remove-blk_001'),
+            ),
+          ),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-remove-blk_001')),
+          findsOneWidget,
+        );
+
         // Upload image via floating menu bar button
         await tester.tap(
           find.byKey(const ValueKey<String>('d-editor-image-upload-blk_001')),
@@ -580,6 +628,29 @@ void main() {
         final blockRect = tester.getRect(blockFinder);
         expect(menuRect.left, closeTo(blockRect.left, 1.0));
         expect(menuRect.bottom, lessThanOrEqualTo(blockRect.top));
+
+        // Move up/down controls are removed and Delete lives on the right of the component (not in the floating menu)
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-move-up-blk_001')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-move-down-blk_001')),
+          findsNothing,
+        );
+        expect(
+          find.descendant(
+            of: menuFinder,
+            matching: find.byKey(
+              const ValueKey<String>('d-editor-remove-blk_001'),
+            ),
+          ),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-remove-blk_001')),
+          findsOneWidget,
+        );
 
         // Upload image via floating menu bar button
         await tester.tap(
@@ -757,6 +828,299 @@ void main() {
           find.byKey(const ValueKey<String>('d-editor-image-preview-blk_001')),
           findsOneWidget,
         );
+      },
+    );
+
+    testWidgets(
+      'shows 6-dot drag handle on left and delete icon on right only on component hover, reorders on drag, and deletes on tap',
+      (tester) async {
+        var initial = createEmptyDocument('doc_drag_reorder');
+        initial = insertBlock(initial, createTitleBlock('blk_001', 'First'));
+        initial = insertBlock(
+          initial,
+          createHeadingBlock('blk_002', 2, 'Second'),
+        );
+        initial = insertBlock(initial, createTextBlock('blk_003', 'Third'));
+
+        await tester.pumpWidget(_EditorTestHost(initialDocument: initial));
+        await tester.pumpAndSettle();
+
+        final handle1 = find.byKey(
+          const ValueKey<String>('d-editor-drag-handle-blk_001'),
+        );
+        final handle2 = find.byKey(
+          const ValueKey<String>('d-editor-drag-handle-blk_002'),
+        );
+        final handle3 = find.byKey(
+          const ValueKey<String>('d-editor-drag-handle-blk_003'),
+        );
+        final delete1 = find.byKey(
+          const ValueKey<String>('d-editor-remove-blk_001'),
+        );
+        final block1 = find.byKey(
+          const ValueKey<String>('d-editor-block-blk_001'),
+        );
+
+        expect(handle1, findsOneWidget);
+        expect(handle2, findsOneWidget);
+        expect(handle3, findsOneWidget);
+        expect(delete1, findsOneWidget);
+        expect(find.byIcon(Icons.drag_indicator), findsNWidgets(3));
+        expect(find.byIcon(Icons.delete_outline), findsNWidgets(3));
+
+        double handleOpacity(String blockId) {
+          final widget = tester.widget<AnimatedOpacity>(
+            find.byKey(
+              ValueKey<String>('d-editor-drag-handle-opacity-$blockId'),
+            ),
+          );
+          return widget.opacity;
+        }
+
+        double deleteOpacity(String blockId) {
+          final widget = tester.widget<AnimatedOpacity>(
+            find.byKey(ValueKey<String>('d-editor-remove-opacity-$blockId')),
+          );
+          return widget.opacity;
+        }
+
+        // Hidden by default at rest (not hovered)
+        expect(handleOpacity('blk_001'), equals(0.0));
+        expect(handleOpacity('blk_002'), equals(0.0));
+        expect(handleOpacity('blk_003'), equals(0.0));
+        expect(deleteOpacity('blk_001'), equals(0.0));
+        expect(deleteOpacity('blk_002'), equals(0.0));
+        expect(deleteOpacity('blk_003'), equals(0.0));
+
+        // 6-dot handle sits to the left and delete icon sits to the right of the component
+        final handle1Rect = tester.getRect(handle1);
+        final block1Rect = tester.getRect(block1);
+        final delete1Rect = tester.getRect(delete1);
+        expect(handle1Rect.right, lessThanOrEqualTo(block1Rect.left));
+        expect(delete1Rect.left, greaterThanOrEqualTo(block1Rect.right));
+
+        // Delete icon uses the same color as the 6-dot drag icon
+        final handleIcon = tester.widget<Icon>(
+          find.descendant(
+            of: handle1,
+            matching: find.byIcon(Icons.drag_indicator),
+          ),
+        );
+        final deleteIcon = tester.widget<Icon>(
+          find.descendant(
+            of: delete1,
+            matching: find.byIcon(Icons.delete_outline),
+          ),
+        );
+        expect(deleteIcon.color, equals(handleIcon.color));
+
+        // Hovering over blk_001 reveals only blk_001's 6-dot handle and delete icon
+        final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+        await mouse.addPointer(location: Offset.zero);
+        addTearDown(mouse.removePointer);
+        await tester.pump();
+        await mouse.moveTo(block1Rect.center);
+        await tester.pumpAndSettle();
+
+        expect(handleOpacity('blk_001'), equals(1.0));
+        expect(handleOpacity('blk_002'), equals(0.0));
+        expect(handleOpacity('blk_003'), equals(0.0));
+        expect(deleteOpacity('blk_001'), equals(1.0));
+        expect(deleteOpacity('blk_002'), equals(0.0));
+        expect(deleteOpacity('blk_003'), equals(0.0));
+
+        // Moving pointer away hides both icons again
+        await mouse.moveTo(const Offset(0, 0));
+        await tester.pumpAndSettle();
+        expect(handleOpacity('blk_001'), equals(0.0));
+        expect(deleteOpacity('blk_001'), equals(0.0));
+
+        // Read-only viewer has zero drag handles or delete icons
+        expect(
+          find.descendant(
+            of: find.byType(DEditorViewer),
+            matching: find.byIcon(Icons.drag_indicator),
+          ),
+          findsNothing,
+        );
+        expect(
+          find.descendant(
+            of: find.byType(DEditorViewer),
+            matching: find.byIcon(Icons.delete_outline),
+          ),
+          findsNothing,
+        );
+
+        // Drag first block down past the third block
+        final block3Rect = tester.getRect(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_003')),
+        );
+        final dragDown = await tester.startGesture(handle1Rect.center);
+        await tester.pump();
+        expect(handleOpacity('blk_001'), equals(1.0));
+        await dragDown.moveTo(
+          Offset(handle1Rect.center.dx, block3Rect.bottom + 8),
+        );
+        await tester.pump();
+
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-drop-indicator-3')),
+          findsOneWidget,
+        );
+
+        await dragDown.up();
+        await tester.pumpAndSettle();
+
+        // Confirm visual order is now blk_002 -> blk_003 -> blk_001
+        final rectAfterDown2 = tester.getRect(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_002')),
+        );
+        final rectAfterDown3 = tester.getRect(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_003')),
+        );
+        final rectAfterDown1 = tester.getRect(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_001')),
+        );
+        expect(rectAfterDown2.top, lessThan(rectAfterDown3.top));
+        expect(rectAfterDown3.top, lessThan(rectAfterDown1.top));
+
+        // Confirm read-only viewer reflects the exact reordered sequence
+        final viewerRect2 = tester.getRect(
+          find.byKey(const ValueKey<String>('d-editor-viewer-block-blk_002')),
+        );
+        final viewerRect3 = tester.getRect(
+          find.byKey(const ValueKey<String>('d-editor-viewer-block-blk_003')),
+        );
+        final viewerRect1 = tester.getRect(
+          find.byKey(const ValueKey<String>('d-editor-viewer-block-blk_001')),
+        );
+        expect(viewerRect2.top, lessThan(viewerRect3.top));
+        expect(viewerRect3.top, lessThan(viewerRect1.top));
+
+        // Drag blk_001 back up above blk_002 (index 0)
+        final movedHandle1Rect = tester.getRect(handle1);
+        final dragUp = await tester.startGesture(movedHandle1Rect.center);
+        await tester.pump();
+        await dragUp.moveTo(
+          Offset(movedHandle1Rect.center.dx, rectAfterDown2.top - 4),
+        );
+        await tester.pump();
+
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-drop-indicator-0')),
+          findsOneWidget,
+        );
+
+        await dragUp.up();
+        await tester.pumpAndSettle();
+
+        final rectFinal1 = tester.getRect(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_001')),
+        );
+        final rectFinal2 = tester.getRect(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_002')),
+        );
+        final rectFinal3 = tester.getRect(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_003')),
+        );
+        expect(rectFinal1.top, lessThan(rectFinal2.top));
+        expect(rectFinal2.top, lessThan(rectFinal3.top));
+
+        // Hover blk_002 and tap its right-side delete icon to remove it
+        await mouse.moveTo(rectFinal2.center);
+        await tester.pumpAndSettle();
+        expect(deleteOpacity('blk_002'), equals(1.0));
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-remove-blk_002')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_002')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-viewer-block-blk_002')),
+          findsNothing,
+        );
+      },
+    );
+
+    testWidgets(
+      'pressing Enter in a text-type component inserts a Plain text component next to it and focuses it',
+      (tester) async {
+        var initial = createEmptyDocument('doc_enter_insert');
+        initial = insertBlock(initial, createTitleBlock('blk_001', 'Title'));
+        initial = insertBlock(
+          initial,
+          createHeadingBlock('blk_002', 1, 'Existing Heading'),
+        );
+
+        await tester.pumpWidget(_EditorTestHost(initialDocument: initial));
+        await tester.pumpAndSettle();
+
+        // Focus Title (blk_001) and press hardware Enter
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-input-blk_001')),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+
+        // New Plain text block (blk_003) is inserted between blk_001 and blk_002 and focused
+        final newInputFinder = find.byKey(
+          const ValueKey<String>('d-editor-input-blk_003'),
+        );
+        expect(newInputFinder, findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-floating-menu-blk_003')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey<String>('d-editor-type-blk_003')),
+            matching: find.text('Plain text'),
+          ),
+          findsOneWidget,
+        );
+
+        final rect1 = tester.getRect(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_001')),
+        );
+        final rect3 = tester.getRect(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_003')),
+        );
+        final rect2 = tester.getRect(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_002')),
+        );
+        expect(rect1.top, lessThan(rect3.top));
+        expect(rect3.top, lessThan(rect2.top));
+
+        // blk_001 did not gain a trailing newline
+        final titleField = tester.widget<TextField>(
+          find.byKey(const ValueKey<String>('d-editor-input-blk_001')),
+        );
+        expect(titleField.controller?.text, equals('Title'));
+
+        // Soft keyboard action inside the focused Plain text block (blk_003) inserts blk_004 next to it and focuses it
+        await tester.testTextInput.receiveAction(TextInputAction.next);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-input-blk_004')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-floating-menu-blk_004')),
+          findsOneWidget,
+        );
+        final rect4 = tester.getRect(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_004')),
+        );
+        expect(rect3.top, lessThan(rect4.top));
+        expect(rect4.top, lessThan(rect2.top));
       },
     );
   });
