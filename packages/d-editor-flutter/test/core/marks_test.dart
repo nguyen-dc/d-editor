@@ -615,126 +615,117 @@ void main() {
       );
     });
 
-    test(
-      'supports inline Bold/Italic/Underline/Strikethrough marks on image captions',
-      () {
-        var doc = insertBlock(
-          createEmptyDocument('doc_img_cap'),
-          createImageBlock(
-            'blk_img',
-            src: 'https://cdn.example.com/a.png',
-            alt: 'Photo',
-            caption: 'Sunset over ridge',
-          ),
-        );
-
-        doc = toggleImageCaptionStyle(
-          doc,
+    test('supports inline Bold/Italic/Underline/Strikethrough marks on image captions', () {
+      var doc = insertBlock(
+        createEmptyDocument('doc_img_cap'),
+        createImageBlock(
           'blk_img',
-          InlineTextStyle.bold,
-          0,
-          6,
-        );
-        doc = toggleImageCaptionStyle(
-          doc,
-          'blk_img',
-          InlineTextStyle.italic,
-          0,
-          6,
-        );
-        doc = setImageCaptionStyle(
-          doc,
-          'blk_img',
-          InlineTextStyle.underline,
-          enabled: true,
-          selectionStart: 12,
-          selectionEnd: 17,
-        );
-        doc = toggleImageCaptionStyle(
-          doc,
-          'blk_img',
-          InlineTextStyle.strikethrough,
-          12,
-          17,
-        );
+          src: 'https://cdn.example.com/a.png',
+          alt: 'Photo',
+          caption: 'Sunset over ridge',
+        ),
+      );
 
-        expect(
-          (doc.blocks.first as ImageBlock).captionMarks,
-          equals(<TextMark>[
-            TextMark(
-              start: 0,
-              end: 6,
-              styles: const <InlineTextStyle>[
-                InlineTextStyle.bold,
-                InlineTextStyle.italic,
-              ],
-            ),
-            TextMark(
-              start: 12,
-              end: 17,
-              styles: const <InlineTextStyle>[
-                InlineTextStyle.underline,
-                InlineTextStyle.strikethrough,
-              ],
-            ),
-          ]),
-        );
+      doc = toggleImageCaptionStyle(doc, 'blk_img', InlineTextStyle.bold, 0, 6);
+      doc = toggleImageCaptionStyle(
+        doc,
+        'blk_img',
+        InlineTextStyle.italic,
+        0,
+        6,
+      );
+      doc = setImageCaptionStyle(
+        doc,
+        'blk_img',
+        InlineTextStyle.underline,
+        enabled: true,
+        selectionStart: 12,
+        selectionEnd: 17,
+      );
+      doc = toggleImageCaptionStyle(
+        doc,
+        'blk_img',
+        InlineTextStyle.strikethrough,
+        12,
+        17,
+      );
 
-        doc = applyImageCaptionEdit(
-          doc,
-          'blk_img',
-          'Sunset glow over ridge',
-          caretAfter: 11,
-          activeStyles: const <InlineTextStyle>[InlineTextStyle.bold],
-        );
-        expect(
-          (doc.blocks.first as ImageBlock).captionMarks,
-          equals(<TextMark>[
-            TextMark(
-              start: 0,
-              end: 6,
-              styles: const <InlineTextStyle>[
-                InlineTextStyle.bold,
-                InlineTextStyle.italic,
-              ],
-            ),
-            TextMark(
-              start: 6,
-              end: 11,
-              styles: const <InlineTextStyle>[InlineTextStyle.bold],
-            ),
-            TextMark(
-              start: 17,
-              end: 22,
-              styles: const <InlineTextStyle>[
-                InlineTextStyle.underline,
-                InlineTextStyle.strikethrough,
-              ],
-            ),
-          ]),
-        );
-
-        doc = applyImageCaptionEdit(doc, 'blk_img', '');
-        expect((doc.blocks.first as ImageBlock).caption, isNull);
-        expect((doc.blocks.first as ImageBlock).captionMarks, isEmpty);
-
-        expect(
-          () => createImageBlock(
-            'blk_bad',
-            src: 'https://cdn.example.com/a.png',
-            alt: 'Alt',
-            caption: '',
-            captionMarks: <TextMark>[
-              TextMark(
-                start: 0,
-                end: 1,
-                styles: const <InlineTextStyle>[InlineTextStyle.bold],
-              ),
+      expect(
+        (doc.blocks.first as ImageBlock).captionMarks,
+        equals(<TextMark>[
+          TextMark(
+            start: 0,
+            end: 6,
+            styles: const <InlineTextStyle>[
+              InlineTextStyle.bold,
+              InlineTextStyle.italic,
             ],
           ),
-          throwsA(isA<DocumentValidationException>()),
-        );
-      },
-    );
+          TextMark(
+            start: 12,
+            end: 17,
+            styles: const <InlineTextStyle>[
+              InlineTextStyle.underline,
+              InlineTextStyle.strikethrough,
+            ],
+          ),
+        ]),
+      );
+
+      doc = applyImageCaptionEdit(
+        doc,
+        'blk_img',
+        'Sunset glow over ridge',
+        caretAfter: 11,
+        activeStyles: const <InlineTextStyle>[InlineTextStyle.bold],
+      );
+      expect(
+        (doc.blocks.first as ImageBlock).captionMarks,
+        equals(<TextMark>[
+          TextMark(
+            start: 0,
+            end: 6,
+            styles: const <InlineTextStyle>[
+              InlineTextStyle.bold,
+              InlineTextStyle.italic,
+            ],
+          ),
+          TextMark(
+            start: 6,
+            end: 11,
+            styles: const <InlineTextStyle>[InlineTextStyle.bold],
+          ),
+          TextMark(
+            start: 17,
+            end: 22,
+            styles: const <InlineTextStyle>[
+              InlineTextStyle.underline,
+              InlineTextStyle.strikethrough,
+            ],
+          ),
+        ]),
+      );
+
+      doc = applyImageCaptionEdit(doc, 'blk_img', '');
+      expect((doc.blocks.first as ImageBlock).caption, isNull);
+      expect((doc.blocks.first as ImageBlock).captionMarks, isEmpty);
+
+      expect(
+        () => createImageBlock(
+          'blk_bad',
+          src: 'https://cdn.example.com/a.png',
+          alt: 'Alt',
+          caption: '',
+          captionMarks: <TextMark>[
+            TextMark(
+              start: 0,
+              end: 1,
+              styles: const <InlineTextStyle>[InlineTextStyle.bold],
+            ),
+          ],
+        ),
+        throwsA(isA<DocumentValidationException>()),
+      );
+    });
   });
 }

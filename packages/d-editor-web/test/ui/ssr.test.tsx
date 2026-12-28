@@ -76,7 +76,8 @@ describe('DEditor (edit mode) SSR safety', () => {
       '[data-d-editor-block-wrapper]:has([data-d-editor-drag-handle]:focus-visible)',
     );
     expect(html).toContain('data-d-editor-drag-dots=""');
-    expect(html).toContain('aria-label="Drag to reorder Heading 1"');
+    expect(html).toContain('aria-label="Toggle Heading 1 menu or drag to reorder"');
+    expect(html).toContain('aria-expanded="false"');
     expect(html).toContain('data-d-editor-remove="blk_001"');
     expect(html).toContain('data-d-editor-remove="blk_004"');
     expect(html).toContain('data-d-editor-remove-icon=""');
@@ -85,7 +86,16 @@ describe('DEditor (edit mode) SSR safety', () => {
       '[data-d-editor] [data-d-editor-block-wrapper]:hover [data-d-editor-drag-handle]:not(:disabled)',
     );
     expect(html).toContain(
+      '[data-d-editor] [data-d-editor-block-wrapper][data-d-editor-block-focused="true"] [data-d-editor-drag-handle]:not(:disabled)',
+    );
+    expect(html).toContain(
+      '[data-d-editor] [data-d-editor-block-wrapper][data-d-editor-block-menu-open="true"] [data-d-editor-drag-handle]:not(:disabled)',
+    );
+    expect(html).toContain(
       '[data-d-editor] [data-d-editor-block-wrapper]:hover [data-d-editor-remove]:not(:disabled)',
+    );
+    expect(html).toContain(
+      '[data-d-editor] [data-d-editor-drag-handle]:not(:disabled):is(:active, [data-d-editor-drag-pressed="true"])',
     );
     expect(html).toContain('touch-action: none');
     expect(html).toContain('-webkit-user-select: none');
@@ -128,7 +138,7 @@ describe('DEditor (edit mode) SSR safety', () => {
     expect(html).toContain('data-block-type="image"');
     expect(html).toContain('data-d-editor-drag-handle="blk_img_1"');
     expect(html).toContain('data-d-editor-drag-handle="blk_img_2"');
-    expect(html).toContain('aria-label="Drag to reorder Image"');
+    expect(html).toContain('aria-label="Toggle Image menu or drag to reorder"');
     expect(html).toContain('data-d-editor-remove="blk_img_1"');
     expect(html).toContain('data-d-editor-remove="blk_img_2"');
     expect(html).toContain('aria-label="Remove Image"');

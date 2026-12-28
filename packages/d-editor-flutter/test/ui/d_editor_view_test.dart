@@ -114,47 +114,70 @@ void main() {
     });
 
     testWidgets(
-      'shows only content when unfocused and floats top-left menu bar only while focused',
+      'shows only content when unfocused, reveals 6-dot button on focus, and toggles top-left floating menu via the 6-dot button',
       (tester) async {
         var initial = createEmptyDocument('doc_focus_bar');
         initial = insertBlock(
           initial,
           createHeadingBlock('blk_001', 1, 'Hello'),
         );
+        initial = insertBlock(initial, createTextBlock('blk_002', 'Second'));
 
         await tester.pumpWidget(_EditorTestHost(initialDocument: initial));
         await tester.pumpAndSettle();
 
-        // Unfocused: only content is shown, floating menu bar is hidden
+        final menuFinder1 = find.byKey(
+          const ValueKey<String>('d-editor-floating-menu-blk_001'),
+        );
+        final menuFinder2 = find.byKey(
+          const ValueKey<String>('d-editor-floating-menu-blk_002'),
+        );
+        final handleFinder1 = find.byKey(
+          const ValueKey<String>('d-editor-drag-handle-blk_001'),
+        );
+        final handleFinder2 = find.byKey(
+          const ValueKey<String>('d-editor-drag-handle-blk_002'),
+        );
+        final blockFinder1 = find.byKey(
+          const ValueKey<String>('d-editor-block-blk_001'),
+        );
+
+        double handleOpacity(String blockId) {
+          final widget = tester.widget<AnimatedOpacity>(
+            find.byKey(
+              ValueKey<String>('d-editor-drag-handle-opacity-$blockId'),
+            ),
+          );
+          return widget.opacity;
+        }
+
+        // Unfocused: only content is shown, floating menu bar and 6-dot button are hidden
         expect(
           find.byKey(const ValueKey<String>('d-editor-input-blk_001')),
           findsOneWidget,
         );
-        expect(
-          find.byKey(const ValueKey<String>('d-editor-floating-menu-blk_001')),
-          findsNothing,
-        );
+        expect(menuFinder1, findsNothing);
         expect(
           find.byKey(const ValueKey<String>('d-editor-type-blk_001')),
           findsNothing,
         );
+        expect(handleOpacity('blk_001'), equals(0.0));
 
-        // Focus block: floating menu bar appears above top-left of the component
+        // Focusing block reveals 6-dot button without opening the main floating menu
         await tester.tap(
           find.byKey(const ValueKey<String>('d-editor-input-blk_001')),
         );
         await tester.pumpAndSettle();
+        expect(handleOpacity('blk_001'), equals(1.0));
+        expect(menuFinder1, findsNothing);
 
-        final menuFinder = find.byKey(
-          const ValueKey<String>('d-editor-floating-menu-blk_001'),
-        );
-        final blockFinder = find.byKey(
-          const ValueKey<String>('d-editor-block-blk_001'),
-        );
-        expect(menuFinder, findsOneWidget);
+        // Tapping the 6-dot button opens the floating menu bar above top-left of the component
+        await tester.tap(handleFinder1);
+        await tester.pumpAndSettle();
+        expect(menuFinder1, findsOneWidget);
 
-        final menuRect = tester.getRect(menuFinder);
-        final blockRect = tester.getRect(blockFinder);
+        final menuRect = tester.getRect(menuFinder1);
+        final blockRect = tester.getRect(blockFinder1);
         expect(menuRect.left, closeTo(blockRect.left, 1.0));
         expect(menuRect.bottom, lessThanOrEqualTo(blockRect.top));
 
@@ -169,7 +192,7 @@ void main() {
         );
         expect(
           find.descendant(
-            of: menuFinder,
+            of: menuFinder1,
             matching: find.byKey(
               const ValueKey<String>('d-editor-remove-blk_001'),
             ),
@@ -181,12 +204,28 @@ void main() {
           findsOneWidget,
         );
 
+        // Tapping the same 6-dot button again hides the floating menu bar
+        await tester.tap(handleFinder1);
+        await tester.pumpAndSettle();
+        expect(menuFinder1, findsNothing);
+
+        // Tapping block 1's 6-dot button opens it, then tapping block 2's 6-dot button switches menus
+        await tester.tap(handleFinder1);
+        await tester.pumpAndSettle();
+        expect(menuFinder1, findsOneWidget);
+        expect(menuFinder2, findsNothing);
+
+        await tester.tap(handleFinder2);
+        await tester.pumpAndSettle();
+        expect(menuFinder1, findsNothing);
+        expect(menuFinder2, findsOneWidget);
+
         // Tap outside: floating menu bar hides again
         await tester.tap(
           find.byKey(const ValueKey<String>('outside-tap-target')),
         );
         await tester.pumpAndSettle();
-        expect(menuFinder, findsNothing);
+        expect(menuFinder2, findsNothing);
       },
     );
 
@@ -260,7 +299,15 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Floating menu bar is visible on the focused block (blk_003)
+        // Floating menu bar stays hidden until opened via the 6-dot button
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-floating-menu-blk_003')),
+          findsNothing,
+        );
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-drag-handle-blk_003')),
+        );
+        await tester.pumpAndSettle();
         expect(
           find.byKey(const ValueKey<String>('d-editor-floating-menu-blk_003')),
           findsOneWidget,
@@ -439,13 +486,18 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Focused newly inserted image block displays top-left floating menu bar
+        // Newly inserted image block keeps floating menu hidden until opened via 6-dot button
         final menuFinder = find.byKey(
           const ValueKey<String>('d-editor-floating-menu-blk_001'),
         );
         final blockFinder = find.byKey(
           const ValueKey<String>('d-editor-block-blk_001'),
         );
+        expect(menuFinder, findsNothing);
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-drag-handle-blk_001')),
+        );
+        await tester.pumpAndSettle();
         expect(menuFinder, findsOneWidget);
         expect(
           find.byKey(
@@ -633,13 +685,18 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Focused newly inserted image block displays top-left floating menu bar
+        // Newly inserted image block keeps floating menu hidden until opened via 6-dot button
         final menuFinder = find.byKey(
           const ValueKey<String>('d-editor-floating-menu-blk_001'),
         );
         final blockFinder = find.byKey(
           const ValueKey<String>('d-editor-block-blk_001'),
         );
+        expect(menuFinder, findsNothing);
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-drag-handle-blk_001')),
+        );
+        await tester.pumpAndSettle();
         expect(menuFinder, findsOneWidget);
         expect(
           find.byKey(
@@ -979,12 +1036,26 @@ void main() {
         );
 
         // Drag first block down past the third block
+        MouseCursor handleCursor(Finder handleFinder) {
+          final region = tester.widget<MouseRegion>(
+            find
+                .descendant(
+                  of: handleFinder,
+                  matching: find.byType(MouseRegion),
+                )
+                .last,
+          );
+          return region.cursor;
+        }
+
+        expect(handleCursor(handle1), equals(SystemMouseCursors.grab));
         final block3Rect = tester.getRect(
           find.byKey(const ValueKey<String>('d-editor-block-blk_003')),
         );
         final dragDown = await tester.startGesture(handle1Rect.center);
         await tester.pump();
         expect(handleOpacity('blk_001'), equals(1.0));
+        expect(handleCursor(handle1), equals(SystemMouseCursors.grabbing));
         await dragDown.moveTo(
           Offset(handle1Rect.center.dx, block3Rect.bottom + 8),
         );
@@ -1105,6 +1176,19 @@ void main() {
         );
         expect(newInputFinder, findsOneWidget);
         expect(
+          tester.widget<TextField>(newInputFinder).focusNode?.hasFocus,
+          isTrue,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-floating-menu-blk_003')),
+          findsNothing,
+        );
+        // Open blk_003's floating menu via 6-dot button to verify its type is Plain text
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-drag-handle-blk_003')),
+        );
+        await tester.pumpAndSettle();
+        expect(
           find.byKey(const ValueKey<String>('d-editor-floating-menu-blk_003')),
           findsOneWidget,
         );
@@ -1115,6 +1199,9 @@ void main() {
           ),
           findsOneWidget,
         );
+        // Close menu and refocus blk_003 before triggering soft keyboard next action
+        await tester.tap(newInputFinder);
+        await tester.pumpAndSettle();
 
         final rect1 = tester.getRect(
           find.byKey(const ValueKey<String>('d-editor-block-blk_001')),
@@ -1143,8 +1230,17 @@ void main() {
           findsOneWidget,
         );
         expect(
+          tester
+              .widget<TextField>(
+                find.byKey(const ValueKey<String>('d-editor-input-blk_004')),
+              )
+              .focusNode
+              ?.hasFocus,
+          isTrue,
+        );
+        expect(
           find.byKey(const ValueKey<String>('d-editor-floating-menu-blk_004')),
-          findsOneWidget,
+          findsNothing,
         );
         final rect4 = tester.getRect(
           find.byKey(const ValueKey<String>('d-editor-block-blk_004')),
@@ -1203,8 +1299,17 @@ void main() {
           findsNothing,
         );
         expect(
+          tester
+              .widget<TextField>(
+                find.byKey(const ValueKey<String>('d-editor-input-blk_003')),
+              )
+              .focusNode
+              ?.hasFocus,
+          isTrue,
+        );
+        expect(
           find.byKey(const ValueKey<String>('d-editor-floating-menu-blk_003')),
-          findsOneWidget,
+          findsNothing,
         );
 
         // 3. Pressing Backspace in empty text block (blk_003) removes it and focuses previous block (blk_001) at end
@@ -1215,14 +1320,15 @@ void main() {
           find.byKey(const ValueKey<String>('d-editor-block-blk_003')),
           findsNothing,
         );
-        expect(
-          find.byKey(const ValueKey<String>('d-editor-floating-menu-blk_001')),
-          findsOneWidget,
-        );
         final firstField = tester.widget<TextField>(
           find.byKey(const ValueKey<String>('d-editor-input-blk_001')),
         );
+        expect(firstField.focusNode?.hasFocus, isTrue);
         expect(firstField.controller?.selection.baseOffset, equals(5));
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-floating-menu-blk_001')),
+          findsNothing,
+        );
 
         // 4. Non-empty text block (blk_001) is NOT deleted by Backspace
         await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
@@ -1246,8 +1352,17 @@ void main() {
           findsNothing,
         );
         expect(
+          tester
+              .widget<TextField>(
+                find.byKey(const ValueKey<String>('d-editor-input-blk_004')),
+              )
+              .focusNode
+              ?.hasFocus,
+          isTrue,
+        );
+        expect(
           find.byKey(const ValueKey<String>('d-editor-floating-menu-blk_004')),
-          findsOneWidget,
+          findsNothing,
         );
 
         // 6. Empty last remaining block + Delete empties the document and focuses empty-state insert trigger
@@ -1298,9 +1413,9 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Focus blk_001 and open compact ⋯ overflow menu -> Duplicate
+        // Open blk_001's floating menu via 6-dot button and open compact ⋯ overflow menu -> Duplicate
         await tester.tap(
-          find.byKey(const ValueKey<String>('d-editor-input-blk_001')),
+          find.byKey(const ValueKey<String>('d-editor-drag-handle-blk_001')),
         );
         await tester.pumpAndSettle();
         await tester.tap(
@@ -1323,7 +1438,11 @@ void main() {
         );
         expect(feedbackLog, contains('Duplicated block'));
 
-        // Copy blk_002 via ⋯ overflow menu
+        // Open blk_002's floating menu via 6-dot button and Copy via ⋯ overflow menu
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-drag-handle-blk_002')),
+        );
+        await tester.pumpAndSettle();
         await tester.tap(
           find.byKey(const ValueKey<String>('d-editor-overflow-blk_002')),
         );
@@ -1335,7 +1454,15 @@ void main() {
         expect(storedClipboard?.fragmentJson, isNotNull);
         expect(storedClipboard?.html, contains('<h2>Original Heading</h2>'));
 
-        // Cut blk_002 via ⋯ overflow menu
+        // Copy closes the main floating menu; reopen blk_002's menu via 6-dot button and Cut
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-floating-menu-blk_002')),
+          findsNothing,
+        );
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-drag-handle-blk_002')),
+        );
+        await tester.pumpAndSettle();
         await tester.tap(
           find.byKey(const ValueKey<String>('d-editor-overflow-blk_002')),
         );
@@ -1746,7 +1873,7 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Focus image block to reveal floating menu bar with Alt input & caption input
+        // Focus image block to reveal inline caption, and open floating menu via 6-dot button for Alt input
         await tester.tap(
           find.byKey(const ValueKey<String>('d-editor-block-blk_img_1')),
         );
@@ -1755,6 +1882,12 @@ void main() {
         final altFinder = find.byKey(
           const ValueKey<String>('d-editor-image-alt-blk_img_1'),
         );
+        expect(altFinder, findsNothing);
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-drag-handle-blk_img_1')),
+        );
+        await tester.pumpAndSettle();
         expect(altFinder, findsOneWidget);
 
         await tester.tap(altFinder);
@@ -1766,7 +1899,7 @@ void main() {
           equals('Updated alt'),
         );
 
-        // Ctrl+Z directly inside overlay Alt TextField triggers document undo
+        // Ctrl+Z directly inside overlay Alt TextField triggers document undo and keeps Alt overlay accessible
         await tester.sendKeyDownEvent(LogicalKeyboardKey.control);
         await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
         await tester.sendKeyUpEvent(LogicalKeyboardKey.control);
@@ -1775,6 +1908,7 @@ void main() {
           (latestDoc.blocks.first as ImageBlock).alt,
           equals('Initial alt'),
         );
+        expect(altFinder, findsOneWidget);
 
         // Edit caption and undo via controller
         final captionFinder = find.byKey(
@@ -1933,9 +2067,17 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // 1. Focusing Heading shows floating menu WITHOUT B/I/U/S buttons
+        // 1. Opening Heading's floating menu via 6-dot button shows menu WITHOUT B/I/U/S buttons
         await tester.tap(
           find.byKey(const ValueKey<String>('d-editor-input-blk_h1')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-floating-menu-blk_h1')),
+          findsNothing,
+        );
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-drag-handle-blk_h1')),
         );
         await tester.pumpAndSettle();
         expect(
@@ -1947,7 +2089,7 @@ void main() {
           findsNothing,
         );
 
-        // 2. Focusing Plain text shows floating menu WITH B/I/U/S buttons
+        // 2. Focusing Plain text keeps both main floating menu and selection menu hidden at collapsed caret
         final textInputFinder = find.byKey(
           const ValueKey<String>('d-editor-input-blk_txt'),
         );
@@ -1969,10 +2111,10 @@ void main() {
         final strikeBtn = find.byKey(
           const ValueKey<String>('d-editor-format-strikethrough-blk_txt'),
         );
-        // Collapsed caret: top-left block bar is shown, selection format menu is hidden
+        // Collapsed caret: main floating menu and selection format menu are both hidden
         expect(
           find.byKey(const ValueKey<String>('d-editor-floating-menu-blk_txt')),
-          findsOneWidget,
+          findsNothing,
         );
         expect(selectionMenuFinder, findsNothing);
         expect(boldBtn, findsNothing);
@@ -2094,13 +2236,13 @@ void main() {
           ]),
         );
 
-        // 7. Collapsing selection hides selection menu, restores block bar, and Cmd+I toggles typing style
+        // 7. Collapsing selection hides selection menu (keeping main menu hidden) and Cmd+I toggles typing style
         richController.selection = const TextSelection.collapsed(offset: 0);
         await tester.pumpAndSettle();
         expect(selectionMenuFinder, findsNothing);
         expect(
           find.byKey(const ValueKey<String>('d-editor-floating-menu-blk_txt')),
-          findsOneWidget,
+          findsNothing,
         );
 
         await tester.sendKeyDownEvent(LogicalKeyboardKey.meta);
@@ -2143,6 +2285,10 @@ void main() {
         );
 
         // 8. Converting formatted Plain text to Heading strips inline marks
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-drag-handle-blk_txt')),
+        );
+        await tester.pumpAndSettle();
         await tester.tap(
           find.byKey(const ValueKey<String>('d-editor-type-blk_txt')),
         );
@@ -2207,11 +2353,15 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(
-          find.byKey(const ValueKey<String>('d-editor-selection-menu-blk_img-caption')),
+          find.byKey(
+            const ValueKey<String>('d-editor-selection-menu-blk_img-caption'),
+          ),
           findsNothing,
         );
         expect(
-          find.byKey(const ValueKey<String>('d-editor-format-bold-blk_img-caption')),
+          find.byKey(
+            const ValueKey<String>('d-editor-format-bold-blk_img-caption'),
+          ),
           findsNothing,
         );
 

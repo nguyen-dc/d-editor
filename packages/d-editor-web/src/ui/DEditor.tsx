@@ -83,6 +83,7 @@ import {
 } from './history.js';
 import {
   computeInsertionIndexFromMidpoints,
+  hasExceededDragThreshold,
   resolveDropTargetIndex,
 } from './dragReorder.js';
 import {
@@ -240,6 +241,10 @@ const INSERT_SLOT_STYLES = `
   user-select: none;
 }
 
+[data-d-editor] [data-d-editor-drag-handle]:not(:disabled):is(:active, [data-d-editor-drag-pressed="true"]) {
+  cursor: grabbing;
+}
+
 [data-d-editor] [data-d-editor-remove] {
   cursor: pointer;
   pointer-events: none;
@@ -253,6 +258,8 @@ const INSERT_SLOT_STYLES = `
 }
 
 [data-d-editor] [data-d-editor-block-wrapper]:hover [data-d-editor-drag-handle]:not(:disabled),
+[data-d-editor] [data-d-editor-block-wrapper][data-d-editor-block-focused="true"] [data-d-editor-drag-handle]:not(:disabled),
+[data-d-editor] [data-d-editor-block-wrapper][data-d-editor-block-menu-open="true"] [data-d-editor-drag-handle]:not(:disabled),
 [data-d-editor] [data-d-editor-block-wrapper][data-d-editor-block-dragging="true"] [data-d-editor-drag-handle]:not(:disabled),
 [data-d-editor] [data-d-editor-drag-handle]:not(:disabled):focus-visible {
   opacity: 1;
@@ -275,6 +282,12 @@ const INSERT_SLOT_STYLES = `
 [data-d-editor] [data-d-editor-remove]:focus-visible {
   outline: 2px solid var(--drop-marker-color, #2563eb);
   outline-offset: 2px;
+}
+
+[data-d-editor] [data-d-editor-drag-handle]:not(:disabled)[aria-expanded="true"] {
+  opacity: 1;
+  color: #0f172a;
+  background-color: #e2e8f0;
 }
 
 [data-d-editor] [data-d-editor-drag-handle]:not(:disabled)[aria-pressed="true"] {
@@ -453,9 +466,12 @@ interface DragHandleButtonProps {
   readonly label: string;
   readonly topOffsetPx: number;
   readonly disabled: boolean;
+  readonly isMenuOpen: boolean;
+  readonly menuId: string;
   readonly isKeyboardGrabbed: boolean;
   readonly buttonRef: (node: HTMLButtonElement | null) => void;
   readonly onPointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => void;
+  readonly onClick: () => void;
   readonly onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => void;
   readonly onBlur: () => void;
 }
@@ -465,9 +481,12 @@ function DragHandleButton({
   label,
   topOffsetPx,
   disabled,
+  isMenuOpen,
+  menuId,
   isKeyboardGrabbed,
   buttonRef,
   onPointerDown,
+  onClick,
   onKeyDown,
   onBlur,
 }: DragHandleButtonProps): ReactElement {
@@ -476,11 +495,14 @@ function DragHandleButton({
       ref={buttonRef}
       type="button"
       disabled={disabled}
-      aria-label={`Drag to reorder ${label}`}
-      aria-pressed={isKeyboardGrabbed}
-      title="Drag to reorder (or press Space to move with arrow keys)"
+      aria-label={`Toggle ${label} menu or drag to reorder`}
+      aria-expanded={isMenuOpen}
+      aria-controls={isMenuOpen ? menuId : undefined}
+      aria-pressed={isKeyboardGrabbed ? true : undefined}
+      title="Click to show or hide menu, or drag to reorder"
       data-d-editor-drag-handle={blockId}
       onPointerDown={onPointerDown}
+      onClick={onClick}
       onKeyDown={onKeyDown}
       onBlur={onBlur}
       style={{
@@ -1234,6 +1256,7 @@ function FloatingSelectionFormatBar({
 
 interface FloatingTextMenuBarProps {
   readonly blockId: string;
+  readonly menuId: string;
   readonly inputId: string;
   readonly variant: TextBlockVariant;
   readonly label: string;
@@ -1246,6 +1269,7 @@ interface FloatingTextMenuBarProps {
 
 function FloatingTextMenuBar({
   blockId,
+  menuId,
   inputId,
   variant,
   label,
@@ -1260,6 +1284,7 @@ function FloatingTextMenuBar({
   return (
     <div
       ref={toolbarRef}
+      id={menuId}
       role="toolbar"
       aria-label={`${label} controls`}
       aria-controls={inputId}
@@ -1317,6 +1342,7 @@ function FloatingTextMenuBar({
 
 interface FloatingImageMenuBarProps {
   readonly blockId: string;
+  readonly menuId: string;
   readonly altInputId: string;
   readonly altInputRef: RefObject<HTMLInputElement | null>;
   readonly alt: string;
@@ -1334,6 +1360,7 @@ interface FloatingImageMenuBarProps {
 
 function FloatingImageMenuBar({
   blockId,
+  menuId,
   altInputId,
   altInputRef,
   alt,
@@ -1358,6 +1385,7 @@ function FloatingImageMenuBar({
   return (
     <div
       ref={toolbarRef}
+      id={menuId}
       role="toolbar"
       aria-label="Image controls"
       data-d-editor-floating-menu={blockId}
@@ -1472,12 +1500,15 @@ interface ImageChangeMeta {
 interface EditableTextBlockItemProps {
   readonly block: TextLikeBlock;
   readonly idPrefix: string;
+  readonly menuId: string;
   readonly isFocused: boolean;
+  readonly isMenuOpen: boolean;
   readonly shouldAutoFocus: boolean;
   readonly autoFocusCaret: TextCaretPlacement | number | null | undefined;
   readonly disabled: boolean;
   readonly onFocusBlock: (blockId: string) => void;
   readonly onBlurBlock: (blockId: string) => void;
+  readonly onCloseMenu: (blockId: string) => void;
   readonly onAutoFocusHandled: () => void;
   readonly onTextChange: (
     blockId: string,
@@ -1509,12 +1540,15 @@ interface EditableTextBlockItemProps {
 function EditableTextBlockItem({
   block,
   idPrefix,
+  menuId,
   isFocused,
+  isMenuOpen,
   shouldAutoFocus,
   autoFocusCaret,
   disabled,
   onFocusBlock,
   onBlurBlock,
+  onCloseMenu,
   onAutoFocusHandled,
   onTextChange,
   onToggleTextStyle,
@@ -2047,15 +2081,19 @@ function EditableTextBlockItem({
         position: 'relative',
       }}
     >
-      {isFocused && !showSelectionFormatBar ? (
+      {isMenuOpen && !showSelectionFormatBar ? (
         <FloatingTextMenuBar
           blockId={block.id}
+          menuId={menuId}
           inputId={inputId}
           variant={variant}
           label={meta.label}
           disabled={disabled}
           onVariantChange={onVariantChange}
-          onCopy={(id) => onCopyBlock(id)}
+          onCopy={(id) => {
+            onCloseMenu(id);
+            onCopyBlock(id);
+          }}
           onCut={(id) => onCutBlock(id)}
           onDuplicate={onDuplicateBlock}
         />
@@ -2224,7 +2262,9 @@ type ImageUploadState =
 interface EditableImageBlockItemProps {
   readonly block: ImageBlock;
   readonly idPrefix: string;
+  readonly menuId: string;
   readonly isFocused: boolean;
+  readonly isMenuOpen: boolean;
   readonly shouldAutoFocus: boolean;
   readonly autoFocusField?: HistorySelectionField | null | undefined;
   readonly autoFocusCaret?: number | null | undefined;
@@ -2235,6 +2275,7 @@ interface EditableImageBlockItemProps {
   readonly onPendingUploadSettled: (blockId: string, taskId: number) => void;
   readonly onFocusBlock: (blockId: string) => void;
   readonly onBlurBlock: (blockId: string) => void;
+  readonly onCloseMenu: (blockId: string) => void;
   readonly onAutoFocusHandled: () => void;
   readonly onImageChange: (
     blockId: string,
@@ -2645,7 +2686,9 @@ function RichImageCaptionEditor({
 function EditableImageBlockItem({
   block,
   idPrefix,
+  menuId,
   isFocused,
+  isMenuOpen,
   shouldAutoFocus,
   autoFocusField,
   autoFocusCaret,
@@ -2656,6 +2699,7 @@ function EditableImageBlockItem({
   onPendingUploadSettled,
   onFocusBlock,
   onBlurBlock,
+  onCloseMenu,
   onAutoFocusHandled,
   onImageChange,
   onToggleCaptionStyle,
@@ -3168,9 +3212,10 @@ function EditableImageBlockItem({
         style={{ display: 'none' }}
       />
 
-      {isFocused ? (
+      {isMenuOpen ? (
         <FloatingImageMenuBar
           blockId={block.id}
+          menuId={menuId}
           altInputId={altInputId}
           altInputRef={altInputRef}
           alt={block.alt}
@@ -3187,7 +3232,10 @@ function EditableImageBlockItem({
               { field: 'alt', caretOffset },
             )
           }
-          onCopy={(id) => onCopyBlock(id)}
+          onCopy={(id) => {
+            onCloseMenu(id);
+            onCopyBlock(id);
+          }}
           onCut={(id) => {
             cancelUpload();
             onCutBlock(id);
@@ -3446,9 +3494,11 @@ interface PointerDragSession {
   readonly fromIndex: number;
   readonly label: string;
   readonly handleElement: HTMLButtonElement;
+  readonly startClientX: number;
   readonly startClientY: number;
   readonly startEditorTop: number;
   readonly draggedHeight: number;
+  isDragging: boolean;
   lastClientY: number;
   insertionIndex: number;
   rafId: number | null;
@@ -3579,6 +3629,11 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
 
   const [openSlotIndex, setOpenSlotIndex] = useState<number | null>(null);
   const [focusedBlockId, setFocusedBlockId] = useState<string | null>(null);
+  const [openMenuBlockId, setOpenMenuBlockId] = useState<string | null>(null);
+  const suppressNextHandleClickRef = useRef<string | null>(null);
+  const suppressHandleClickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
   const [pendingFocusBlock, setPendingFocusBlock] =
     useState<PendingFocusBlock | null>(null);
   const [pendingFocusEmptyTrigger, setPendingFocusEmptyTrigger] =
@@ -3905,6 +3960,7 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
         setPendingFocusEmptyTrigger(0);
         setPendingFocusEditorRoot(0);
         setFocusedBlockId(restoredBlock.id);
+        setOpenMenuBlockId(sel.field === 'alt' ? restoredBlock.id : null);
         setPendingFocusBlock({
           blockId: restoredBlock.id,
           field: sel.field,
@@ -3912,12 +3968,14 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
         });
       } else if (result.document.blocks.length === 0) {
         setFocusedBlockId(null);
+        setOpenMenuBlockId(null);
         setPendingFocusBlock(null);
         setPendingFocusEditorRoot(0);
         setPendingFocusEmptyTrigger((count) => count + 1);
       } else {
         setPendingFocusEmptyTrigger(0);
         setPendingFocusBlock(null);
+        setOpenMenuBlockId(null);
         const keepFocused =
           focusedBlockId !== null &&
           result.document.blocks.some((b) => b.id === focusedBlockId);
@@ -4261,6 +4319,10 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
         clearTimeout(announceTimerRef.current);
         announceTimerRef.current = null;
       }
+      if (suppressHandleClickTimerRef.current !== null) {
+        clearTimeout(suppressHandleClickTimerRef.current);
+        suppressHandleClickTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -4364,7 +4426,95 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
       ? focusedBlockId
       : null;
 
+  const activeOpenMenuId =
+    openMenuBlockId && document.blocks.some((block) => block.id === openMenuBlockId)
+      ? openMenuBlockId
+      : null;
+
+  const toggleBlockMenu = useCallback(
+    (blockId: string, label?: string): void => {
+      if (disabled) {
+        return;
+      }
+      setOpenSlotIndex(null);
+      setKeyboardGrab(null);
+      setOpenMenuBlockId((current) => {
+        const next = current === blockId ? null : blockId;
+        if (label) {
+          announce(next ? `Opened ${label} menu.` : `Closed ${label} menu.`);
+        }
+        return next;
+      });
+    },
+    [announce, disabled],
+  );
+
+  const closeBlockMenu = useCallback((blockId?: string): void => {
+    setOpenMenuBlockId((current) =>
+      blockId === undefined || current === blockId ? null : current,
+    );
+  }, []);
+
+  const suppressNextHandleClick = useCallback((blockId: string): void => {
+    suppressNextHandleClickRef.current = blockId;
+    if (suppressHandleClickTimerRef.current !== null) {
+      clearTimeout(suppressHandleClickTimerRef.current);
+    }
+    suppressHandleClickTimerRef.current = setTimeout(() => {
+      suppressHandleClickTimerRef.current = null;
+      if (suppressNextHandleClickRef.current === blockId) {
+        suppressNextHandleClickRef.current = null;
+      }
+    }, 0);
+  }, []);
+
+  useEffect(() => {
+    if (activeOpenMenuId === null || typeof window === 'undefined') {
+      return;
+    }
+
+    const handleDocumentPointerDown = (event: PointerEvent): void => {
+      const target = event.target as HTMLElement | null;
+      if (!target) {
+        setOpenMenuBlockId(null);
+        return;
+      }
+      if (
+        target.closest(`[data-d-editor-floating-menu="${activeOpenMenuId}"]`) ||
+        target.closest(`[data-d-editor-drag-handle="${activeOpenMenuId}"]`)
+      ) {
+        return;
+      }
+      setOpenMenuBlockId(null);
+    };
+
+    const handleDocumentKeyDown = (event: globalThis.KeyboardEvent): void => {
+      if (event.key !== 'Escape') {
+        return;
+      }
+      const editorEl = editorRef.current;
+      if (
+        editorEl?.querySelector(
+          `[data-d-editor-overflow-menu="${activeOpenMenuId}"]`,
+        )
+      ) {
+        return;
+      }
+      event.preventDefault();
+      setOpenMenuBlockId(null);
+      dragHandleRefs.current.get(activeOpenMenuId)?.focus();
+    };
+
+    window.document.addEventListener('pointerdown', handleDocumentPointerDown);
+    window.document.addEventListener('keydown', handleDocumentKeyDown);
+    return () => {
+      window.document.removeEventListener('pointerdown', handleDocumentPointerDown);
+      window.document.removeEventListener('keydown', handleDocumentKeyDown);
+    };
+  }, [activeOpenMenuId]);
+
   const handleToggleSlot = (index: number): void => {
+    setOpenMenuBlockId(null);
     setOpenSlotIndex((current) => (current === index ? null : index));
   };
 
@@ -4381,6 +4531,7 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
         : createBlockFromVariant(nextId, kind, '');
     const nextDoc = insertBlock(currentDoc, nextBlock, index);
     setOpenSlotIndex(null);
+    setOpenMenuBlockId(null);
     setPendingFocusEmptyTrigger(0);
     setPendingFocusEditorRoot(0);
     setFocusedBlockId(nextId);
@@ -4416,6 +4567,7 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
   const handleFocusBlock = (blockId: string): void => {
     setFocusedBlockId(blockId);
     setOpenSlotIndex(null);
+    setOpenMenuBlockId((current) => (current === blockId ? current : null));
   };
 
   const handleBlurBlock = (blockId: string): void => {
@@ -4647,11 +4799,9 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
     }
 
     event.preventDefault();
-    setOpenSlotIndex(null);
-    setFocusedBlockId(null);
-    setKeyboardGrab(null);
 
     const handleElement = event.currentTarget;
+    handleElement.setAttribute('data-d-editor-drag-pressed', 'true');
     try {
       if (typeof handleElement.setPointerCapture === 'function') {
         handleElement.setPointerCapture(event.pointerId);
@@ -4669,9 +4819,11 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
       fromIndex: index,
       label: getBlockDisplayLabel(block),
       handleElement,
+      startClientX: event.clientX,
       startClientY: event.clientY,
       startEditorTop: editorRect.top,
       draggedHeight: wrapperRect.height,
+      isDragging: false,
       lastClientY: event.clientY,
       insertionIndex: index,
       rafId: null,
@@ -4679,75 +4831,32 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
       cleanupListeners: null,
     };
 
-    if (typeof window !== 'undefined') {
-      const handlePointerMove = (moveEvent: PointerEvent): void => {
-        const active = pointerDragRef.current;
-        if (!active || active !== session || moveEvent.pointerId !== active.pointerId) {
-          return;
+    const cleanupPendingPress = (): void => {
+      if (pointerDragRef.current === session) {
+        pointerDragRef.current = null;
+      }
+      session.cleanupListeners?.();
+      session.cleanupListeners = null;
+      try {
+        if (
+          typeof session.handleElement.hasPointerCapture === 'function' &&
+          session.handleElement.hasPointerCapture(session.pointerId)
+        ) {
+          session.handleElement.releasePointerCapture(session.pointerId);
         }
-        updatePointerDragVisuals(moveEvent.clientY);
-      };
+      } catch {
+        // Ignore if pointer capture was already released.
+      }
+    };
 
-      const handlePointerUp = (upEvent: PointerEvent): void => {
-        const active = pointerDragRef.current;
-        if (!active || active !== session || upEvent.pointerId !== active.pointerId) {
-          return;
-        }
-        updatePointerDragVisuals(upEvent.clientY);
-        finishPointerDrag('commit');
-      };
-
-      const handlePointerCancel = (cancelEvent: PointerEvent): void => {
-        const active = pointerDragRef.current;
-        if (!active || active !== session || cancelEvent.pointerId !== active.pointerId) {
-          return;
-        }
-        finishPointerDrag('cancel');
-      };
-
-      const handleLostPointerCapture = (lostEvent: PointerEvent): void => {
-        const active = pointerDragRef.current;
-        if (!active || active !== session || lostEvent.pointerId !== active.pointerId) {
-          return;
-        }
-        finishPointerDrag('commit');
-      };
-
-      const handleKeyDown = (keyEvent: globalThis.KeyboardEvent): void => {
-        if (keyEvent.key === 'Escape' && pointerDragRef.current === session) {
-          keyEvent.preventDefault();
-          finishPointerDrag('cancel');
-        }
-      };
-
-      window.document.addEventListener('pointermove', handlePointerMove);
-      window.document.addEventListener('pointerup', handlePointerUp);
-      window.document.addEventListener('pointercancel', handlePointerCancel);
-      window.document.addEventListener('keydown', handleKeyDown);
-      handleElement.addEventListener('lostpointercapture', handleLostPointerCapture);
-
-      session.cleanupListeners = () => {
-        window.document.removeEventListener('pointermove', handlePointerMove);
-        window.document.removeEventListener('pointerup', handlePointerUp);
-        window.document.removeEventListener('pointercancel', handlePointerCancel);
-        window.document.removeEventListener('keydown', handleKeyDown);
-        handleElement.removeEventListener(
-          'lostpointercapture',
-          handleLostPointerCapture,
-        );
-      };
-    }
-
-    pointerDragRef.current = session;
-    setDraggingBlockId(block.id);
-    updatePointerDragVisuals(event.clientY);
-
-    // Auto-scroll loop while dragging near top/bottom edge of scroll container
-    if (typeof requestAnimationFrame === 'function') {
+    const startAutoScrollLoop = (): void => {
+      if (typeof requestAnimationFrame !== 'function') {
+        return;
+      }
       const scrollContainer = findVerticalScrollContainer(editorEl);
       const tick = (now: number): void => {
         const active = pointerDragRef.current;
-        if (!active || active !== session) {
+        if (!active || active !== session || !active.isDragging) {
           return;
         }
         const dt =
@@ -4805,7 +4914,126 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
         active.rafId = requestAnimationFrame(tick);
       };
       session.rafId = requestAnimationFrame(tick);
+    };
+
+    const promoteToDrag = (clientY: number): void => {
+      if (session.isDragging) {
+        return;
+      }
+      session.isDragging = true;
+      setOpenSlotIndex(null);
+      setOpenMenuBlockId(null);
+      setFocusedBlockId(null);
+      setKeyboardGrab(null);
+      setDraggingBlockId(block.id);
+      updatePointerDragVisuals(clientY);
+      startAutoScrollLoop();
+    };
+
+    if (typeof window !== 'undefined') {
+      const handlePointerMove = (moveEvent: PointerEvent): void => {
+        const active = pointerDragRef.current;
+        if (!active || active !== session || moveEvent.pointerId !== active.pointerId) {
+          return;
+        }
+        if (!active.isDragging) {
+          if (
+            !hasExceededDragThreshold(
+              active.startClientX,
+              active.startClientY,
+              moveEvent.clientX,
+              moveEvent.clientY,
+            )
+          ) {
+            return;
+          }
+          promoteToDrag(moveEvent.clientY);
+          return;
+        }
+        updatePointerDragVisuals(moveEvent.clientY);
+      };
+
+      const handlePointerUp = (upEvent: PointerEvent): void => {
+        const active = pointerDragRef.current;
+        if (!active || active !== session || upEvent.pointerId !== active.pointerId) {
+          return;
+        }
+        suppressNextHandleClick(active.blockId);
+        if (!active.isDragging) {
+          cleanupPendingPress();
+          toggleBlockMenu(active.blockId, active.label);
+          return;
+        }
+        updatePointerDragVisuals(upEvent.clientY);
+        finishPointerDrag('commit');
+      };
+
+      const handlePointerCancel = (cancelEvent: PointerEvent): void => {
+        const active = pointerDragRef.current;
+        if (!active || active !== session || cancelEvent.pointerId !== active.pointerId) {
+          return;
+        }
+        if (!active.isDragging) {
+          cleanupPendingPress();
+          return;
+        }
+        finishPointerDrag('cancel');
+      };
+
+      const handleLostPointerCapture = (lostEvent: PointerEvent): void => {
+        const active = pointerDragRef.current;
+        if (!active || active !== session || lostEvent.pointerId !== active.pointerId) {
+          return;
+        }
+        if (!active.isDragging) {
+          cleanupPendingPress();
+          return;
+        }
+        finishPointerDrag('commit');
+      };
+
+      const handleKeyDown = (keyEvent: globalThis.KeyboardEvent): void => {
+        if (keyEvent.key === 'Escape' && pointerDragRef.current === session) {
+          keyEvent.preventDefault();
+          if (!session.isDragging) {
+            cleanupPendingPress();
+            return;
+          }
+          finishPointerDrag('cancel');
+        }
+      };
+
+      window.document.addEventListener('pointermove', handlePointerMove);
+      window.document.addEventListener('pointerup', handlePointerUp);
+      window.document.addEventListener('pointercancel', handlePointerCancel);
+      window.document.addEventListener('keydown', handleKeyDown);
+      handleElement.addEventListener('lostpointercapture', handleLostPointerCapture);
+
+      session.cleanupListeners = () => {
+        handleElement.removeAttribute('data-d-editor-drag-pressed');
+        window.document.removeEventListener('pointermove', handlePointerMove);
+        window.document.removeEventListener('pointerup', handlePointerUp);
+        window.document.removeEventListener('pointercancel', handlePointerCancel);
+        window.document.removeEventListener('keydown', handleKeyDown);
+        handleElement.removeEventListener(
+          'lostpointercapture',
+          handleLostPointerCapture,
+        );
+      };
     }
+
+    pointerDragRef.current = session;
+  };
+
+  const handleDragHandleClick = (block: EditorBlock): void => {
+    if (disabled) {
+      return;
+    }
+    if (suppressNextHandleClickRef.current === block.id) {
+      suppressNextHandleClickRef.current = null;
+      return;
+    }
+    toggleBlockMenu(block.id, getBlockDisplayLabel(block));
   };
 
   const handleDragHandleKeyDown = (
@@ -4819,6 +5047,52 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
     const label = getBlockDisplayLabel(block);
     const total = document.blocks.length;
     const isGrabbed = keyboardGrab?.blockId === block.id;
+
+    if (
+      !isGrabbed &&
+      event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.shiftKey &&
+      (event.key === 'ArrowUp' || event.key === 'ArrowDown')
+    ) {
+      event.preventDefault();
+      const nextIndex = event.key === 'ArrowUp' ? index - 1 : index + 1;
+      if (nextIndex < 0 || nextIndex >= total) {
+        return;
+      }
+      setOpenMenuBlockId(null);
+      pendingFlipRectsRef.current = snapshotBlockRects();
+      pendingRefocusHandleIdRef.current = block.id;
+      ignoringHandleBlurRef.current = true;
+      const movedDoc = moveBlock(documentRef.current, index, nextIndex);
+      commitDocumentChange(movedDoc, {
+        coalesceKey: null,
+        selectionBefore: { blockId: block.id, field: 'block', caretOffset: null },
+        selectionAfter: { blockId: block.id, field: 'block', caretOffset: null },
+      });
+      announce(`Moved ${label} to position ${nextIndex + 1} of ${total}.`);
+      return;
+    }
+
+    if (event.key === ' ' && event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
+      event.preventDefault();
+      if (event.repeat) {
+        return;
+      }
+      if (!isGrabbed) {
+        setOpenSlotIndex(null);
+        setOpenMenuBlockId(null);
+        setFocusedBlockId(null);
+        preGrabHistoryRef.current = historyRef.current;
+        liveGrabPreviewDocRef.current = documentRef.current;
+        setKeyboardGrab({ blockId: block.id, originIndex: index });
+        announce(
+          `Grabbed ${label}, position ${index + 1} of ${total}. Use Up and Down arrow keys to move, Space or Enter to drop, Escape to cancel.`,
+        );
+      }
+      return;
+    }
 
     if (event.key === ' ' || event.key === 'Enter') {
       event.preventDefault();
@@ -4854,19 +5128,18 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
         }
         announce(`Dropped ${label} at position ${index + 1} of ${total}.`);
       } else {
-        setOpenSlotIndex(null);
-        setFocusedBlockId(null);
-        preGrabHistoryRef.current = historyRef.current;
-        liveGrabPreviewDocRef.current = documentRef.current;
-        setKeyboardGrab({ blockId: block.id, originIndex: index });
-        announce(
-          `Grabbed ${label}, position ${index + 1} of ${total}. Use Up and Down arrow keys to move, Space or Enter to drop, Escape to cancel.`,
-        );
+        suppressNextHandleClick(block.id);
+        toggleBlockMenu(block.id, label);
       }
       return;
     }
 
     if (!isGrabbed) {
+      if (event.key === 'Escape' && activeOpenMenuId === block.id) {
+        event.preventDefault();
+        setOpenMenuBlockId(null);
+        announce(`Closed ${label} menu.`);
+      }
       return;
     }
 
@@ -4941,6 +5214,7 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
     const removedBlock = currentDoc.blocks.find((b) => b.id === blockId);
     const nextDoc = removeBlock(currentDoc, blockId);
     setFocusedBlockId((current) => (current === blockId ? null : current));
+    setOpenMenuBlockId((current) => (current === blockId ? null : current));
     setKeyboardGrab((current) => (current?.blockId === blockId ? null : current));
     if (nextDoc.blocks.length === 0) {
       setPendingFocusBlock(null);
@@ -4986,6 +5260,7 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
     );
     const nextDoc = removeBlock(currentDoc, blockId);
     setOpenSlotIndex(null);
+    setOpenMenuBlockId((current) => (current === blockId ? null : current));
     setKeyboardGrab((current) => (current?.blockId === blockId ? null : current));
 
     let selectionAfter: HistorySelection | null = null;
@@ -5057,6 +5332,7 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
     void writeBlocksToWebClipboard([block], nativeData);
     const nextDoc = removeBlock(currentDoc, blockId);
     setFocusedBlockId((current) => (current === blockId ? null : current));
+    setOpenMenuBlockId((current) => (current === blockId ? null : current));
     setKeyboardGrab((current) => (current?.blockId === blockId ? null : current));
     if (nextDoc.blocks.length === 0) {
       setPendingFocusBlock(null);
@@ -5091,6 +5367,7 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
       cloned && !isImageBlock(cloned) ? 'text' : 'block';
     const nextCaret = cloned && !isImageBlock(cloned) ? cloned.text.length : null;
     setOpenSlotIndex(null);
+    setOpenMenuBlockId(null);
     setPendingFocusEmptyTrigger(0);
     setPendingFocusEditorRoot(0);
     setFocusedBlockId(result.duplicatedBlockId);
@@ -5544,6 +5821,9 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
           const isBottom = nextIndex === document.blocks.length;
           const isDraggingThis = draggingBlockId === block.id;
           const isKeyboardGrabbed = keyboardGrab?.blockId === block.id;
+          const isFocusedThis = activeFocusedId === block.id;
+          const isMenuOpenThis = activeOpenMenuId === block.id;
+          const menuId = `${idPrefix}-floating-menu-${block.id}`;
           const blockLabel = getBlockDisplayLabel(block);
 
           return (
@@ -5557,6 +5837,8 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
                 }
               }}
               data-d-editor-block-wrapper={block.id}
+              data-d-editor-block-focused={isFocusedThis ? 'true' : undefined}
+              data-d-editor-block-menu-open={isMenuOpenThis ? 'true' : undefined}
               data-d-editor-block-dragging={isDraggingThis ? 'true' : undefined}
               data-d-editor-block-grabbed={isKeyboardGrabbed ? 'true' : undefined}
               style={{
@@ -5586,6 +5868,8 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
                 label={blockLabel}
                 topOffsetPx={getDragHandleTopOffsetPx(block)}
                 disabled={disabled}
+                isMenuOpen={isMenuOpenThis}
+                menuId={menuId}
                 isKeyboardGrabbed={isKeyboardGrabbed}
                 buttonRef={(node) => {
                   if (node) {
@@ -5597,6 +5881,7 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
                 onPointerDown={(event) =>
                   handleDragHandlePointerDown(event, block, index)
                 }
+                onClick={() => handleDragHandleClick(block)}
                 onKeyDown={(event) =>
                   handleDragHandleKeyDown(event, block, index)
                 }
@@ -5608,7 +5893,9 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
                   <EditableImageBlockItem
                     block={block}
                     idPrefix={idPrefix}
-                    isFocused={activeFocusedId === block.id}
+                    menuId={menuId}
+                    isFocused={isFocusedThis}
+                    isMenuOpen={isMenuOpenThis}
                     shouldAutoFocus={pendingFocusBlock?.blockId === block.id}
                     autoFocusField={
                       pendingFocusBlock?.blockId === block.id
@@ -5628,6 +5915,7 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
                     onPendingUploadSettled={handlePendingUploadSettled}
                     onFocusBlock={handleFocusBlock}
                     onBlurBlock={handleBlurBlock}
+                    onCloseMenu={closeBlockMenu}
                     onAutoFocusHandled={() => setPendingFocusBlock(null)}
                     onImageChange={handleImageChange}
                     onToggleCaptionStyle={handleToggleImageCaptionStyle}
@@ -5641,7 +5929,9 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
                   <EditableTextBlockItem
                     block={block}
                     idPrefix={idPrefix}
-                    isFocused={activeFocusedId === block.id}
+                    menuId={menuId}
+                    isFocused={isFocusedThis}
+                    isMenuOpen={isMenuOpenThis}
                     shouldAutoFocus={pendingFocusBlock?.blockId === block.id}
                     autoFocusCaret={
                       pendingFocusBlock?.blockId === block.id
@@ -5651,6 +5941,7 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
                     disabled={disabled}
                     onFocusBlock={handleFocusBlock}
                     onBlurBlock={handleBlurBlock}
+                    onCloseMenu={closeBlockMenu}
                     onAutoFocusHandled={() => setPendingFocusBlock(null)}
                     onTextChange={handleTextChange}
                     onToggleTextStyle={handleToggleTextStyle}

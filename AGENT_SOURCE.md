@@ -102,10 +102,10 @@ Every component built in `d-editor` MUST follow these interaction and architectu
 2. **Incremental, Simple-First Component Evolution**:
    - Build one component (or closely related family) at a time with a minimal, clean schema and UI first.
    - Upgrade components over time using backwards-compatible optional fields in `spec/schema/document.v1.schema.json` rather than over-engineering up front.
-3. **Content-Only Canvas & Focus-Triggered Top-Left Floating Menu Bar**:
+3. **Content-Only Canvas & 6-Dot-Toggled Top-Left Floating Menu Bar**:
    - Unfocused components in edit mode MUST display **only their content** (no persistent card headers, visible field labels, borders, or toolbars).
-   - Component-specific controls (type switching, image source/caption/carousel settings) MUST live inside a **floating menu bar anchored to the top-left of the component** and MUST appear **only while that component is focused**; component reordering and deletion use hover-revealed side icon controls (a **6-dot drag handle on the left** and a **delete icon on the right**).
-   - Interacting with controls inside the floating menu bar MUST NOT dismiss focus or hide the bar prematurely; clicking/tapping outside or focusing another component MUST hide it cleanly.
+   - Component-specific controls (type switching, image upload/alt, carousel settings, and compact `⋯` block actions) MUST live inside a **main floating menu bar anchored to the top-left of the component**, shown and hidden by clicking/tapping the component's left **6-dot button** (which also handles drag-to-reorder once dragged past the movement threshold); component deletion uses the hover-revealed **delete icon on the right**.
+   - Interacting with controls inside the main floating menu bar MUST NOT dismiss it prematurely; clicking/tapping the 6-dot button again, clicking/tapping outside, pressing `Escape`, or starting a drag MUST hide it cleanly.
 4. **In-Family Component Conversion**:
    - Compatible components within the same family (e.g., text-type components: `heading` levels 1/2/3 and `text`) MUST be convertible into one another via pure core operations while preserving `id`, stack position, and shared content.
 5. **Separate Read-Only Viewer Guarantee (`DEditorViewer`)**:
