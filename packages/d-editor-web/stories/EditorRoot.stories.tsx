@@ -1,4 +1,4 @@
-import { useState, type ReactElement } from 'react';
+import { useRef, useState, type ReactElement } from 'react';
 import type { Meta, StoryObj } from '@storybook/nextjs-vite';
 import emptyDocumentFixture from '../../../spec/fixtures/valid/empty-document.v1.json';
 import imageBlocksFixture from '../../../spec/fixtures/valid/image-blocks.v1.json';
@@ -9,10 +9,12 @@ import {
   parseDocument,
   serializeDocument,
   type DocumentEnvelopeV1,
+  type HistoryStatus,
 } from '../src/core/index.js';
 import {
   DEditor,
   DEditorViewer,
+  type DEditorHandle,
   type DEditorImageConfig,
 } from '../src/ui/index.js';
 
@@ -72,12 +74,20 @@ function EditorSandbox({
   initialMode = 'edit',
 }: EditorSandboxProps): ReactElement {
   const baselineDoc = parseDocument(initialFixture);
+  const editorRef = useRef<DEditorHandle | null>(null);
   const [doc, setDoc] = useState<DocumentEnvelopeV1>(baselineDoc);
   const [mode, setMode] = useState<SandboxMode>(initialMode);
   const [rawInput, setRawInput] = useState<string>(() =>
     serializeDocument(baselineDoc, { pretty: true }),
   );
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [clipboardFeedback, setClipboardFeedback] = useState<string | null>(null);
+  const [historyStatus, setHistoryStatus] = useState<HistoryStatus>({
+    canUndo: false,
+    canRedo: false,
+    undoDepth: 0,
+    redoDepth: 0,
+  });
 
   const compactJson = serializeDocument(doc);
   const prettyJson = serializeDocument(doc, { pretty: true });
@@ -277,13 +287,90 @@ function EditorSandbox({
                 gap: '12px',
               }}
             >
-              <div style={{ fontSize: '12px', fontWeight: 700, color: '#475569' }}>
-                EDIT MODE (DEditor)
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: '8px',
+                }}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <div style={{ fontSize: '12px', fontWeight: 700, color: '#475569' }}>
+                    EDIT MODE (DEditor)
+                  </div>
+                  <div style={{ display: 'inline-flex', gap: '4px' }}>
+                    <button
+                      type="button"
+                      disabled={!historyStatus.canUndo}
+                      title="Undo (Cmd/Ctrl+Z)"
+                      onClick={() => editorRef.current?.undo()}
+                      style={{
+                        padding: '2px 8px',
+                        borderRadius: '5px',
+                        border: '1px solid #cbd5e1',
+                        backgroundColor: historyStatus.canUndo ? '#ffffff' : '#f1f5f9',
+                        color: historyStatus.canUndo ? '#0f172a' : '#94a3b8',
+                        cursor: historyStatus.canUndo ? 'pointer' : 'not-allowed',
+                        fontSize: '11px',
+                        fontWeight: 600,
+                      }}
+                    >
+                      Undo{historyStatus.undoDepth > 0 ? ` (${historyStatus.undoDepth})` : ''}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!historyStatus.canRedo}
+                      title="Redo (Cmd/Ctrl+Shift+Z)"
+                      onClick={() => editorRef.current?.redo()}
+                      style={{
+                        padding: '2px 8px',
+                        borderRadius: '5px',
+                        border: '1px solid #cbd5e1',
+                        backgroundColor: historyStatus.canRedo ? '#ffffff' : '#f1f5f9',
+                        color: historyStatus.canRedo ? '#0f172a' : '#94a3b8',
+                        cursor: historyStatus.canRedo ? 'pointer' : 'not-allowed',
+                        fontSize: '11px',
+                        fontWeight: 600,
+                      }}
+                    >
+                      Redo{historyStatus.redoDepth > 0 ? ` (${historyStatus.redoDepth})` : ''}
+                    </button>
+                  </div>
+                </div>
+                {clipboardFeedback ? (
+                  <span
+                    style={{
+                      fontSize: '11px',
+                      fontWeight: 600,
+                      color: '#0369a1',
+                      backgroundColor: '#e0f2fe',
+                      padding: '2px 8px',
+                      borderRadius: '9999px',
+                    }}
+                  >
+                    {clipboardFeedback}
+                  </span>
+                ) : null}
               </div>
               <DEditor
+                ref={editorRef}
                 document={doc}
                 onChange={applyDocument}
                 image={SANDBOX_IMAGE_CONFIG}
+                clipboard={{
+                  onPasteFeedback: (message) => setClipboardFeedback(message),
+                }}
+                history={{
+                  onStateChange: setHistoryStatus,
+                }}
                 className="d-editor-sandbox-root"
               />
             </div>

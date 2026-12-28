@@ -14,28 +14,16 @@ export interface TextBlockVariantMeta {
 
 export const TEXT_BLOCK_VARIANT_META: Readonly<Record<TextBlockVariant, TextBlockVariantMeta>> =
   {
-    title: {
-      variant: 'title',
-      label: 'Title',
-      shortLabel: 'Title',
-      placeholder: 'Document title…',
-      typographyStyle: {
-        fontSize: '2rem',
-        fontWeight: 800,
-        lineHeight: 1.2,
-        letterSpacing: '-0.02em',
-      },
-    },
     heading1: {
       variant: 'heading1',
       label: 'Heading 1',
       shortLabel: 'H1',
       placeholder: 'Heading 1…',
       typographyStyle: {
-        fontSize: '1.5rem',
-        fontWeight: 700,
-        lineHeight: 1.25,
-        letterSpacing: '-0.015em',
+        fontSize: '1.875rem',
+        fontWeight: 800,
+        lineHeight: 1.2,
+        letterSpacing: '-0.02em',
       },
     },
     heading2: {
@@ -44,10 +32,10 @@ export const TEXT_BLOCK_VARIANT_META: Readonly<Record<TextBlockVariant, TextBloc
       shortLabel: 'H2',
       placeholder: 'Heading 2…',
       typographyStyle: {
-        fontSize: '1.25rem',
+        fontSize: '1.375rem',
         fontWeight: 700,
-        lineHeight: 1.3,
-        letterSpacing: '-0.01em',
+        lineHeight: 1.28,
+        letterSpacing: '-0.015em',
       },
     },
     heading3: {
@@ -56,9 +44,10 @@ export const TEXT_BLOCK_VARIANT_META: Readonly<Record<TextBlockVariant, TextBloc
       shortLabel: 'H3',
       placeholder: 'Heading 3…',
       typographyStyle: {
-        fontSize: '1.0625rem',
+        fontSize: '1.125rem',
         fontWeight: 600,
         lineHeight: 1.35,
+        letterSpacing: '-0.01em',
       },
     },
     text: {

@@ -28,6 +28,39 @@ void main() {
       expect(find.text('blocks: 7'), findsOneWidget);
       expect(find.byType(DEditorView), findsOneWidget);
 
+      // Verify sandbox Undo/Redo controls respond to edits and reset cleanly
+      final undoFinder = find.byKey(
+        const ValueKey<String>('sandbox-undo-button'),
+      );
+      final redoFinder = find.byKey(
+        const ValueKey<String>('sandbox-redo-button'),
+      );
+      expect(undoFinder, findsOneWidget);
+      expect(redoFinder, findsOneWidget);
+      expect(tester.widget<OutlinedButton>(undoFinder).onPressed, isNull);
+      expect(tester.widget<OutlinedButton>(redoFinder).onPressed, isNull);
+
+      final firstBlockInput = find.byKey(
+        const ValueKey<String>('d-editor-input-blk_001'),
+      );
+      await tester.enterText(firstBlockInput, 'Edited Heading');
+      await tester.pumpAndSettle();
+      expect(tester.widget<OutlinedButton>(undoFinder).onPressed, isNotNull);
+
+      await tester.tap(undoFinder);
+      await tester.pumpAndSettle();
+      expect(tester.widget<OutlinedButton>(undoFinder).onPressed, isNull);
+      expect(tester.widget<OutlinedButton>(redoFinder).onPressed, isNotNull);
+
+      await tester.tap(redoFinder);
+      await tester.pumpAndSettle();
+      expect(tester.widget<OutlinedButton>(undoFinder).onPressed, isNotNull);
+
+      await tester.tap(find.text('Reset Fixture'));
+      await tester.pumpAndSettle();
+      expect(tester.widget<OutlinedButton>(undoFinder).onPressed, isNull);
+      expect(tester.widget<OutlinedButton>(redoFinder).onPressed, isNull);
+
       // Switch to separate Read-Only viewer mode and verify rendered content
       await tester.tap(find.text('Read-Only'));
       await tester.pumpAndSettle();

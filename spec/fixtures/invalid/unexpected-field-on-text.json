@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "doc_unexpected_field_on_text_001",
+  "blocks": [
+    {
+      "id": "blk_001",
+      "type": "text",
+      "level": 1,
+      "text": "Unexpected level on text block"
+    }
+  ]
+}

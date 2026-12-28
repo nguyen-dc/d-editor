@@ -29,33 +29,10 @@
     "editorBlock": {
       "description": "Discriminated union of supported v1 block components.",
       "oneOf": [
-        { "$ref": "#/$defs/titleBlock" },
         { "$ref": "#/$defs/headingBlock" },
         { "$ref": "#/$defs/textBlock" },
         { "$ref": "#/$defs/imageBlock" }
       ]
-    },
-    "titleBlock": {
-      "type": "object",
-      "description": "Document or section title block.",
-      "required": ["id", "type", "text"],
-      "additionalProperties": false,
-      "properties": {
-        "id": {
-          "type": "string",
-          "minLength": 1,
-          "description": "Unique non-empty identifier for the block."
-        },
-        "type": {
-          "type": "string",
-          "const": "title",
-          "description": "Block type discriminator for title blocks."
-        },
-        "text": {
-          "type": "string",
-          "description": "Plain text content of the title."
-        }
-      }
     },
     "headingBlock": {
       "type": "object",

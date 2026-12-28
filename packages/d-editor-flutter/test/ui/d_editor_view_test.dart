@@ -1,7 +1,8 @@
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:d_editor/d_editor.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -13,14 +14,23 @@ class _EditorTestHost extends StatefulWidget {
   const _EditorTestHost({
     required this.initialDocument,
     this.imageConfig,
+    this.clipboardConfig,
+    this.historyConfig,
+    this.historyController,
     this.scrollController,
     this.platform,
+    this.onDocChanged,
+    super.key,
   });
 
   final DocumentEnvelopeV1 initialDocument;
   final DEditorImageConfig? imageConfig;
+  final DEditorClipboardConfig? clipboardConfig;
+  final DEditorHistoryConfig? historyConfig;
+  final DEditorHistoryController? historyController;
   final ScrollController? scrollController;
   final TargetPlatform? platform;
+  final ValueChanged<DocumentEnvelopeV1>? onDocChanged;
 
   @override
   State<_EditorTestHost> createState() => _EditorTestHostState();
@@ -28,6 +38,10 @@ class _EditorTestHost extends StatefulWidget {
 
 class _EditorTestHostState extends State<_EditorTestHost> {
   late DocumentEnvelopeV1 _doc;
+
+  void replaceDocumentExternally(DocumentEnvelopeV1 nextDoc) {
+    setState(() => _doc = nextDoc);
+  }
 
   @override
   void initState() {
@@ -58,7 +72,13 @@ class _EditorTestHostState extends State<_EditorTestHost> {
               DEditorView(
                 document: _doc,
                 imageConfig: widget.imageConfig,
-                onChanged: (next) => setState(() => _doc = next),
+                clipboardConfig: widget.clipboardConfig,
+                historyConfig: widget.historyConfig,
+                historyController: widget.historyController,
+                onChanged: (next) {
+                  setState(() => _doc = next);
+                  widget.onDocChanged?.call(next);
+                },
               ),
               const Divider(),
               DEditorViewer(document: _doc),
@@ -97,7 +117,10 @@ void main() {
       'shows only content when unfocused and floats top-left menu bar only while focused',
       (tester) async {
         var initial = createEmptyDocument('doc_focus_bar');
-        initial = insertBlock(initial, createTitleBlock('blk_001', 'Hello'));
+        initial = insertBlock(
+          initial,
+          createHeadingBlock('blk_001', 1, 'Hello'),
+        );
 
         await tester.pumpWidget(_EditorTestHost(initialDocument: initial));
         await tester.pumpAndSettle();
@@ -135,6 +158,29 @@ void main() {
         expect(menuRect.left, closeTo(blockRect.left, 1.0));
         expect(menuRect.bottom, lessThanOrEqualTo(blockRect.top));
 
+        // Move up/down controls are removed and Delete lives on the right of the component (not in the floating menu)
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-move-up-blk_001')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-move-down-blk_001')),
+          findsNothing,
+        );
+        expect(
+          find.descendant(
+            of: menuFinder,
+            matching: find.byKey(
+              const ValueKey<String>('d-editor-remove-blk_001'),
+            ),
+          ),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-remove-blk_001')),
+          findsOneWidget,
+        );
+
         // Tap outside: floating menu bar hides again
         await tester.tap(
           find.byKey(const ValueKey<String>('outside-tap-target')),
@@ -158,19 +204,19 @@ void main() {
           ),
         );
 
-        // 1. Insert first component (Title) at index 0 (empty-state CTA is always visible)
+        // 1. Insert first component (Heading 1) at index 0 (empty-state CTA is always visible)
         await tester.tap(
           find.byKey(const ValueKey<String>('d-editor-insert-trigger-0')),
         );
         await tester.pumpAndSettle();
         await tester.tap(
-          find.byKey(const ValueKey<String>('d-editor-picker-0-title')),
+          find.byKey(const ValueKey<String>('d-editor-picker-0-heading1')),
         );
         await tester.pumpAndSettle();
 
         await tester.enterText(
           find.byKey(const ValueKey<String>('d-editor-input-blk_001')),
-          'My Document Title',
+          'My Document Heading',
         );
         await tester.pumpAndSettle();
 
@@ -233,7 +279,7 @@ void main() {
         expect(
           find.descendant(
             of: viewerFinder,
-            matching: find.text('My Document Title'),
+            matching: find.text('My Document Heading'),
           ),
           findsOneWidget,
         );
@@ -264,7 +310,10 @@ void main() {
         addTearDown(scrollController.dispose);
 
         var initial = createEmptyDocument('doc_0px_mobile_scroll');
-        initial = insertBlock(initial, createTitleBlock('blk_001', 'First'));
+        initial = insertBlock(
+          initial,
+          createHeadingBlock('blk_001', 1, 'First'),
+        );
         initial = insertBlock(initial, createTextBlock('blk_002', 'Second'));
 
         await tester.pumpWidget(
@@ -409,6 +458,29 @@ void main() {
         final blockRect = tester.getRect(blockFinder);
         expect(menuRect.left, closeTo(blockRect.left, 1.0));
         expect(menuRect.bottom, lessThanOrEqualTo(blockRect.top));
+
+        // Move up/down controls are removed and Delete lives on the right of the component (not in the floating menu)
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-move-up-blk_001')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-move-down-blk_001')),
+          findsNothing,
+        );
+        expect(
+          find.descendant(
+            of: menuFinder,
+            matching: find.byKey(
+              const ValueKey<String>('d-editor-remove-blk_001'),
+            ),
+          ),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-remove-blk_001')),
+          findsOneWidget,
+        );
 
         // Upload image via floating menu bar button
         await tester.tap(
@@ -580,6 +652,29 @@ void main() {
         final blockRect = tester.getRect(blockFinder);
         expect(menuRect.left, closeTo(blockRect.left, 1.0));
         expect(menuRect.bottom, lessThanOrEqualTo(blockRect.top));
+
+        // Move up/down controls are removed and Delete lives on the right of the component (not in the floating menu)
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-move-up-blk_001')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-move-down-blk_001')),
+          findsNothing,
+        );
+        expect(
+          find.descendant(
+            of: menuFinder,
+            matching: find.byKey(
+              const ValueKey<String>('d-editor-remove-blk_001'),
+            ),
+          ),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-remove-blk_001')),
+          findsOneWidget,
+        );
 
         // Upload image via floating menu bar button
         await tester.tap(
@@ -757,6 +852,1059 @@ void main() {
           find.byKey(const ValueKey<String>('d-editor-image-preview-blk_001')),
           findsOneWidget,
         );
+      },
+    );
+
+    testWidgets(
+      'shows 6-dot drag handle on left and delete icon on right only on component hover, reorders on drag, and deletes on tap',
+      (tester) async {
+        var initial = createEmptyDocument('doc_drag_reorder');
+        initial = insertBlock(
+          initial,
+          createHeadingBlock('blk_001', 1, 'First'),
+        );
+        initial = insertBlock(
+          initial,
+          createHeadingBlock('blk_002', 2, 'Second'),
+        );
+        initial = insertBlock(initial, createTextBlock('blk_003', 'Third'));
+
+        await tester.pumpWidget(_EditorTestHost(initialDocument: initial));
+        await tester.pumpAndSettle();
+
+        final handle1 = find.byKey(
+          const ValueKey<String>('d-editor-drag-handle-blk_001'),
+        );
+        final handle2 = find.byKey(
+          const ValueKey<String>('d-editor-drag-handle-blk_002'),
+        );
+        final handle3 = find.byKey(
+          const ValueKey<String>('d-editor-drag-handle-blk_003'),
+        );
+        final delete1 = find.byKey(
+          const ValueKey<String>('d-editor-remove-blk_001'),
+        );
+        final block1 = find.byKey(
+          const ValueKey<String>('d-editor-block-blk_001'),
+        );
+
+        expect(handle1, findsOneWidget);
+        expect(handle2, findsOneWidget);
+        expect(handle3, findsOneWidget);
+        expect(delete1, findsOneWidget);
+        expect(find.byIcon(Icons.drag_indicator), findsNWidgets(3));
+        expect(find.byIcon(Icons.delete_outline), findsNWidgets(3));
+
+        double handleOpacity(String blockId) {
+          final widget = tester.widget<AnimatedOpacity>(
+            find.byKey(
+              ValueKey<String>('d-editor-drag-handle-opacity-$blockId'),
+            ),
+          );
+          return widget.opacity;
+        }
+
+        double deleteOpacity(String blockId) {
+          final widget = tester.widget<AnimatedOpacity>(
+            find.byKey(ValueKey<String>('d-editor-remove-opacity-$blockId')),
+          );
+          return widget.opacity;
+        }
+
+        // Hidden by default at rest (not hovered)
+        expect(handleOpacity('blk_001'), equals(0.0));
+        expect(handleOpacity('blk_002'), equals(0.0));
+        expect(handleOpacity('blk_003'), equals(0.0));
+        expect(deleteOpacity('blk_001'), equals(0.0));
+        expect(deleteOpacity('blk_002'), equals(0.0));
+        expect(deleteOpacity('blk_003'), equals(0.0));
+
+        // 6-dot handle sits to the left and delete icon sits to the right of the component
+        final handle1Rect = tester.getRect(handle1);
+        final block1Rect = tester.getRect(block1);
+        final delete1Rect = tester.getRect(delete1);
+        expect(handle1Rect.right, lessThanOrEqualTo(block1Rect.left));
+        expect(delete1Rect.left, greaterThanOrEqualTo(block1Rect.right));
+
+        // Delete icon uses the same color as the 6-dot drag icon
+        final handleIcon = tester.widget<Icon>(
+          find.descendant(
+            of: handle1,
+            matching: find.byIcon(Icons.drag_indicator),
+          ),
+        );
+        final deleteIcon = tester.widget<Icon>(
+          find.descendant(
+            of: delete1,
+            matching: find.byIcon(Icons.delete_outline),
+          ),
+        );
+        expect(deleteIcon.color, equals(handleIcon.color));
+
+        // Hovering over blk_001 reveals only blk_001's 6-dot handle and delete icon
+        final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+        await mouse.addPointer(location: Offset.zero);
+        addTearDown(mouse.removePointer);
+        await tester.pump();
+        await mouse.moveTo(block1Rect.center);
+        await tester.pumpAndSettle();
+
+        expect(handleOpacity('blk_001'), equals(1.0));
+        expect(handleOpacity('blk_002'), equals(0.0));
+        expect(handleOpacity('blk_003'), equals(0.0));
+        expect(deleteOpacity('blk_001'), equals(1.0));
+        expect(deleteOpacity('blk_002'), equals(0.0));
+        expect(deleteOpacity('blk_003'), equals(0.0));
+
+        // Moving pointer away hides both icons again
+        await mouse.moveTo(const Offset(0, 0));
+        await tester.pumpAndSettle();
+        expect(handleOpacity('blk_001'), equals(0.0));
+        expect(deleteOpacity('blk_001'), equals(0.0));
+
+        // Read-only viewer has zero drag handles or delete icons
+        expect(
+          find.descendant(
+            of: find.byType(DEditorViewer),
+            matching: find.byIcon(Icons.drag_indicator),
+          ),
+          findsNothing,
+        );
+        expect(
+          find.descendant(
+            of: find.byType(DEditorViewer),
+            matching: find.byIcon(Icons.delete_outline),
+          ),
+          findsNothing,
+        );
+
+        // Drag first block down past the third block
+        final block3Rect = tester.getRect(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_003')),
+        );
+        final dragDown = await tester.startGesture(handle1Rect.center);
+        await tester.pump();
+        expect(handleOpacity('blk_001'), equals(1.0));
+        await dragDown.moveTo(
+          Offset(handle1Rect.center.dx, block3Rect.bottom + 8),
+        );
+        await tester.pump();
+
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-drop-indicator-3')),
+          findsOneWidget,
+        );
+
+        await dragDown.up();
+        await tester.pumpAndSettle();
+
+        // Confirm visual order is now blk_002 -> blk_003 -> blk_001
+        final rectAfterDown2 = tester.getRect(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_002')),
+        );
+        final rectAfterDown3 = tester.getRect(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_003')),
+        );
+        final rectAfterDown1 = tester.getRect(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_001')),
+        );
+        expect(rectAfterDown2.top, lessThan(rectAfterDown3.top));
+        expect(rectAfterDown3.top, lessThan(rectAfterDown1.top));
+
+        // Confirm read-only viewer reflects the exact reordered sequence
+        final viewerRect2 = tester.getRect(
+          find.byKey(const ValueKey<String>('d-editor-viewer-block-blk_002')),
+        );
+        final viewerRect3 = tester.getRect(
+          find.byKey(const ValueKey<String>('d-editor-viewer-block-blk_003')),
+        );
+        final viewerRect1 = tester.getRect(
+          find.byKey(const ValueKey<String>('d-editor-viewer-block-blk_001')),
+        );
+        expect(viewerRect2.top, lessThan(viewerRect3.top));
+        expect(viewerRect3.top, lessThan(viewerRect1.top));
+
+        // Drag blk_001 back up above blk_002 (index 0)
+        final movedHandle1Rect = tester.getRect(handle1);
+        final dragUp = await tester.startGesture(movedHandle1Rect.center);
+        await tester.pump();
+        await dragUp.moveTo(
+          Offset(movedHandle1Rect.center.dx, rectAfterDown2.top - 4),
+        );
+        await tester.pump();
+
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-drop-indicator-0')),
+          findsOneWidget,
+        );
+
+        await dragUp.up();
+        await tester.pumpAndSettle();
+
+        final rectFinal1 = tester.getRect(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_001')),
+        );
+        final rectFinal2 = tester.getRect(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_002')),
+        );
+        final rectFinal3 = tester.getRect(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_003')),
+        );
+        expect(rectFinal1.top, lessThan(rectFinal2.top));
+        expect(rectFinal2.top, lessThan(rectFinal3.top));
+
+        // Hover blk_002 and tap its right-side delete icon to remove it
+        await mouse.moveTo(rectFinal2.center);
+        await tester.pumpAndSettle();
+        expect(deleteOpacity('blk_002'), equals(1.0));
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-remove-blk_002')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_002')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-viewer-block-blk_002')),
+          findsNothing,
+        );
+      },
+    );
+
+    testWidgets(
+      'pressing Enter in a text-type component inserts a Plain text component next to it and focuses it',
+      (tester) async {
+        var initial = createEmptyDocument('doc_enter_insert');
+        initial = insertBlock(
+          initial,
+          createHeadingBlock('blk_001', 1, 'Heading One'),
+        );
+        initial = insertBlock(
+          initial,
+          createHeadingBlock('blk_002', 2, 'Existing Heading'),
+        );
+
+        await tester.pumpWidget(_EditorTestHost(initialDocument: initial));
+        await tester.pumpAndSettle();
+
+        // Focus Heading 1 (blk_001) and press hardware Enter
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-input-blk_001')),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+
+        // New Plain text block (blk_003) is inserted between blk_001 and blk_002 and focused
+        final newInputFinder = find.byKey(
+          const ValueKey<String>('d-editor-input-blk_003'),
+        );
+        expect(newInputFinder, findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-floating-menu-blk_003')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey<String>('d-editor-type-blk_003')),
+            matching: find.text('Plain text'),
+          ),
+          findsOneWidget,
+        );
+
+        final rect1 = tester.getRect(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_001')),
+        );
+        final rect3 = tester.getRect(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_003')),
+        );
+        final rect2 = tester.getRect(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_002')),
+        );
+        expect(rect1.top, lessThan(rect3.top));
+        expect(rect3.top, lessThan(rect2.top));
+
+        // blk_001 did not gain a trailing newline
+        final headingField = tester.widget<TextField>(
+          find.byKey(const ValueKey<String>('d-editor-input-blk_001')),
+        );
+        expect(headingField.controller?.text, equals('Heading One'));
+
+        // Soft keyboard action inside the focused Plain text block (blk_003) inserts blk_004 next to it and focuses it
+        await tester.testTextInput.receiveAction(TextInputAction.next);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-input-blk_004')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-floating-menu-blk_004')),
+          findsOneWidget,
+        );
+        final rect4 = tester.getRect(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_004')),
+        );
+        final rect2After = tester.getRect(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_002')),
+        );
+        expect(rect3.top, lessThan(rect4.top));
+        expect(rect4.top, lessThan(rect2After.top));
+      },
+    );
+
+    testWidgets(
+      'supports Backspace/Delete on focused Image and empty Text-type components with boundary and empty-document focus fallback',
+      (tester) async {
+        var initial = createEmptyDocument('doc_kbd_delete');
+        initial = insertBlock(
+          initial,
+          createHeadingBlock('blk_001', 1, 'First'),
+        );
+        initial = insertBlock(initial, createImageBlock('blk_002'));
+        initial = insertBlock(initial, createTextBlock('blk_003'));
+        initial = insertBlock(initial, createTextBlock('blk_004', 'Last'));
+
+        await tester.pumpWidget(_EditorTestHost(initialDocument: initial));
+        await tester.pumpAndSettle();
+
+        // 1. Editing an Image caption with Backspace does NOT delete the Image block
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_002')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-image-caption-blk_002')),
+        );
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_002')),
+          findsOneWidget,
+        );
+
+        // 2. Focusing the Image container and pressing Delete removes it and focuses next block (blk_003)
+        await tester.tap(
+          find.byKey(
+            const ValueKey<String>('d-editor-image-placeholder-blk_002'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_002')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-floating-menu-blk_003')),
+          findsOneWidget,
+        );
+
+        // 3. Pressing Backspace in empty text block (blk_003) removes it and focuses previous block (blk_001) at end
+        await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_003')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-floating-menu-blk_001')),
+          findsOneWidget,
+        );
+        final firstField = tester.widget<TextField>(
+          find.byKey(const ValueKey<String>('d-editor-input-blk_001')),
+        );
+        expect(firstField.controller?.selection.baseOffset, equals(5));
+
+        // 4. Non-empty text block (blk_001) is NOT deleted by Backspace
+        await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_001')),
+          findsOneWidget,
+        );
+
+        // 5. Empty first block + Backspace deletes blk_001 and clamps focus to new first item (blk_004)
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('d-editor-input-blk_001')),
+          '',
+        );
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_001')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-floating-menu-blk_004')),
+          findsOneWidget,
+        );
+
+        // 6. Empty last remaining block + Delete empties the document and focuses empty-state insert trigger
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('d-editor-input-blk_004')),
+          '',
+        );
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-empty')),
+          findsOneWidget,
+        );
+        final triggerButton = tester.widget<OutlinedButton>(
+          find.byKey(const ValueKey<String>('d-editor-insert-trigger-0')),
+        );
+        expect(triggerButton.focusNode?.hasFocus, isTrue);
+      },
+    );
+
+    testWidgets(
+      'supports overflow menu Copy, Duplicate, and Cut plus Markdown and internal fragment paste',
+      (tester) async {
+        resetFlutterClipboardCache();
+        DEditorClipboardPayload? storedClipboard;
+        final feedbackLog = <String>[];
+        DocumentEnvelopeV1 latestDoc = insertBlock(
+          createEmptyDocument('doc_clipboard_ui'),
+          createHeadingBlock('blk_001', 2, 'Original Heading'),
+        );
+
+        final clipboardConfig = DEditorClipboardConfig(
+          onWriteClipboard: (payload) async {
+            storedClipboard = payload;
+          },
+          onReadClipboard: () async => storedClipboard,
+          onPasteFeedback: feedbackLog.add,
+        );
+
+        await tester.pumpWidget(
+          _EditorTestHost(
+            initialDocument: latestDoc,
+            clipboardConfig: clipboardConfig,
+            onDocChanged: (next) => latestDoc = next,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Focus blk_001 and open compact ⋯ overflow menu -> Duplicate
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-input-blk_001')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-overflow-blk_001')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(
+            const ValueKey<String>('d-editor-action-duplicate-blk_001'),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(latestDoc.blocks.length, equals(2));
+        expect(
+          latestDoc.blocks[1],
+          equals(
+            HeadingBlock(id: 'blk_002', level: 2, text: 'Original Heading'),
+          ),
+        );
+        expect(feedbackLog, contains('Duplicated block'));
+
+        // Copy blk_002 via ⋯ overflow menu
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-overflow-blk_002')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-action-copy-blk_002')),
+        );
+        await tester.pumpAndSettle();
+        expect(storedClipboard?.fragmentJson, isNotNull);
+        expect(storedClipboard?.html, contains('<h2>Original Heading</h2>'));
+
+        // Cut blk_002 via ⋯ overflow menu
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-overflow-blk_002')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-action-cut-blk_002')),
+        );
+        await tester.pumpAndSettle();
+        expect(latestDoc.blocks.length, equals(1));
+
+        // Now simulate pasting external Markdown into blk_001 via PasteTextIntent
+        storedClipboard = const DEditorClipboardPayload(
+          plainText: '# Pasted H1\n\nPasted body paragraph',
+        );
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-input-blk_001')),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.control);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.control);
+        await tester.pumpAndSettle();
+
+        expect(
+          latestDoc.blocks.any(
+            (b) => b is HeadingBlock && b.level == 1 && b.text == 'Pasted H1',
+          ),
+          isTrue,
+        );
+        expect(
+          latestDoc.blocks.any(
+            (b) => b is TextBlock && b.text == 'Pasted body paragraph',
+          ),
+          isTrue,
+        );
+      },
+    );
+
+    testWidgets(
+      'supports Phase 2 rich HTML paste, strictly upload-only image stripping, data-URI upload, remote URL import, and binary image paste',
+      (tester) async {
+        resetFlutterClipboardCache();
+        DEditorClipboardPayload? storedClipboard;
+        final feedbackLog = <String>[];
+        final uploadedFileNames = <String>[];
+        final importedRemoteUrls = <String>[];
+
+        DocumentEnvelopeV1 latestDoc = insertBlock(
+          createEmptyDocument('doc_phase2_ui'),
+          createTextBlock('blk_001', 'Start'),
+        );
+
+        final tinyPng = Uint8List.fromList(<int>[
+          0x89,
+          0x50,
+          0x4e,
+          0x47,
+          0x0d,
+          0x0a,
+          0x1a,
+          0x0a,
+        ]);
+        const tinyPngBase64 = 'iVBORw0KGgo=';
+
+        final imageConfig = DEditorImageConfig(
+          onPickImage: (_) async => null,
+          onUploadImage: (picked, {required blockId, onProgress}) async {
+            uploadedFileNames.add(picked.fileName);
+            onProgress?.call(0.5);
+            onProgress?.call(1.0);
+            return DEditorImageUploadResult(
+              src: 'https://uploads.example.com/$blockId-${picked.fileName}',
+              alt: 'Uploaded alt',
+            );
+          },
+        );
+
+        // A. Paste HTML with data-URI image + remote URL when onImportImageUrl is NOT set:
+        //    data-URI uploads via onUploadImage; remote URL is strictly stripped + reported.
+        await tester.pumpWidget(
+          _EditorTestHost(
+            key: const ValueKey<String>('phase2-host-a'),
+            initialDocument: latestDoc,
+            imageConfig: imageConfig,
+            clipboardConfig: DEditorClipboardConfig(
+              onReadClipboard: () async => storedClipboard,
+              onPasteFeedback: feedbackLog.add,
+            ),
+            onDocChanged: (next) => latestDoc = next,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        storedClipboard = const DEditorClipboardPayload(
+          html:
+              '<h2>Imported Section</h2>'
+              '<img src="data:image/png;base64,$tinyPngBase64" alt="Inline shot">'
+              '<figure><img src="https://external.example.com/hotlink.png" alt="Ext"><figcaption>Cap</figcaption></figure>',
+        );
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-input-blk_001')),
+        );
+        await tester.pumpAndSettle();
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.control);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.control);
+        await tester.pumpAndSettle();
+
+        expect(
+          latestDoc.blocks.any(
+            (b) =>
+                b is HeadingBlock &&
+                b.level == 2 &&
+                b.text == 'Imported Section',
+          ),
+          isTrue,
+        );
+        final uploadedDataImg = latestDoc.blocks
+            .whereType<ImageBlock>()
+            .toList();
+        expect(uploadedDataImg.length, equals(1));
+        expect(
+          uploadedDataImg.first.src,
+          startsWith('https://uploads.example.com/'),
+        );
+        expect(uploadedDataImg.first.alt, equals('Inline shot'));
+        expect(uploadedFileNames, contains('pasted-image-2.png'));
+        expect(
+          feedbackLog.any((msg) => msg.contains('skipped 1 external image')),
+          isTrue,
+        );
+
+        // B. Paste binary screenshot directly into an empty focused ImageBlock -> reuses it
+        final emptyImgDoc = insertBlock(
+          createEmptyDocument('doc_phase2_empty_img'),
+          createImageBlock('blk_001'),
+        );
+        latestDoc = emptyImgDoc;
+        uploadedFileNames.clear();
+        feedbackLog.clear();
+
+        await tester.pumpWidget(
+          _EditorTestHost(
+            key: const ValueKey<String>('phase2-host-b'),
+            initialDocument: latestDoc,
+            imageConfig: imageConfig,
+            clipboardConfig: DEditorClipboardConfig(
+              onReadClipboard: () async => storedClipboard,
+              onImportImageUrl: (url, {required blockId, onProgress}) async {
+                importedRemoteUrls.add(url);
+                return DEditorImageUploadResult(
+                  src: 'https://uploads.example.com/imported-$blockId.png',
+                );
+              },
+              onPasteFeedback: feedbackLog.add,
+            ),
+            onDocChanged: (next) => latestDoc = next,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        storedClipboard = DEditorClipboardPayload(
+          images: <DEditorPickedImage>[
+            DEditorPickedImage(
+              bytes: tinyPng,
+              fileName: 'shot.png',
+              mimeType: 'image/png',
+            ),
+          ],
+        );
+
+        await tester.tap(
+          find.byKey(
+            const ValueKey<String>('d-editor-image-placeholder-blk_001'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.control);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.control);
+        await tester.pumpAndSettle();
+
+        expect(latestDoc.blocks.length, equals(1));
+        expect(
+          (latestDoc.blocks.first as ImageBlock).src,
+          equals('https://uploads.example.com/blk_001-shot.png'),
+        );
+        expect(feedbackLog, contains('Uploading pasted image…'));
+
+        // C. Paste HTML with remote URL when onImportImageUrl IS provided -> imports & preserves caption
+        storedClipboard = const DEditorClipboardPayload(
+          html: '<figure><img src="https://external.example.com/arch.png" alt="Arch"><figcaption>Diagram</figcaption></figure>',
+        );
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_001')),
+        );
+        await tester.pumpAndSettle();
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.control);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.control);
+        await tester.pumpAndSettle();
+
+        expect(
+          importedRemoteUrls,
+          contains('https://external.example.com/arch.png'),
+        );
+        expect(latestDoc.blocks.length, equals(2));
+        final importedBlock = latestDoc.blocks[1] as ImageBlock;
+        expect(
+          importedBlock.src,
+          equals('https://uploads.example.com/imported-blk_002.png'),
+        );
+        expect(importedBlock.alt, equals('Arch'));
+        expect(importedBlock.caption, equals('Diagram'));
+
+        // D. Binary image paste without imageConfig -> announces unconfigured, does NOT insert broken block
+        feedbackLog.clear();
+        latestDoc = insertBlock(
+          createEmptyDocument('doc_phase2_no_upload'),
+          createTextBlock('blk_001', 'Only text'),
+        );
+        await tester.pumpWidget(
+          _EditorTestHost(
+            key: const ValueKey<String>('phase2-host-d'),
+            initialDocument: latestDoc,
+            clipboardConfig: DEditorClipboardConfig(
+              onReadClipboard: () async => DEditorClipboardPayload(
+                images: <DEditorPickedImage>[
+                  DEditorPickedImage(
+                    bytes: tinyPng,
+                    fileName: 'blocked.png',
+                    mimeType: 'image/png',
+                  ),
+                ],
+              ),
+              onPasteFeedback: feedbackLog.add,
+            ),
+            onDocChanged: (next) => latestDoc = next,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-input-blk_001')),
+        );
+        await tester.pumpAndSettle();
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.control);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.control);
+        await tester.pumpAndSettle();
+
+        expect(latestDoc.blocks.length, equals(1));
+        expect(feedbackLog, contains('Image upload is not configured.'));
+      },
+    );
+
+    testWidgets(
+      'supports Undo/Redo across structural edits, typing coalescing, shortcuts, controller, and external resets',
+      (tester) async {
+        final hostKey = GlobalKey<_EditorTestHostState>();
+        final controller = DEditorHistoryController();
+        addTearDown(controller.dispose);
+        final statusEvents = <HistoryStatus>[];
+
+        var latestDoc = insertBlock(
+          createEmptyDocument('doc_history_widget'),
+          createTextBlock('blk_001', 'Hello'),
+        );
+
+        await tester.pumpWidget(
+          _EditorTestHost(
+            key: hostKey,
+            initialDocument: latestDoc,
+            historyController: controller,
+            historyConfig: DEditorHistoryConfig(
+              onStateChanged: statusEvents.add,
+            ),
+            onDocChanged: (next) => latestDoc = next,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(controller.canUndo, isFalse);
+        expect(controller.canRedo, isFalse);
+
+        // 1. Focus text block and type two quick edits within coalesceMs -> coalesced into 1 undo step
+        final inputFinder = find.byKey(
+          const ValueKey<String>('d-editor-input-blk_001'),
+        );
+        await tester.tap(inputFinder);
+        await tester.pumpAndSettle();
+
+        await tester.enterText(inputFinder, 'Hello!');
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.enterText(inputFinder, 'Hello!!');
+        await tester.pumpAndSettle();
+
+        expect((latestDoc.blocks.first as TextBlock).text, equals('Hello!!'));
+        expect(controller.canUndo, isTrue);
+        expect(controller.undoDepth, equals(1));
+
+        // 2. Press Enter to insert a second block (atomic step)
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+
+        expect(latestDoc.blocks.length, equals(2));
+        expect(controller.undoDepth, equals(2));
+
+        // 3. Ctrl+Z inside focused TextField triggers document-level undo (removes inserted block)
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.control);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.control);
+        await tester.pumpAndSettle();
+
+        expect(latestDoc.blocks.length, equals(1));
+        expect((latestDoc.blocks.first as TextBlock).text, equals('Hello!!'));
+        expect(controller.undoDepth, equals(1));
+        expect(controller.redoDepth, equals(1));
+
+        // 4. Cmd+Z undoes the coalesced typing burst back to 'Hello'
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.meta);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.meta);
+        await tester.pumpAndSettle();
+
+        expect((latestDoc.blocks.first as TextBlock).text, equals('Hello'));
+        expect(controller.canUndo, isFalse);
+        expect(controller.redoDepth, equals(2));
+
+        // 5. Ctrl+Y redoes typing burst; Cmd+Shift+Z redoes inserted block
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.control);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyY);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.control);
+        await tester.pumpAndSettle();
+        expect((latestDoc.blocks.first as TextBlock).text, equals('Hello!!'));
+
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.meta);
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.shift);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.shift);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.meta);
+        await tester.pumpAndSettle();
+        expect(latestDoc.blocks.length, equals(2));
+        expect(controller.canRedo, isFalse);
+
+        // 6. Imperative controller undo/redo & clear
+        expect(controller.undo(), isTrue);
+        await tester.pumpAndSettle();
+        expect(latestDoc.blocks.length, equals(1));
+        expect(controller.redo(), isTrue);
+        await tester.pumpAndSettle();
+        expect(latestDoc.blocks.length, equals(2));
+
+        controller.clear();
+        await tester.pumpAndSettle();
+        expect(controller.canUndo, isFalse);
+        expect(controller.canRedo, isFalse);
+
+        // 7. Duplicate block via controller undo check, then external replacement resets history
+        await tester.tap(inputFinder);
+        await tester.pumpAndSettle();
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.control);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyD);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.control);
+        await tester.pumpAndSettle();
+        expect(latestDoc.blocks.length, equals(3));
+        expect(controller.undoDepth, equals(1));
+
+        // External document replacement with SAME document.id resets history
+        final externalSameId = insertBlock(
+          createEmptyDocument('doc_history_widget'),
+          createHeadingBlock('blk_ext', 1, 'Loaded Revision'),
+        );
+        hostKey.currentState!.replaceDocumentExternally(externalSameId);
+        await tester.pumpAndSettle();
+
+        expect(controller.canUndo, isFalse);
+        expect(controller.canRedo, isFalse);
+        expect(statusEvents.last.canUndo, isFalse);
+      },
+    );
+
+    testWidgets(
+      'supports Undo/Redo for image alt (in floating overlay) and caption edits, and respects enabled: false',
+      (tester) async {
+        final controller = DEditorHistoryController();
+        addTearDown(controller.dispose);
+
+        var latestDoc = insertBlock(
+          createEmptyDocument('doc_history_img'),
+          createImageBlock(
+            'blk_img_1',
+            src: _testPngDataUri,
+            alt: 'Initial alt',
+            caption: 'Initial cap',
+          ),
+        );
+
+        await tester.pumpWidget(
+          _EditorTestHost(
+            initialDocument: latestDoc,
+            historyController: controller,
+            historyConfig: const DEditorHistoryConfig(coalesceMs: 0),
+            onDocChanged: (next) => latestDoc = next,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Focus image block to reveal floating menu bar with Alt input & caption input
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_img_1')),
+        );
+        await tester.pumpAndSettle();
+
+        final altFinder = find.byKey(
+          const ValueKey<String>('d-editor-image-alt-blk_img_1'),
+        );
+        expect(altFinder, findsOneWidget);
+
+        await tester.tap(altFinder);
+        await tester.pumpAndSettle();
+        await tester.enterText(altFinder, 'Updated alt');
+        await tester.pumpAndSettle();
+        expect(
+          (latestDoc.blocks.first as ImageBlock).alt,
+          equals('Updated alt'),
+        );
+
+        // Ctrl+Z directly inside overlay Alt TextField triggers document undo
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.control);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.control);
+        await tester.pumpAndSettle();
+        expect(
+          (latestDoc.blocks.first as ImageBlock).alt,
+          equals('Initial alt'),
+        );
+
+        // Edit caption and undo via controller
+        final captionFinder = find.byKey(
+          const ValueKey<String>('d-editor-image-caption-blk_img_1'),
+        );
+        await tester.tap(captionFinder);
+        await tester.pumpAndSettle();
+        await tester.enterText(captionFinder, 'New caption');
+        await tester.pumpAndSettle();
+        expect(
+          (latestDoc.blocks.first as ImageBlock).caption,
+          equals('New caption'),
+        );
+
+        expect(controller.undo(), isTrue);
+        await tester.pumpAndSettle();
+        expect(
+          (latestDoc.blocks.first as ImageBlock).caption,
+          equals('Initial cap'),
+        );
+
+        // Disabled history does not record steps
+        final disabledController = DEditorHistoryController();
+        addTearDown(disabledController.dispose);
+        var disabledDoc = insertBlock(
+          createEmptyDocument('doc_history_disabled'),
+          createTextBlock('blk_001', 'A'),
+        );
+        await tester.pumpWidget(
+          _EditorTestHost(
+            key: const ValueKey<String>('disabled-history-host'),
+            initialDocument: disabledDoc,
+            historyController: disabledController,
+            historyConfig: const DEditorHistoryConfig(enabled: false),
+            onDocChanged: (next) => disabledDoc = next,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('d-editor-input-blk_001')),
+          'AB',
+        );
+        await tester.pumpAndSettle();
+        expect((disabledDoc.blocks.first as TextBlock).text, equals('AB'));
+        expect(disabledController.canUndo, isFalse);
+        expect(disabledController.undo(), isFalse);
+      },
+    );
+
+    testWidgets(
+      'keeps focus inside editor after undoing to baseline (empty and non-empty) so keyboard Redo works immediately',
+      (tester) async {
+        // Case A: Non-empty document -> insert via + Insert slot (selectionBefore == null) -> Undo to baseline -> Redo via shortcut
+        var docA = insertBlock(
+          createEmptyDocument('doc_focus_retain_non_empty'),
+          createTextBlock('blk_001', 'Baseline'),
+        );
+        await tester.pumpWidget(
+          _EditorTestHost(
+            key: const ValueKey<String>('focus-retain-a'),
+            initialDocument: docA,
+            platform: TargetPlatform.macOS,
+            onDocChanged: (next) => docA = next,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-insert-trigger-1')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-picker-1-text')),
+        );
+        await tester.pumpAndSettle();
+        expect(docA.blocks.length, equals(2));
+
+        // Undo the only edit (returns to baseline with selection == null)
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.control);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.control);
+        await tester.pumpAndSettle();
+        expect(docA.blocks.length, equals(1));
+
+        // Immediately Redo via keyboard shortcut without clicking the editor again
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.control);
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.shift);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.shift);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.control);
+        await tester.pumpAndSettle();
+        expect(docA.blocks.length, equals(2));
+
+        // Case B: Empty document -> insert first block -> Undo back to empty (0 blocks) -> Redo via shortcut
+        var docB = createEmptyDocument('doc_focus_retain_empty');
+        await tester.pumpWidget(
+          _EditorTestHost(
+            key: const ValueKey<String>('focus-retain-b'),
+            initialDocument: docB,
+            onDocChanged: (next) => docB = next,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-insert-trigger-0')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-picker-0-text')),
+        );
+        await tester.pumpAndSettle();
+        expect(docB.blocks.length, equals(1));
+
+        // Undo back to 0 blocks
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.meta);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.meta);
+        await tester.pumpAndSettle();
+        expect(docB.blocks, isEmpty);
+
+        // Immediately Redo via keyboard shortcut
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.meta);
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.shift);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.shift);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.meta);
+        await tester.pumpAndSettle();
+        expect(docB.blocks.length, equals(1));
       },
     );
   });

@@ -182,18 +182,6 @@ function renderReadOnlyBlock(
   };
 
   switch (block.type) {
-    case 'title':
-      return (
-        <h1
-          key={block.id}
-          data-d-editor-viewer-block=""
-          data-block-id={block.id}
-          data-block-type="title"
-          style={baseStyle}
-        >
-          {block.text}
-        </h1>
-      );
     case 'heading': {
       const commonProps = {
         'data-d-editor-viewer-block': '',
@@ -205,21 +193,21 @@ function renderReadOnlyBlock(
       switch (block.level) {
         case 1:
           return (
+            <h1 key={block.id} {...commonProps}>
+              {block.text}
+            </h1>
+          );
+        case 2:
+          return (
             <h2 key={block.id} {...commonProps}>
               {block.text}
             </h2>
           );
-        case 2:
+        case 3:
           return (
             <h3 key={block.id} {...commonProps}>
               {block.text}
             </h3>
-          );
-        case 3:
-          return (
-            <h4 key={block.id} {...commonProps}>
-              {block.text}
-            </h4>
           );
       }
     }

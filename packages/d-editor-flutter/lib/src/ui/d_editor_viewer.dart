@@ -48,13 +48,6 @@ class DEditorViewer extends StatelessWidget {
 
   Widget _buildReadOnlyBlock(EditorBlock block, Color? defaultColor) {
     return switch (block) {
-      TitleBlock() => _ReadOnlyTextBlock(
-        key: ValueKey<String>('d-editor-viewer-block-${block.id}'),
-        text: block.text,
-        isHeader: true,
-        style: metaForTextVariant(TextBlockVariant.title).textStyle
-            .copyWith(color: defaultColor),
-      ),
       HeadingBlock() => _ReadOnlyTextBlock(
         key: ValueKey<String>('d-editor-viewer-block-${block.id}'),
         text: block.text,

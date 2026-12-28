@@ -41,7 +41,15 @@ class PostEditorScreen extends StatefulWidget {
 }
 
 class _PostEditorScreenState extends State<PostEditorScreen> {
+  final DEditorHistoryController _historyController =
+      DEditorHistoryController();
   DocumentEnvelopeV1 _doc = createEmptyDocument('doc_1');
+
+  @override
+  void dispose() {
+    _historyController.dispose();
+    super.dispose();
+  }
 
   void _save() {
     final canonicalJson = serializeDocument(_doc);
@@ -55,6 +63,26 @@ class _PostEditorScreenState extends State<PostEditorScreen> {
       appBar: AppBar(
         title: const Text('Editor'),
         actions: [
+          ListenableBuilder(
+            listenable: _historyController,
+            builder: (context, _) => Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  onPressed: _historyController.canUndo
+                      ? _historyController.undo
+                      : null,
+                  icon: const Icon(Icons.undo),
+                ),
+                IconButton(
+                  onPressed: _historyController.canRedo
+                      ? _historyController.redo
+                      : null,
+                  icon: const Icon(Icons.redo),
+                ),
+              ],
+            ),
+          ),
           IconButton(onPressed: _save, icon: const Icon(Icons.save)),
         ],
       ),
@@ -62,6 +90,7 @@ class _PostEditorScreenState extends State<PostEditorScreen> {
         padding: const EdgeInsets.all(16),
         child: DEditorView(
           document: _doc,
+          historyController: _historyController,
           onChanged: (nextDoc) => setState(() => _doc = nextDoc),
           imageConfig: DEditorImageConfig(
             maxSizeBytes: 5 * 1024 * 1024,

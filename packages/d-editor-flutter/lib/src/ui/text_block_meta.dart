@@ -21,28 +21,16 @@ final class TextBlockVariantMeta {
 
 const Map<TextBlockVariant, TextBlockVariantMeta> textBlockVariantMetaMap =
     <TextBlockVariant, TextBlockVariantMeta>{
-      TextBlockVariant.title: TextBlockVariantMeta(
-        variant: TextBlockVariant.title,
-        label: 'Title',
-        shortLabel: 'Title',
-        placeholder: 'Document title…',
-        textStyle: TextStyle(
-          fontSize: 32,
-          fontWeight: FontWeight.w800,
-          height: 1.2,
-          letterSpacing: -0.5,
-        ),
-      ),
       TextBlockVariant.heading1: TextBlockVariantMeta(
         variant: TextBlockVariant.heading1,
         label: 'Heading 1',
         shortLabel: 'H1',
         placeholder: 'Heading 1…',
         textStyle: TextStyle(
-          fontSize: 24,
-          fontWeight: FontWeight.w700,
-          height: 1.25,
-          letterSpacing: -0.3,
+          fontSize: 30,
+          fontWeight: FontWeight.w800,
+          height: 1.2,
+          letterSpacing: -0.45,
         ),
       ),
       TextBlockVariant.heading2: TextBlockVariantMeta(
@@ -51,10 +39,10 @@ const Map<TextBlockVariant, TextBlockVariantMeta> textBlockVariantMetaMap =
         shortLabel: 'H2',
         placeholder: 'Heading 2…',
         textStyle: TextStyle(
-          fontSize: 20,
+          fontSize: 22,
           fontWeight: FontWeight.w700,
-          height: 1.3,
-          letterSpacing: -0.2,
+          height: 1.28,
+          letterSpacing: -0.25,
         ),
       ),
       TextBlockVariant.heading3: TextBlockVariantMeta(
@@ -63,9 +51,10 @@ const Map<TextBlockVariant, TextBlockVariantMeta> textBlockVariantMetaMap =
         shortLabel: 'H3',
         placeholder: 'Heading 3…',
         textStyle: TextStyle(
-          fontSize: 17,
+          fontSize: 18,
           fontWeight: FontWeight.w600,
           height: 1.35,
+          letterSpacing: -0.15,
         ),
       ),
       TextBlockVariant.text: TextBlockVariantMeta(

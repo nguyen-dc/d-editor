@@ -11,6 +11,8 @@ const repoRoot = path.resolve(__dirname, '..');
 const fixturesRoot = path.join(repoRoot, 'spec/fixtures');
 const validDir = path.join(fixturesRoot, 'valid');
 const invalidDir = path.join(fixturesRoot, 'invalid');
+const clipboardCasesPath = path.join(fixturesRoot, 'clipboard/cases.v1.json');
+const historyCasesPath = path.join(fixturesRoot, 'history/cases.v1.json');
 const webEsmCorePath = path.join(repoRoot, 'packages/d-editor-web/dist/core/index.js');
 const webCjsCorePath = path.join(repoRoot, 'packages/d-editor-web/dist/core/index.cjs');
 const flutterPkgDir = path.join(repoRoot, 'packages/d-editor-flutter');
@@ -51,7 +53,173 @@ function runWebFixtures(coreModule, label, validFiles, invalidFiles) {
     rejectedInvalid.push(name);
   }
 
-  return { valid: validOutputs, rejectedInvalid };
+  const clipboardCases = JSON.parse(readFileSync(clipboardCasesPath, 'utf8'));
+  const clipboardOutputs = {};
+
+  for (const item of clipboardCases.fragmentCases) {
+    const fragment = coreModule.createClipboardFragment(item.blocks);
+    const serialized = coreModule.serializeClipboardFragment(fragment);
+    const html = coreModule.blocksToHtml(fragment.blocks);
+    const extracted = coreModule.extractClipboardFragmentFromHtml(html);
+    if (!extracted) {
+      throw new Error(`${label} failed to extract clipboard fragment from HTML for "${item.name}".`);
+    }
+    clipboardOutputs[`fragment:${item.name}`] = JSON.stringify({
+      serialized,
+      extracted: coreModule.serializeClipboardFragment(extracted),
+      html,
+      plainText: coreModule.blocksToPlainText(fragment.blocks),
+    });
+  }
+
+  for (const item of clipboardCases.plainTextCases) {
+    const parsed = coreModule.parsePlainTextToBlocks(item.input, {
+      enableMarkdown: item.enableMarkdown,
+    });
+    const doc = coreModule.createEmptyDocument('doc_clip_parity');
+    const pasted = coreModule.pasteBlocksAtSelection(
+      doc,
+      { kind: 'empty', index: 0 },
+      parsed.blocks,
+    );
+    clipboardOutputs[`plainText:${item.name}`] = JSON.stringify({
+      detectedMarkdown: parsed.detectedMarkdown,
+      truncated: parsed.truncated,
+      doc: coreModule.serializeDocument(pasted.document),
+      focusBlockId: pasted.focusBlockId,
+      caretOffset: pasted.caretOffset,
+    });
+  }
+
+  for (const item of clipboardCases.htmlCases ?? []) {
+    const parsed = coreModule.parseHtmlToBlocks(item.html, {
+      allowDataUriImageUpload: item.allowDataUriImageUpload,
+      allowRemoteImageImport: item.allowRemoteImageImport,
+    });
+    const doc = coreModule.createEmptyDocument('doc_html_parity');
+    const pasted = coreModule.pasteBlocksAtSelection(
+      doc,
+      { kind: 'empty', index: 0 },
+      parsed.blocks,
+    );
+    clipboardOutputs[`html:${item.name}`] = JSON.stringify({
+      fromEditorFragment: parsed.fromEditorFragment,
+      hasStructuredHtml: parsed.hasStructuredHtml,
+      skippedImageCount: parsed.skippedImageCount,
+      truncated: parsed.truncated,
+      pendingImages: parsed.pendingImages,
+      doc: coreModule.serializeDocument(pasted.document),
+      pastedBlockIds: pasted.pastedBlockIds,
+      focusBlockId: pasted.focusBlockId,
+      caretOffset: pasted.caretOffset,
+    });
+  }
+
+  const historyCases = JSON.parse(readFileSync(historyCasesPath, 'utf8'));
+  const historyOutputs = {};
+
+  for (const item of historyCases.cases ?? []) {
+    let state = coreModule.createDocumentHistory(
+      coreModule.parseDocument(item.initialDocument),
+      {
+        maxEntries: item.maxEntries,
+        coalesceMs: item.coalesceMs,
+        selection: item.initialSelection ?? null,
+      },
+    );
+    const trace = [];
+    for (const step of item.steps) {
+      let changed = null;
+      switch (step.op) {
+        case 'record': {
+          const opts = {
+            coalesceKey: step.coalesceKey ?? null,
+            timestampMs: step.timestampMs ?? 0,
+            forceNewEntry: step.forceNewEntry ?? false,
+          };
+          if (Object.prototype.hasOwnProperty.call(step, 'selectionBefore')) {
+            opts.selectionBefore = step.selectionBefore;
+          }
+          if (Object.prototype.hasOwnProperty.call(step, 'selectionAfter')) {
+            opts.selectionAfter = step.selectionAfter;
+          }
+          state = coreModule.recordHistoryChange(
+            state,
+            coreModule.parseDocument(step.document),
+            opts,
+          );
+          break;
+        }
+        case 'replacePresent': {
+          const opts = {};
+          if (Object.prototype.hasOwnProperty.call(step, 'selection')) {
+            opts.selection = step.selection;
+          }
+          if (Object.prototype.hasOwnProperty.call(step, 'coalesceKey')) {
+            opts.coalesceKey = step.coalesceKey;
+          }
+          if (step.timestampMs !== undefined) {
+            opts.timestampMs = step.timestampMs;
+          }
+          state = coreModule.replaceHistoryPresent(
+            state,
+            coreModule.parseDocument(step.document),
+            opts,
+          );
+          break;
+        }
+        case 'barrier':
+          state = coreModule.commitHistoryBarrier(state);
+          break;
+        case 'undo': {
+          const res = coreModule.undoHistory(state);
+          state = res.state;
+          changed = res.changed;
+          break;
+        }
+        case 'redo': {
+          const res = coreModule.redoHistory(state);
+          state = res.state;
+          changed = res.changed;
+          break;
+        }
+        case 'clear': {
+          const opts = {};
+          if (step.document !== undefined) {
+            opts.document = coreModule.parseDocument(step.document);
+          }
+          if (Object.prototype.hasOwnProperty.call(step, 'selection')) {
+            opts.selection = step.selection;
+          }
+          state = coreModule.clearDocumentHistory(state, opts);
+          break;
+        }
+        case 'updateConfig':
+          state = coreModule.updateHistoryConfig(state, {
+            maxEntries: step.maxEntries,
+            coalesceMs: step.coalesceMs,
+          });
+          break;
+        default:
+          throw new Error(`Unsupported history op "${step.op}" in "${item.name}".`);
+      }
+      trace.push({
+        op: step.op,
+        changed,
+        status: coreModule.getHistoryStatus(state),
+        doc: coreModule.serializeDocument(state.present.document),
+        selection: state.present.selection,
+      });
+    }
+    historyOutputs[item.name] = JSON.stringify(trace);
+  }
+
+  return {
+    valid: validOutputs,
+    rejectedInvalid,
+    clipboard: clipboardOutputs,
+    history: historyOutputs,
+  };
 }
 
 function runDartFixtures() {
@@ -113,8 +281,42 @@ async function main() {
     }
   }
 
+  for (const key of Object.keys(esmResult.clipboard).sort()) {
+    const esmOut = esmResult.clipboard[key];
+    const cjsOut = cjsResult.clipboard[key];
+    const dartOut = dartResult.clipboard[key];
+
+    if (esmOut !== cjsOut) {
+      throw new Error(
+        `ESM/CJS clipboard parity mismatch for "${key}":\n  ESM: ${esmOut}\n  CJS: ${cjsOut}`,
+      );
+    }
+    if (esmOut !== dartOut) {
+      throw new Error(
+        `Web/Flutter clipboard parity mismatch for "${key}":\n  Web:     ${esmOut}\n  Flutter: ${dartOut}`,
+      );
+    }
+  }
+
+  for (const key of Object.keys(esmResult.history).sort()) {
+    const esmOut = esmResult.history[key];
+    const cjsOut = cjsResult.history[key];
+    const dartOut = dartResult.history[key];
+
+    if (esmOut !== cjsOut) {
+      throw new Error(
+        `ESM/CJS history parity mismatch for "${key}":\n  ESM: ${esmOut}\n  CJS: ${cjsOut}`,
+      );
+    }
+    if (esmOut !== dartOut) {
+      throw new Error(
+        `Web/Flutter history parity mismatch for "${key}":\n  Web:     ${esmOut}\n  Flutter: ${dartOut}`,
+      );
+    }
+  }
+
   console.log(
-    `Parity verified: ${validFiles.length} valid fixture(s) matched byte-for-byte across Web (ESM + CJS) and Flutter (Dart); ${invalidFiles.length} invalid fixture(s) rejected by all targets.`,
+    `Parity verified: ${validFiles.length} valid fixture(s), ${Object.keys(esmResult.clipboard).length} clipboard case(s), and ${Object.keys(esmResult.history).length} history case(s) matched byte-for-byte across Web (ESM + CJS) and Flutter (Dart); ${invalidFiles.length} invalid fixture(s) rejected by all targets.`,
   );
 }
 

@@ -1,0 +1,321 @@
+{
+  "schemaVersion": 1,
+  "cases": [
+    {
+      "name": "basic-undo-redo-selection",
+      "initialDocument": {
+        "schemaVersion": 1,
+        "id": "doc_hist_basic",
+        "blocks": [
+          { "id": "blk_001", "type": "text", "text": "Hello" }
+        ]
+      },
+      "initialSelection": {
+        "blockId": "blk_001",
+        "field": "text",
+        "caretOffset": 5
+      },
+      "steps": [
+        { "op": "undo" },
+        { "op": "redo" },
+        {
+          "op": "record",
+          "document": {
+            "schemaVersion": 1,
+            "id": "doc_hist_basic",
+            "blocks": [
+              { "id": "blk_001", "type": "heading", "level": 1, "text": "Hello" }
+            ]
+          },
+          "timestampMs": 100,
+          "selectionBefore": { "blockId": "blk_001", "field": "text", "caretOffset": 5 },
+          "selectionAfter": { "blockId": "blk_001", "field": "text", "caretOffset": 5 }
+        },
+        {
+          "op": "record",
+          "document": {
+            "schemaVersion": 1,
+            "id": "doc_hist_basic",
+            "blocks": [
+              { "id": "blk_001", "type": "heading", "level": 1, "text": "Hello" },
+              { "id": "blk_002", "type": "text", "text": "Second" }
+            ]
+          },
+          "timestampMs": 200,
+          "selectionBefore": { "blockId": "blk_001", "field": "text", "caretOffset": 5 },
+          "selectionAfter": { "blockId": "blk_002", "field": "text", "caretOffset": 6 }
+        },
+        { "op": "undo" },
+        { "op": "undo" },
+        { "op": "undo" },
+        { "op": "redo" },
+        { "op": "redo" },
+        { "op": "redo" }
+      ]
+    },
+    {
+      "name": "typing-coalescing-window",
+      "maxEntries": 50,
+      "coalesceMs": 750,
+      "initialDocument": {
+        "schemaVersion": 1,
+        "id": "doc_hist_coalesce",
+        "blocks": [
+          { "id": "blk_001", "type": "text", "text": "" }
+        ]
+      },
+      "steps": [
+        {
+          "op": "record",
+          "document": {
+            "schemaVersion": 1,
+            "id": "doc_hist_coalesce",
+            "blocks": [
+              { "id": "blk_001", "type": "text", "text": "a" }
+            ]
+          },
+          "coalesceKey": "text:blk_001",
+          "timestampMs": 1000,
+          "selectionBefore": { "blockId": "blk_001", "field": "text", "caretOffset": 0 },
+          "selectionAfter": { "blockId": "blk_001", "field": "text", "caretOffset": 1 }
+        },
+        {
+          "op": "record",
+          "document": {
+            "schemaVersion": 1,
+            "id": "doc_hist_coalesce",
+            "blocks": [
+              { "id": "blk_001", "type": "text", "text": "ab" }
+            ]
+          },
+          "coalesceKey": "text:blk_001",
+          "timestampMs": 1200,
+          "selectionBefore": { "blockId": "blk_001", "field": "text", "caretOffset": 1 },
+          "selectionAfter": { "blockId": "blk_001", "field": "text", "caretOffset": 2 }
+        },
+        {
+          "op": "record",
+          "document": {
+            "schemaVersion": 1,
+            "id": "doc_hist_coalesce",
+            "blocks": [
+              { "id": "blk_001", "type": "text", "text": "abc" }
+            ]
+          },
+          "coalesceKey": "text:blk_001",
+          "timestampMs": 1950,
+          "selectionBefore": { "blockId": "blk_001", "field": "text", "caretOffset": 2 },
+          "selectionAfter": { "blockId": "blk_001", "field": "text", "caretOffset": 3 }
+        },
+        {
+          "op": "record",
+          "document": {
+            "schemaVersion": 1,
+            "id": "doc_hist_coalesce",
+            "blocks": [
+              { "id": "blk_001", "type": "text", "text": "abcd" }
+            ]
+          },
+          "coalesceKey": "text:blk_001",
+          "timestampMs": 2701,
+          "selectionBefore": { "blockId": "blk_001", "field": "text", "caretOffset": 3 },
+          "selectionAfter": { "blockId": "blk_001", "field": "text", "caretOffset": 4 }
+        },
+        { "op": "undo" },
+        { "op": "undo" },
+        { "op": "redo" },
+        { "op": "redo" }
+      ]
+    },
+    {
+      "name": "coalescing-breaks-and-post-undo",
+      "coalesceMs": 750,
+      "initialDocument": {
+        "schemaVersion": 1,
+        "id": "doc_hist_breaks",
+        "blocks": [
+          { "id": "blk_001", "type": "text", "text": "A" },
+          { "id": "blk_002", "type": "image", "src": "https://cdn.example.com/a.png", "alt": "Alt" }
+        ]
+      },
+      "steps": [
+        {
+          "op": "record",
+          "document": {
+            "schemaVersion": 1,
+            "id": "doc_hist_breaks",
+            "blocks": [
+              { "id": "blk_001", "type": "text", "text": "AB" },
+              { "id": "blk_002", "type": "image", "src": "https://cdn.example.com/a.png", "alt": "Alt" }
+            ]
+          },
+          "coalesceKey": "text:blk_001",
+          "timestampMs": 100,
+          "selectionBefore": { "blockId": "blk_001", "field": "text", "caretOffset": 1 },
+          "selectionAfter": { "blockId": "blk_001", "field": "text", "caretOffset": 2 }
+        },
+        { "op": "barrier" },
+        {
+          "op": "record",
+          "document": {
+            "schemaVersion": 1,
+            "id": "doc_hist_breaks",
+            "blocks": [
+              { "id": "blk_001", "type": "text", "text": "ABC" },
+              { "id": "blk_002", "type": "image", "src": "https://cdn.example.com/a.png", "alt": "Alt" }
+            ]
+          },
+          "coalesceKey": "text:blk_001",
+          "timestampMs": 200,
+          "selectionBefore": { "blockId": "blk_001", "field": "text", "caretOffset": 2 },
+          "selectionAfter": { "blockId": "blk_001", "field": "text", "caretOffset": 3 }
+        },
+        {
+          "op": "record",
+          "document": {
+            "schemaVersion": 1,
+            "id": "doc_hist_breaks",
+            "blocks": [
+              { "id": "blk_001", "type": "text", "text": "ABC" },
+              { "id": "blk_002", "type": "image", "src": "https://cdn.example.com/a.png", "alt": "Alt 2" }
+            ]
+          },
+          "coalesceKey": "image-alt:blk_002",
+          "timestampMs": 250,
+          "selectionBefore": { "blockId": "blk_002", "field": "alt", "caretOffset": 3 },
+          "selectionAfter": { "blockId": "blk_002", "field": "alt", "caretOffset": 5 }
+        },
+        {
+          "op": "record",
+          "document": {
+            "schemaVersion": 1,
+            "id": "doc_hist_breaks",
+            "blocks": [
+              { "id": "blk_001", "type": "text", "text": "ABC" },
+              { "id": "blk_002", "type": "image", "src": "https://cdn.example.com/a.png", "alt": "Alt 23" }
+            ]
+          },
+          "coalesceKey": "image-alt:blk_002",
+          "timestampMs": 300,
+          "forceNewEntry": true,
+          "selectionBefore": { "blockId": "blk_002", "field": "alt", "caretOffset": 5 },
+          "selectionAfter": { "blockId": "blk_002", "field": "alt", "caretOffset": 6 }
+        },
+        { "op": "undo" },
+        {
+          "op": "record",
+          "document": {
+            "schemaVersion": 1,
+            "id": "doc_hist_breaks",
+            "blocks": [
+              { "id": "blk_001", "type": "text", "text": "ABC" },
+              { "id": "blk_002", "type": "image", "src": "https://cdn.example.com/a.png", "alt": "Alt 2" }
+            ]
+          },
+          "coalesceKey": "image-alt:blk_002",
+          "timestampMs": 320
+        },
+        {
+          "op": "record",
+          "document": {
+            "schemaVersion": 1,
+            "id": "doc_hist_breaks",
+            "blocks": [
+              { "id": "blk_001", "type": "text", "text": "ABC" },
+              { "id": "blk_002", "type": "image", "src": "https://cdn.example.com/a.png", "alt": "Alt 2X" }
+            ]
+          },
+          "coalesceKey": "image-alt:blk_002",
+          "timestampMs": 350,
+          "selectionBefore": { "blockId": "blk_002", "field": "alt", "caretOffset": 5 },
+          "selectionAfter": { "blockId": "blk_002", "field": "alt", "caretOffset": 6 }
+        },
+        { "op": "undo" }
+      ]
+    },
+    {
+      "name": "capacity-eviction-and-config-update",
+      "maxEntries": 2,
+      "coalesceMs": 0,
+      "initialDocument": {
+        "schemaVersion": 1,
+        "id": "doc_hist_cap",
+        "blocks": [
+          { "id": "blk_001", "type": "text", "text": "v0" }
+        ]
+      },
+      "steps": [
+        {
+          "op": "record",
+          "document": {
+            "schemaVersion": 1,
+            "id": "doc_hist_cap",
+            "blocks": [{ "id": "blk_001", "type": "text", "text": "v1" }]
+          },
+          "timestampMs": 10
+        },
+        {
+          "op": "record",
+          "document": {
+            "schemaVersion": 1,
+            "id": "doc_hist_cap",
+            "blocks": [{ "id": "blk_001", "type": "text", "text": "v2" }]
+          },
+          "timestampMs": 20
+        },
+        {
+          "op": "record",
+          "document": {
+            "schemaVersion": 1,
+            "id": "doc_hist_cap",
+            "blocks": [{ "id": "blk_001", "type": "text", "text": "v3" }]
+          },
+          "timestampMs": 30
+        },
+        { "op": "updateConfig", "maxEntries": 1, "coalesceMs": 500 },
+        { "op": "undo" },
+        { "op": "undo" },
+        { "op": "redo" }
+      ]
+    },
+    {
+      "name": "replace-present-and-clear",
+      "initialDocument": {
+        "schemaVersion": 1,
+        "id": "doc_hist_amend",
+        "blocks": []
+      },
+      "steps": [
+        {
+          "op": "record",
+          "document": {
+            "schemaVersion": 1,
+            "id": "doc_hist_amend",
+            "blocks": [
+              { "id": "blk_001", "type": "image", "src": "", "alt": "" }
+            ]
+          },
+          "coalesceKey": "paste-upload:blk_001",
+          "timestampMs": 100,
+          "selectionBefore": null,
+          "selectionAfter": { "blockId": "blk_001", "field": "block", "caretOffset": null }
+        },
+        {
+          "op": "replacePresent",
+          "document": {
+            "schemaVersion": 1,
+            "id": "doc_hist_amend",
+            "blocks": [
+              { "id": "blk_001", "type": "image", "src": "https://cdn.example.com/pasted.png", "alt": "pasted" }
+            ]
+          },
+          "coalesceKey": null
+        },
+        { "op": "undo" },
+        { "op": "redo" },
+        { "op": "clear" },
+        { "op": "undo" }
+      ]
+    }
+  ]
+}

@@ -4,19 +4,12 @@ export const HEADING_LEVELS = [1, 2, 3] as const;
 export type HeadingLevel = (typeof HEADING_LEVELS)[number];
 
 export const TEXT_BLOCK_VARIANTS = [
-  'title',
   'heading1',
   'heading2',
   'heading3',
   'text',
 ] as const;
 export type TextBlockVariant = (typeof TEXT_BLOCK_VARIANTS)[number];
-
-export interface TitleBlock {
-  readonly id: string;
-  readonly type: 'title';
-  readonly text: string;
-}
 
 export interface HeadingBlock {
   readonly id: string;
@@ -45,7 +38,7 @@ export interface UpdateImageBlockPatch {
   readonly caption?: string;
 }
 
-export type TextLikeBlock = TitleBlock | HeadingBlock | TextBlock;
+export type TextLikeBlock = HeadingBlock | TextBlock;
 export type EditorBlock = TextLikeBlock | ImageBlock;
 
 export interface DocumentEnvelopeV1 {
@@ -58,6 +51,44 @@ export interface SerializeDocumentOptions {
   readonly pretty?: boolean;
 }
 
+export interface InsertBlocksResult {
+  readonly document: DocumentEnvelopeV1;
+  readonly insertedBlockIds: readonly string[];
+}
+
+export interface DuplicateBlockResult {
+  readonly document: DocumentEnvelopeV1;
+  readonly duplicatedBlockId: string;
+}
+
+export type PasteTarget =
+  | {
+      readonly kind: 'empty';
+      readonly index?: number;
+    }
+  | {
+      readonly kind: 'block';
+      readonly blockId: string;
+    }
+  | {
+      readonly kind: 'text';
+      readonly blockId: string;
+      readonly selectionStart: number;
+      readonly selectionEnd: number;
+    };
+
+export interface PasteBlocksOptions {
+  readonly preserveSingleBlockType?: boolean;
+}
+
+export interface PasteBlocksResult {
+  readonly document: DocumentEnvelopeV1;
+  readonly focusBlockId: string | null;
+  readonly caretOffset: number | null;
+  readonly insertedBlockIds: readonly string[];
+  readonly pastedBlockIds: readonly (string | null)[];
+}
+
 export class DocumentValidationError extends Error {
   constructor(message: string) {
     super(message);
@@ -66,7 +97,6 @@ export class DocumentValidationError extends Error {
 }
 
 const ENVELOPE_ALLOWED_KEYS = new Set(['schemaVersion', 'id', 'blocks']);
-const TITLE_ALLOWED_KEYS = new Set(['id', 'type', 'text']);
 const HEADING_ALLOWED_KEYS = new Set(['id', 'type', 'level', 'text']);
 const TEXT_ALLOWED_KEYS = new Set(['id', 'type', 'text']);
 const IMAGE_ALLOWED_KEYS = new Set(['id', 'type', 'src', 'alt', 'caption']);
@@ -122,7 +152,7 @@ function assertIndexInRange(index: number, min: number, max: number, label: stri
 }
 
 export function isTextBlock(block: EditorBlock): block is TextLikeBlock {
-  return block.type === 'title' || block.type === 'heading' || block.type === 'text';
+  return block.type === 'heading' || block.type === 'text';
 }
 
 export function isImageBlock(block: EditorBlock): block is ImageBlock {
@@ -131,8 +161,6 @@ export function isImageBlock(block: EditorBlock): block is ImageBlock {
 
 export function getTextBlockVariant(block: TextLikeBlock): TextBlockVariant {
   switch (block.type) {
-    case 'title':
-      return 'title';
     case 'heading':
       switch (block.level) {
         case 1:
@@ -145,16 +173,6 @@ export function getTextBlockVariant(block: TextLikeBlock): TextBlockVariant {
     case 'text':
       return 'text';
   }
-}
-
-export function createTitleBlock(id: string, text = ''): TitleBlock {
-  const validId = assertNonEmptyString(id, 'block.id');
-  const validText = assertString(text, 'block.text');
-  return Object.freeze({
-    id: validId,
-    type: 'title',
-    text: validText,
-  });
 }
 
 export function createHeadingBlock(
@@ -217,8 +235,6 @@ export function createBlockFromVariant(
   text = '',
 ): TextLikeBlock {
   switch (variant) {
-    case 'title':
-      return createTitleBlock(id, text);
     case 'heading1':
       return createHeadingBlock(id, 1, text);
     case 'heading2':
@@ -242,7 +258,7 @@ export function convertTextBlockVariant(
   return createBlockFromVariant(block.id, targetVariant, block.text);
 }
 
-function parseBlock(value: unknown, index: number): EditorBlock {
+export function parseBlock(value: unknown, index: number): EditorBlock {
   const context = `blocks[${index}]`;
   if (!isPlainObject(value)) {
     throw new DocumentValidationError(`"${context}" must be an object.`);
@@ -252,11 +268,6 @@ function parseBlock(value: unknown, index: number): EditorBlock {
   const id = assertNonEmptyString(value['id'], `${context}.id`);
 
   switch (rawType) {
-    case 'title': {
-      assertAllowedKeys(value, TITLE_ALLOWED_KEYS, context);
-      const text = assertString(value['text'], `${context}.text`);
-      return Object.freeze({ id, type: 'title', text });
-    }
     case 'heading': {
       assertAllowedKeys(value, HEADING_ALLOWED_KEYS, context);
       const level = assertHeadingLevel(value['level'], `${context}.level`);
@@ -308,6 +319,399 @@ export function generateNextBlockId(doc: DocumentEnvelopeV1): string {
     }
     counter += 1;
   }
+}
+
+export function cloneBlockWithId(block: EditorBlock, nextId: string): EditorBlock {
+  const validId = assertNonEmptyString(nextId, 'block.id');
+  switch (block.type) {
+    case 'heading':
+      return createHeadingBlock(validId, block.level, block.text);
+    case 'text':
+      return createTextBlock(validId, block.text);
+    case 'image':
+      return createImageBlock(validId, block.src, block.alt, block.caption);
+  }
+}
+
+function allocateNextBlockId(existingIds: Set<string>): string {
+  let counter = existingIds.size + 1;
+  while (true) {
+    const candidate = `blk_${String(counter).padStart(3, '0')}`;
+    if (!existingIds.has(candidate)) {
+      existingIds.add(candidate);
+      return candidate;
+    }
+    counter += 1;
+  }
+}
+
+export function insertBlocks(
+  doc: DocumentEnvelopeV1,
+  blocks: readonly EditorBlock[],
+  index?: number,
+): InsertBlocksResult {
+  const validatedDoc = parseDocument(doc);
+  const targetIndex = index ?? validatedDoc.blocks.length;
+  assertIndexInRange(targetIndex, 0, validatedDoc.blocks.length, 'index');
+
+  if (blocks.length === 0) {
+    return Object.freeze({
+      document: validatedDoc,
+      insertedBlockIds: Object.freeze([]),
+    });
+  }
+
+  const existingIds = new Set(validatedDoc.blocks.map((item) => item.id));
+  const assignedBlocks: EditorBlock[] = [];
+  const insertedBlockIds: string[] = [];
+
+  for (let i = 0; i < blocks.length; i += 1) {
+    const validatedBlock = parseBlock(blocks[i], i);
+    const freshId = allocateNextBlockId(existingIds);
+    assignedBlocks.push(cloneBlockWithId(validatedBlock, freshId));
+    insertedBlockIds.push(freshId);
+  }
+
+  const nextBlocks = [
+    ...validatedDoc.blocks.slice(0, targetIndex),
+    ...assignedBlocks,
+    ...validatedDoc.blocks.slice(targetIndex),
+  ];
+
+  const nextDoc = Object.freeze({
+    schemaVersion: validatedDoc.schemaVersion,
+    id: validatedDoc.id,
+    blocks: Object.freeze(nextBlocks),
+  });
+
+  return Object.freeze({
+    document: nextDoc,
+    insertedBlockIds: Object.freeze(insertedBlockIds),
+  });
+}
+
+export function duplicateBlock(
+  doc: DocumentEnvelopeV1,
+  blockId: string,
+): DuplicateBlockResult {
+  const validatedDoc = parseDocument(doc);
+  const targetIndex = validatedDoc.blocks.findIndex((item) => item.id === blockId);
+  if (targetIndex === -1) {
+    throw new DocumentValidationError(`Block "${blockId}" not found.`);
+  }
+  const source = validatedDoc.blocks[targetIndex]!;
+  const inserted = insertBlocks(validatedDoc, [source], targetIndex + 1);
+  return Object.freeze({
+    document: inserted.document,
+    duplicatedBlockId: inserted.insertedBlockIds[0]!,
+  });
+}
+
+export function pasteBlocksAtSelection(
+  doc: DocumentEnvelopeV1,
+  target: PasteTarget,
+  pastedBlocks: readonly EditorBlock[],
+  options?: PasteBlocksOptions,
+): PasteBlocksResult {
+  const validatedDoc = parseDocument(doc);
+  const validatedPasted = pastedBlocks.map((item, idx) => parseBlock(item, idx));
+  const preserveSingleBlockType = options?.preserveSingleBlockType ?? false;
+
+  if (validatedPasted.length === 0) {
+    return Object.freeze({
+      document: validatedDoc,
+      focusBlockId: target.kind === 'empty' ? null : target.blockId,
+      caretOffset: target.kind === 'text' ? target.selectionStart : null,
+      insertedBlockIds: Object.freeze([]),
+      pastedBlockIds: Object.freeze([]),
+    });
+  }
+
+  if (target.kind === 'empty') {
+    const targetIndex =
+      target.index ?? (validatedDoc.blocks.length === 0 ? 0 : validatedDoc.blocks.length);
+    const inserted = insertBlocks(validatedDoc, validatedPasted, targetIndex);
+    const focusBlockId =
+      inserted.insertedBlockIds[inserted.insertedBlockIds.length - 1] ?? null;
+    const focusBlock = focusBlockId
+      ? inserted.document.blocks.find((item) => item.id === focusBlockId)
+      : undefined;
+    return Object.freeze({
+      document: inserted.document,
+      focusBlockId,
+      caretOffset:
+        focusBlock && isTextBlock(focusBlock) ? focusBlock.text.length : null,
+      insertedBlockIds: inserted.insertedBlockIds,
+      pastedBlockIds: inserted.insertedBlockIds,
+    });
+  }
+
+  if (target.kind === 'block') {
+    const targetIndex = validatedDoc.blocks.findIndex((item) => item.id === target.blockId);
+    if (targetIndex === -1) {
+      throw new DocumentValidationError(`Block "${target.blockId}" not found.`);
+    }
+    const inserted = insertBlocks(validatedDoc, validatedPasted, targetIndex + 1);
+    const focusBlockId =
+      inserted.insertedBlockIds[inserted.insertedBlockIds.length - 1] ?? null;
+    const focusBlock = focusBlockId
+      ? inserted.document.blocks.find((item) => item.id === focusBlockId)
+      : undefined;
+    return Object.freeze({
+      document: inserted.document,
+      focusBlockId,
+      caretOffset:
+        focusBlock && isTextBlock(focusBlock) ? focusBlock.text.length : null,
+      insertedBlockIds: inserted.insertedBlockIds,
+      pastedBlockIds: inserted.insertedBlockIds,
+    });
+  }
+
+  const targetIndex = validatedDoc.blocks.findIndex((item) => item.id === target.blockId);
+  if (targetIndex === -1) {
+    throw new DocumentValidationError(`Block "${target.blockId}" not found.`);
+  }
+  const existing = validatedDoc.blocks[targetIndex]!;
+  if (!isTextBlock(existing)) {
+    throw new DocumentValidationError(`Block "${target.blockId}" is not a text-type block.`);
+  }
+
+  const textLen = existing.text.length;
+  const start = Math.max(0, Math.min(target.selectionStart, textLen));
+  const end = Math.max(start, Math.min(target.selectionEnd, textLen));
+  const before = existing.text.slice(0, start);
+  const after = existing.text.slice(end);
+  const firstPasted = validatedPasted[0]!;
+
+  // Single plain-text block pasted inline (not a preserved structural block)
+  if (
+    validatedPasted.length === 1 &&
+    firstPasted.type === 'text' &&
+    !preserveSingleBlockType
+  ) {
+    if (existing.type === 'heading' && firstPasted.text.includes('\n')) {
+      const newlineIndex = firstPasted.text.indexOf('\n');
+      const firstLine = firstPasted.text.slice(0, newlineIndex);
+      const rest = firstPasted.text.slice(newlineIndex + 1);
+      const updatedDoc = updateTextBlockContent(
+        validatedDoc,
+        existing.id,
+        `${before}${firstLine}`,
+      );
+      const inserted = insertBlocks(
+        updatedDoc,
+        [createTextBlock('paste_trailing', `${rest}${after}`)],
+        targetIndex + 1,
+      );
+      return Object.freeze({
+        document: inserted.document,
+        focusBlockId: inserted.insertedBlockIds[0]!,
+        caretOffset: rest.length,
+        insertedBlockIds: inserted.insertedBlockIds,
+        pastedBlockIds: Object.freeze([existing.id]),
+      });
+    }
+
+    const mergedText = `${before}${firstPasted.text}${after}`;
+    const updatedDoc = updateTextBlockContent(validatedDoc, existing.id, mergedText);
+    return Object.freeze({
+      document: updatedDoc,
+      focusBlockId: existing.id,
+      caretOffset: before.length + firstPasted.text.length,
+      insertedBlockIds: Object.freeze([]),
+      pastedBlockIds: Object.freeze([existing.id]),
+    });
+  }
+
+  // Replacing an empty (or fully selected) text block in place
+  if (before.length === 0 && after.length === 0) {
+    const withoutTarget = removeBlock(validatedDoc, existing.id);
+    const inserted = insertBlocks(withoutTarget, validatedPasted, targetIndex);
+    const focusBlockId =
+      inserted.insertedBlockIds[inserted.insertedBlockIds.length - 1] ?? null;
+    const focusBlock = focusBlockId
+      ? inserted.document.blocks.find((item) => item.id === focusBlockId)
+      : undefined;
+    return Object.freeze({
+      document: inserted.document,
+      focusBlockId,
+      caretOffset:
+        focusBlock && isTextBlock(focusBlock) ? focusBlock.text.length : null,
+      insertedBlockIds: inserted.insertedBlockIds,
+      pastedBlockIds: inserted.insertedBlockIds,
+    });
+  }
+
+  // Caret at start (before is empty, after is non-empty)
+  if (before.length === 0) {
+    const lastPasted = validatedPasted[validatedPasted.length - 1]!;
+    if (
+      !preserveSingleBlockType &&
+      existing.type === 'text' &&
+      lastPasted.type === 'text'
+    ) {
+      const mergedLast = createTextBlock(
+        lastPasted.id,
+        `${lastPasted.text}${after}`,
+      );
+      const combined = [...validatedPasted.slice(0, -1), mergedLast];
+      const withoutTarget = removeBlock(validatedDoc, existing.id);
+      const inserted = insertBlocks(withoutTarget, combined, targetIndex);
+      const focusBlockId =
+        inserted.insertedBlockIds[inserted.insertedBlockIds.length - 1] ?? null;
+      return Object.freeze({
+        document: inserted.document,
+        focusBlockId,
+        caretOffset: lastPasted.text.length,
+        insertedBlockIds: inserted.insertedBlockIds,
+        pastedBlockIds: inserted.insertedBlockIds,
+      });
+    }
+
+    const updatedDoc = updateTextBlockContent(validatedDoc, existing.id, after);
+    const inserted = insertBlocks(updatedDoc, validatedPasted, targetIndex);
+    const focusBlockId =
+      inserted.insertedBlockIds[inserted.insertedBlockIds.length - 1] ?? null;
+    const focusBlock = focusBlockId
+      ? inserted.document.blocks.find((item) => item.id === focusBlockId)
+      : undefined;
+    return Object.freeze({
+      document: inserted.document,
+      focusBlockId,
+      caretOffset:
+        focusBlock && isTextBlock(focusBlock) ? focusBlock.text.length : null,
+      insertedBlockIds: inserted.insertedBlockIds,
+      pastedBlockIds: inserted.insertedBlockIds,
+    });
+  }
+
+  // Caret at end (before is non-empty, after is empty)
+  if (after.length === 0) {
+    if (
+      !preserveSingleBlockType &&
+      existing.type === 'text' &&
+      firstPasted.type === 'text'
+    ) {
+      const updatedDoc = updateTextBlockContent(
+        validatedDoc,
+        existing.id,
+        `${before}${firstPasted.text}`,
+      );
+      const remaining = validatedPasted.slice(1);
+      const inserted = insertBlocks(updatedDoc, remaining, targetIndex + 1);
+      const focusBlockId =
+        inserted.insertedBlockIds[inserted.insertedBlockIds.length - 1] ??
+        existing.id;
+      const focusBlock = inserted.document.blocks.find(
+        (item) => item.id === focusBlockId,
+      );
+      return Object.freeze({
+        document: inserted.document,
+        focusBlockId,
+        caretOffset:
+          focusBlock && isTextBlock(focusBlock) ? focusBlock.text.length : null,
+        insertedBlockIds: inserted.insertedBlockIds,
+        pastedBlockIds: Object.freeze([existing.id, ...inserted.insertedBlockIds]),
+      });
+    }
+
+    const updatedDoc = updateTextBlockContent(validatedDoc, existing.id, before);
+    const inserted = insertBlocks(updatedDoc, validatedPasted, targetIndex + 1);
+    const focusBlockId =
+      inserted.insertedBlockIds[inserted.insertedBlockIds.length - 1] ?? null;
+    const focusBlock = focusBlockId
+      ? inserted.document.blocks.find((item) => item.id === focusBlockId)
+      : undefined;
+    return Object.freeze({
+      document: inserted.document,
+      focusBlockId,
+      caretOffset:
+        focusBlock && isTextBlock(focusBlock) ? focusBlock.text.length : null,
+      insertedBlockIds: inserted.insertedBlockIds,
+      pastedBlockIds: inserted.insertedBlockIds,
+    });
+  }
+
+  // Caret strictly in middle (both before and after are non-empty)
+  if (
+    !preserveSingleBlockType &&
+    existing.type === 'text' &&
+    firstPasted.type === 'text'
+  ) {
+    const updatedDoc = updateTextBlockContent(
+      validatedDoc,
+      existing.id,
+      `${before}${firstPasted.text}`,
+    );
+    const remaining = validatedPasted.slice(1);
+    const lastRemaining = remaining[remaining.length - 1];
+    if (lastRemaining && lastRemaining.type === 'text') {
+      const mergedLast = createTextBlock(
+        lastRemaining.id,
+        `${lastRemaining.text}${after}`,
+      );
+      const toInsert = [...remaining.slice(0, -1), mergedLast];
+      const inserted = insertBlocks(updatedDoc, toInsert, targetIndex + 1);
+      const focusBlockId =
+        inserted.insertedBlockIds[inserted.insertedBlockIds.length - 1] ??
+        existing.id;
+      return Object.freeze({
+        document: inserted.document,
+        focusBlockId,
+        caretOffset: lastRemaining.text.length,
+        insertedBlockIds: inserted.insertedBlockIds,
+        pastedBlockIds: Object.freeze([existing.id, ...inserted.insertedBlockIds]),
+      });
+    }
+
+    const toInsert: EditorBlock[] = [
+      ...remaining,
+      createTextBlock('paste_trailing', after),
+    ];
+    const inserted = insertBlocks(updatedDoc, toInsert, targetIndex + 1);
+    const lastPastedInsertedIndex = remaining.length - 1;
+    const focusBlockId =
+      lastPastedInsertedIndex >= 0
+        ? (inserted.insertedBlockIds[lastPastedInsertedIndex] ?? existing.id)
+        : existing.id;
+    const focusBlock = inserted.document.blocks.find(
+      (item) => item.id === focusBlockId,
+    );
+    return Object.freeze({
+      document: inserted.document,
+      focusBlockId,
+      caretOffset:
+        focusBlock && isTextBlock(focusBlock) ? focusBlock.text.length : null,
+      insertedBlockIds: inserted.insertedBlockIds,
+      pastedBlockIds: Object.freeze([
+        existing.id,
+        ...inserted.insertedBlockIds.slice(0, remaining.length),
+      ]),
+    });
+  }
+
+  // Structural split mid-paragraph
+  const updatedDoc = updateTextBlockContent(validatedDoc, existing.id, before);
+  const toInsert: EditorBlock[] = [
+    ...validatedPasted,
+    createTextBlock('paste_trailing', after),
+  ];
+  const inserted = insertBlocks(updatedDoc, toInsert, targetIndex + 1);
+  const focusBlockId =
+    inserted.insertedBlockIds[validatedPasted.length - 1] ?? existing.id;
+  const focusBlock = inserted.document.blocks.find(
+    (item) => item.id === focusBlockId,
+  );
+  return Object.freeze({
+    document: inserted.document,
+    focusBlockId,
+    caretOffset:
+      focusBlock && isTextBlock(focusBlock) ? focusBlock.text.length : null,
+    insertedBlockIds: inserted.insertedBlockIds,
+    pastedBlockIds: Object.freeze(
+      inserted.insertedBlockIds.slice(0, validatedPasted.length),
+    ),
+  });
 }
 
 export function insertBlock(
@@ -528,14 +932,8 @@ export function deserializeDocument(json: string): DocumentEnvelopeV1 {
   return parseDocument(parsed);
 }
 
-function toCanonicalBlockObject(block: EditorBlock): EditorBlock {
+export function toCanonicalBlockObject(block: EditorBlock): EditorBlock {
   switch (block.type) {
-    case 'title':
-      return {
-        id: block.id,
-        type: 'title',
-        text: block.text,
-      };
     case 'heading':
       return {
         id: block.id,

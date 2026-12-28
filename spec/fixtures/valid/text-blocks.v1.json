@@ -4,13 +4,14 @@
   "blocks": [
     {
       "id": "blk_001",
-      "type": "title",
+      "type": "heading",
+      "level": 1,
       "text": "Getting Started with d-editor"
     },
     {
       "id": "blk_002",
       "type": "heading",
-      "level": 1,
+      "level": 2,
       "text": "Overview"
     },
     {

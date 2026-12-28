@@ -33,12 +33,27 @@ class EditorSandboxShell extends StatefulWidget {
 class _EditorSandboxShellState extends State<EditorSandboxShell> {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   final TextEditingController _idController = TextEditingController();
+  final DEditorHistoryController _historyController =
+      DEditorHistoryController();
 
   late SandboxMode _mode;
   DocumentEnvelopeV1? _baseline;
   DocumentEnvelopeV1? _document;
   String? _loadError;
   String? _validationError;
+  String? _clipboardFeedback;
+
+  late final DEditorClipboardConfig _sandboxClipboardConfig =
+      DEditorClipboardConfig(
+        onPasteFeedback: (message) {
+          if (!mounted) {
+            return;
+          }
+          setState(() {
+            _clipboardFeedback = message;
+          });
+        },
+      );
 
   late final DEditorImageConfig _sandboxImageConfig = DEditorImageConfig(
     maxSizeBytes: 15 * 1024 * 1024,
@@ -109,6 +124,7 @@ class _EditorSandboxShellState extends State<EditorSandboxShell> {
 
   @override
   void dispose() {
+    _historyController.dispose();
     _idController.dispose();
     super.dispose();
   }
@@ -262,6 +278,45 @@ class _EditorSandboxShellState extends State<EditorSandboxShell> {
                         });
                       },
                     ),
+                    if (_mode == SandboxMode.edit)
+                      ListenableBuilder(
+                        listenable: _historyController,
+                        builder: (context, _) {
+                          return Wrap(
+                            spacing: 6,
+                            children: <Widget>[
+                              OutlinedButton.icon(
+                                key: const ValueKey<String>(
+                                  'sandbox-undo-button',
+                                ),
+                                onPressed: _historyController.canUndo
+                                    ? _historyController.undo
+                                    : null,
+                                icon: const Icon(Icons.undo, size: 16),
+                                label: Text(
+                                  _historyController.undoDepth > 0
+                                      ? 'Undo (${_historyController.undoDepth})'
+                                      : 'Undo',
+                                ),
+                              ),
+                              OutlinedButton.icon(
+                                key: const ValueKey<String>(
+                                  'sandbox-redo-button',
+                                ),
+                                onPressed: _historyController.canRedo
+                                    ? _historyController.redo
+                                    : null,
+                                icon: const Icon(Icons.redo, size: 16),
+                                label: Text(
+                                  _historyController.redoDepth > 0
+                                      ? 'Redo (${_historyController.redoDepth})'
+                                      : 'Redo',
+                                ),
+                              ),
+                            ],
+                          );
+                        },
+                      ),
                     TextButton(
                       onPressed: _resetFixture,
                       child: const Text('Reset Fixture'),
@@ -286,6 +341,11 @@ class _EditorSandboxShellState extends State<EditorSandboxShell> {
                     Text('schemaVersion: ${doc.schemaVersion}'),
                     Text('id: ${doc.id}'),
                     Text('blocks: ${doc.blocks.length}'),
+                    if (_clipboardFeedback != null)
+                      Text(
+                        'clipboard: $_clipboardFeedback',
+                        style: TextStyle(color: theme.colorScheme.primary),
+                      ),
                   ],
                 ),
                 const SizedBox(height: 16),
@@ -296,6 +356,8 @@ class _EditorSandboxShellState extends State<EditorSandboxShell> {
                         ? DEditorView(
                             document: doc,
                             imageConfig: _sandboxImageConfig,
+                            clipboardConfig: _sandboxClipboardConfig,
+                            historyController: _historyController,
                             onChanged: _handleDocumentChanged,
                           )
                         : DEditorViewer(

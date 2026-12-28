@@ -18,9 +18,8 @@ All blocks in the Text Family share `id` and `text` and can be freely converted 
 
 | Component | Wire `type` | Canonical JSON Shape | Edit Mode (`DEditor` / `DEditorView`) | Read-Only Mode (`DEditorViewer`) | Status |
 | --- | --- | --- | --- | --- | --- |
-| **Title** | `"title"` | `{ "id", "type": "title", "text" }` | Content-only bold title input; floating top-left menu bar with type switcher, Up/Down, Remove | Semantic `<h1>` (Web) / header `Text` (Flutter), title typography, zero controls | Built (`v1`) |
-| **Heading (1, 2, 3)** | `"heading"` | `{ "id", "type": "heading", "level": 1 \| 2 \| 3, "text" }` | Content-only heading input styled by level (`H1`/`H2`/`H3`); floating top-left menu bar switches between `Title`, `H1`, `H2`, `H3`, `Plain text`, plus Up/Down, Remove | Semantic `<h2>` / `<h3>` / `<h4>` (Web) / header `Text` (Flutter) scaled by level, zero controls | Built (`v1`) |
-| **Plain text** | `"text"` | `{ "id", "type": "text", "text" }` | Content-only multi-line plain text input (auto-sizing on Web, multi-line `TextField` on Flutter); floating top-left menu bar with type switcher, Up/Down, Remove | Semantic `<p>` preserving `\n` (`white-space: pre-wrap`) / `Text` (Flutter), zero controls | Built (`v1`) |
+| **Heading (1, 2, 3)** | `"heading"` | `{ "id", "type": "heading", "level": 1 \| 2 \| 3, "text" }` | Content-only heading input styled by level (`H1`/`H2`/`H3`); hover-revealed left 6-dot drag handle and right delete icon; floating top-left menu bar switches between `H1`, `H2`, `H3`, `Plain text`, plus compact `⋯` menu (`Copy`, `Cut`, `Duplicate`) | Semantic `<h1>` / `<h2>` / `<h3>` (Web) / header `Text` (Flutter) scaled by level, zero controls | Built (`v1`) |
+| **Plain text** | `"text"` | `{ "id", "type": "text", "text" }` | Content-only multi-line plain text input (auto-sizing on Web, multi-line `TextField` on Flutter); hover-revealed left 6-dot drag handle and right delete icon; floating top-left menu bar with type switcher and compact `⋯` menu (`Copy`, `Cut`, `Duplicate`) | Semantic `<p>` preserving `\n` (`white-space: pre-wrap`) / `Text` (Flutter), zero controls | Built (`v1`) |
 
 **Shared valid fixtures**:
 - `spec/fixtures/valid/empty-document.v1.json`
@@ -37,13 +36,37 @@ All blocks in the Text Family share `id` and `text` and can be freely converted 
 
 | Component | Wire `type` | Canonical JSON Shape | Edit Mode (`DEditor` / `DEditorView`) | Read-Only Mode (`DEditorViewer`) | Status |
 | --- | --- | --- | --- | --- | --- |
-| **Image** | `"image"` | `{ "id", "type": "image", "src", "alt", "caption"? }` | Upload-only via host-provided callbacks (`image.onUpload` on Web; `imageConfig.onPickImage` + `onUploadImage` on Flutter). Renders content-only image (plus caption when set) when unfocused, or a clean empty upload placeholder when `src` is empty. Focusing opens the top-left floating menu bar with Upload/Replace, Alt text input, Move Up/Down, and Remove, and reveals an inline borderless caption field beneath the image; shows local preview, progress, cancel, and error/retry strictly in transient UI state. | Semantic `<figure><img alt="..." /><figcaption>…</figcaption></figure>` (Web) / `Semantics(image: true)` + safe image widget + optional caption `Text` (Flutter) with URL scheme validation, graceful empty fallback, and zero editing controls | Built (`v1`) |
+| **Image** | `"image"` | `{ "id", "type": "image", "src", "alt", "caption"? }` | Upload-only via host-provided callbacks (`image.onUpload` on Web; `imageConfig.onPickImage` + `onUploadImage` on Flutter). Renders content-only image (plus caption when set) when unfocused, or a clean empty upload placeholder when `src` is empty, with a hover-revealed left 6-dot drag handle and right delete icon. Focusing opens the top-left floating menu bar with Upload/Replace, Alt text input, and compact `⋯` menu (`Copy`, `Cut`, `Duplicate`), and reveals an inline borderless caption field beneath the image; shows local preview, progress, cancel, and error/retry strictly in transient UI state. | Semantic `<figure><img alt="..." /><figcaption>…</figcaption></figure>` (Web) / `Semantics(image: true)` + safe image widget + optional caption `Text` (Flutter) with URL scheme validation, graceful empty fallback, and zero editing controls | Built (`v1`) |
 
 **Shared valid fixtures**:
 - `spec/fixtures/valid/image-blocks.v1.json`
 
 **Planned future upgrades for Image** (backwards-compatible optional fields):
 - Width/alignment presets, aspect ratio, and rounded-corner styling.
+
+---
+
+### Clipboard & Paste Behavior (Edit Mode)
+
+Both `DEditor` (Web) and `DEditorView` (Flutter) support lossless internal and external copy/paste through the pure-core clipboard codec (`parsePlainTextToBlocks`, `parseHtmlToBlocks`, `pasteBlocksAtSelection`):
+- **Internal Copy / Cut / Duplicate**: Compact `⋯` overflow menu inside each focused block's top-left floating menu bar plus keyboard shortcuts (`Cmd/Ctrl+C`, `Cmd/Ctrl+X`, `Cmd/Ctrl+D`). Writes canonical `ClipboardFragmentV1` JSON, semantic HTML (`data-d-editor-fragment`), and clean plain text.
+- **Plain-Text & Markdown Paste**: Automatically detects Markdown ATX headings (`#`–`######`, clamped to H1–H3) and paragraphs by default; `Cmd/Ctrl+Shift+V` forces plain-text-only paste.
+- **Rich HTML Paste**: Zero-DOM parser maps `<h1>`–`<h6>`, `<p>`, `<ul>`/`<ol>`, `<table>`, `<pre>`, `<blockquote>`, `<figure>/<figcaption>`, Google Docs wrappers, Microsoft Word `CF_HTML`, and `DEditorViewer` selections into canonical v1 blocks while stripping `<script>`, `<style>`, hidden nodes, XSS schemes, and 1×1 tracking pixels.
+- **Strictly Upload-Only Pasted Images**:
+  - Direct pasted screenshots / binary images (and Android/iOS keyboard `ContentInsertionConfiguration` images on Flutter) route through the host's existing upload callback (`image.onUpload` / `imageConfig.onUploadImage`) with concurrency limiting (`maxConcurrentImageUploads`, default `3`), local preview, progress, cancel, and retry UI.
+  - `data:image/...` URIs inside pasted HTML are decoded and uploaded through `onUpload` / `onUploadImage` (or skipped if upload is not configured).
+  - Remote `http(s)://` URLs inside pasted HTML are never hotlinked; they are re-uploaded only if the host supplies optional `clipboard.onImportImageUrl` / `clipboardConfig.onImportImageUrl`, and are otherwise stripped with status feedback.
+
+---
+
+### Undo/Redo History (Edit Mode)
+
+Both `DEditor` (Web) and `DEditorView` (Flutter) include deterministic document-level Undo/Redo powered by the pure-core history engine (`createDocumentHistory`, `recordHistoryChange`, `replaceHistoryPresent`, `commitHistoryBarrier`, `undoHistory`, `redoHistory`, `clearDocumentHistory`):
+- **Content-Only Canvas + Host Controls**: Undo/Redo adds zero persistent UI inside the editor canvas. Keyboard shortcuts (`Cmd/Ctrl+Z`, `Cmd/Ctrl+Shift+Z`, `Ctrl+Y`, plus browser `beforeinput` `historyUndo`/`historyRedo` on Web) work out of the box across text inputs, image `alt`/`caption` fields (including inside floating overlays), focused blocks, and the empty canvas. Hosts can mount their own Undo/Redo buttons via `ref` (`DEditorHandle`) + `history.onStateChange` on Web or `DEditorHistoryController` (`ChangeNotifier`) + `historyConfig` on Flutter.
+- **Coalescing & Atomicity**: Consecutive typing in the same block or image `alt`/`caption` field coalesces within a configurable window (`coalesceMs`, default `750ms`) and seals on block blur, block/field switches, structural edits (insert, remove, convert, reorder, duplicate, cut, paste, upload), and after Undo/Redo. Single pasted image placeholders amend in place when their upload completes so a single Undo removes the pasted image cleanly.
+- **Selection & Caret Restoration**: Stepping backward or forward restores the focused block, active field (`text`, `alt`, `caption`, or `block`), and caret offset.
+- **External Document Sync**: History resets automatically whenever `document.id` changes or when the host passes an external `document` that does not structurally match the editor's current present snapshot (e.g., resetting a document or loading another revision).
+- **Read-Only Guarantee**: `DEditorViewer` has zero history state and zero editing controls.
 
 ---
 
@@ -54,7 +77,7 @@ Components are scheduled to be built **one at a time**, starting minimal and upg
 ### 1. Image Carousel (`image_carousel`) — Next
 - **Simple v1 scope**:
   - Wire shape (draft): `{ "id", "type": "image_carousel", "items": [{ "id", "src", "alt" }] }`.
-  - **Edit Mode**: Displays the carousel preview content; focusing opens the top-left floating menu bar to add/remove/reorder slides and edit slide `src`/`alt`, plus Move Up/Down and Remove block actions.
+  - **Edit Mode**: Displays the carousel preview content with a hover-revealed left 6-dot drag handle and right delete icon; focusing opens the top-left floating menu bar to add/remove/reorder slides and edit slide `src`/`alt`.
   - **Read-Only Mode (`DEditorViewer`)**: Interactive read-only slide navigation (next/previous/indicators/swipe) without any editing controls.
 - **Later upgrades**:
   - Per-slide captions, aspect ratio presets, layout variants (strip / grid / slider), and upload integration.

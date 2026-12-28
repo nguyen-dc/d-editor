@@ -5,25 +5,27 @@ import {
   createHeadingBlock,
   createImageBlock,
   createTextBlock,
-  createTitleBlock,
   insertBlock,
 } from '../../src/core/index.js';
 import {
   DEditor,
   DEditorViewer,
+  decodeDataUriToImageFile,
   isHeicBytes,
   isHeicFile,
   isLikelyHeicSrc,
   isSafeImageSrc,
+  readBlocksFromWebClipboardData,
+  resetWebClipboardCache,
+  writeBlocksToWebClipboard,
 } from '../../src/ui/index.js';
 
 function buildSampleTextDocument() {
   let doc = createEmptyDocument('doc_ssr_text');
-  doc = insertBlock(doc, createTitleBlock('blk_001', 'Sample Title'));
-  doc = insertBlock(doc, createHeadingBlock('blk_002', 1, 'Heading One'));
-  doc = insertBlock(doc, createHeadingBlock('blk_003', 2, 'Heading Two'));
-  doc = insertBlock(doc, createHeadingBlock('blk_004', 3, 'Heading Three'));
-  doc = insertBlock(doc, createTextBlock('blk_005', 'Plain line 1\nPlain line 2'));
+  doc = insertBlock(doc, createHeadingBlock('blk_001', 1, 'Heading One'));
+  doc = insertBlock(doc, createHeadingBlock('blk_002', 2, 'Heading Two'));
+  doc = insertBlock(doc, createHeadingBlock('blk_003', 3, 'Heading Three'));
+  doc = insertBlock(doc, createTextBlock('blk_004', 'Plain line 1\nPlain line 2'));
   return doc;
 }
 
@@ -49,11 +51,12 @@ describe('DEditor (edit mode) SSR safety', () => {
       <DEditor document={doc} onChange={() => {}} className="editor-shell" />,
     );
 
-    expect(html).toContain('data-block-count="5"');
+    expect(html).toContain('data-block-count="4"');
     expect(html).toContain('gap:14px');
+    expect(html).toContain('padding-block:24px');
     expect(html).toContain('data-d-editor-insert-slot="0"');
-    expect(html).toContain('data-d-editor-insert-slot="3"');
-    expect(html).toContain('data-d-editor-insert-slot="5"');
+    expect(html).toContain('data-d-editor-insert-slot="2"');
+    expect(html).toContain('data-d-editor-insert-slot="4"');
     expect(html).toContain('data-d-editor-insert-compact="true"');
     expect(html).toContain('position:absolute');
     expect(html).toContain('height:0');
@@ -62,15 +65,43 @@ describe('DEditor (edit mode) SSR safety', () => {
     expect(html).toContain('@media (hover: hover)');
     expect(html).toContain('@media (hover: none)');
     expect(html).toContain('data-d-editor-text-input="blk_001"');
-    expect(html).toContain('Sample Title');
+    expect(html).toContain('enterKeyHint="next"');
+    expect(html).toContain('outline:none');
+    expect(html).toContain('data-d-editor-drag-handle="blk_001"');
+    expect(html).toContain('data-d-editor-drag-handle="blk_004"');
+    expect(html).toContain(
+      '[data-d-editor] [data-d-editor-drag-handle]:not(:disabled):focus-visible',
+    );
+    expect(html).not.toContain(
+      '[data-d-editor-block-wrapper]:has([data-d-editor-drag-handle]:focus-visible)',
+    );
+    expect(html).toContain('data-d-editor-drag-dots=""');
+    expect(html).toContain('aria-label="Drag to reorder Heading 1"');
+    expect(html).toContain('data-d-editor-remove="blk_001"');
+    expect(html).toContain('data-d-editor-remove="blk_004"');
+    expect(html).toContain('data-d-editor-remove-icon=""');
+    expect(html).toContain('aria-label="Remove Heading 1"');
+    expect(html).toContain(
+      '[data-d-editor] [data-d-editor-block-wrapper]:hover [data-d-editor-drag-handle]:not(:disabled)',
+    );
+    expect(html).toContain(
+      '[data-d-editor] [data-d-editor-block-wrapper]:hover [data-d-editor-remove]:not(:disabled)',
+    );
+    expect(html).toContain('touch-action: none');
+    expect(html).toContain('-webkit-user-select: none');
+    expect(html).not.toContain('Move up');
+    expect(html).not.toContain('Move down');
+    expect(html).not.toContain('>Remove</button>');
+    expect(html).toContain('data-d-editor-status=""');
     expect(html).toContain('Heading One');
     expect(html).toContain('Heading Two');
     expect(html).toContain('Heading Three');
     expect(html).toContain('Plain line 1');
 
-    // Floating menu bars must remain hidden while no block is focused
+    // Floating menu bars and overflow menus must remain hidden while no block is focused
     expect(html).not.toContain('data-d-editor-floating-menu=');
     expect(html).not.toContain('data-d-editor-type-select=');
+    expect(html).not.toContain('data-d-editor-overflow-trigger=');
   });
 
   it('renders populated and empty image blocks cleanly in SSR without showing floating menus', () => {
@@ -95,6 +126,12 @@ describe('DEditor (edit mode) SSR safety', () => {
     );
 
     expect(html).toContain('data-block-type="image"');
+    expect(html).toContain('data-d-editor-drag-handle="blk_img_1"');
+    expect(html).toContain('data-d-editor-drag-handle="blk_img_2"');
+    expect(html).toContain('aria-label="Drag to reorder Image"');
+    expect(html).toContain('data-d-editor-remove="blk_img_1"');
+    expect(html).toContain('data-d-editor-remove="blk_img_2"');
+    expect(html).toContain('aria-label="Remove Image"');
     expect(html).toContain('data-d-editor-image-preview="blk_img_1"');
     expect(html).toContain('src="https://cdn.example.com/photo.jpg"');
     expect(html).toContain('alt="Mountain view"');
@@ -119,31 +156,30 @@ describe('DEditorViewer (read-only mode) SSR safety', () => {
 
     expect(html).toContain('data-d-editor-viewer=""');
     expect(html).toContain('data-document-id="doc_ssr_text"');
-    expect(html).toContain('data-block-count="5"');
+    expect(html).toContain('data-block-count="4"');
     expect(html).toContain('class="viewer-shell"');
 
-    // Semantic read-only elements
+    // Semantic read-only elements: Heading 1 -> h1, Heading 2 -> h2, Heading 3 -> h3
     expect(html).toContain('<h1 ');
-    expect(html).toContain('data-block-type="title"');
-    expect(html).toContain('Sample Title</h1>');
-    expect(html).toContain('<h2 ');
     expect(html).toContain('data-heading-level="1"');
-    expect(html).toContain('Heading One</h2>');
-    expect(html).toContain('<h3 ');
+    expect(html).toContain('Heading One</h1>');
+    expect(html).toContain('<h2 ');
     expect(html).toContain('data-heading-level="2"');
-    expect(html).toContain('Heading Two</h3>');
-    expect(html).toContain('<h4 ');
+    expect(html).toContain('Heading Two</h2>');
+    expect(html).toContain('<h3 ');
     expect(html).toContain('data-heading-level="3"');
-    expect(html).toContain('Heading Three</h4>');
+    expect(html).toContain('Heading Three</h3>');
     expect(html).toContain('<p ');
     expect(html).toContain('data-block-type="text"');
     expect(html).toContain('Plain line 1\nPlain line 2</p>');
 
-    // Strictly read-only: zero interactive form/edit controls
+    // Strictly read-only: zero interactive form/edit controls, drag handles, or delete icons
     expect(html).not.toContain('<textarea');
     expect(html).not.toContain('<select');
     expect(html).not.toContain('<input');
     expect(html).not.toContain('<button');
+    expect(html).not.toContain('data-d-editor-drag-handle');
+    expect(html).not.toContain('data-d-editor-remove');
   });
 
   it('renders optional emptyMessage when document has zero blocks', () => {
@@ -246,5 +282,167 @@ describe('DEditorViewer (read-only mode) SSR safety', () => {
     expect(await isHeicFile(heicFileWithEmptyMime)).toBe(true);
     expect(await isHeicFile(heicFileByExtension)).toBe(true);
     expect(await isHeicFile(normalJpeg)).toBe(false);
+  });
+
+  it('writes and reads web clipboard payloads cleanly in headless Node', async () => {
+    resetWebClipboardCache();
+    const store = new Map<string, string>();
+    const fakeDataTransfer = {
+      setData: (type: string, value: string) => {
+        store.set(type, value);
+      },
+      getData: (type: string) => store.get(type) ?? '',
+    } as unknown as DataTransfer;
+
+    const heading = createHeadingBlock('blk_001', 2, 'Copied Section');
+    const ok = await writeBlocksToWebClipboard([heading], fakeDataTransfer);
+    expect(ok).toBe(true);
+
+    const parsed = readBlocksFromWebClipboardData(fakeDataTransfer);
+    expect(parsed?.preserveSingleBlockType).toBe(true);
+    expect(parsed?.blocks).toEqual([heading]);
+
+    // Plain-text-only bypass ignores the embedded fragment and Markdown
+    const plainOnly = readBlocksFromWebClipboardData(fakeDataTransfer, {
+      plainTextOnly: true,
+    });
+    expect(plainOnly?.preserveSingleBlockType).toBe(false);
+    expect(plainOnly?.blocks).toEqual([
+      { id: 'paste_1', type: 'text', text: 'Copied Section' },
+    ]);
+
+    // External Markdown paste via text/plain
+    resetWebClipboardCache();
+    const externalStore = new Map<string, string>([
+      ['text/plain', '# Hello\n\nBody text'],
+    ]);
+    const externalTransfer = {
+      getData: (type: string) => externalStore.get(type) ?? '',
+    } as unknown as DataTransfer;
+    const extParsed = readBlocksFromWebClipboardData(externalTransfer);
+    expect(extParsed?.detectedMarkdown).toBe(true);
+    expect(extParsed?.blocks).toEqual([
+      { id: 'paste_1', type: 'heading', level: 1, text: 'Hello' },
+      { id: 'paste_2', type: 'text', text: 'Body text' },
+    ]);
+  });
+
+  it('handles Phase 2 rich HTML paste, binary image paste, Markdown fallback, and data-URI decoding', () => {
+    resetWebClipboardCache();
+
+    // 1. Direct binary screenshot paste via DataTransfer.items
+    const screenshotBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const screenshotFile = new File([screenshotBytes], 'screenshot.png', {
+      type: 'image/png',
+    });
+    const imageTransfer = {
+      getData: (type: string) => (type === 'text/plain' ? 'screenshot.png' : ''),
+      items: [
+        {
+          kind: 'file',
+          type: 'image/png',
+          getAsFile: () => screenshotFile,
+        },
+      ],
+      files: [screenshotFile],
+    } as unknown as DataTransfer;
+
+    const imageParsed = readBlocksFromWebClipboardData(imageTransfer, {
+      allowDataUriImageUpload: true,
+    });
+    expect(imageParsed?.imageFiles).toEqual([screenshotFile]);
+    expect(imageParsed?.blocks).toEqual([]);
+
+    // 2. Rich HTML paste with strictly upload-only image stripping vs opt-in upload/import
+    const richHtml =
+      '<h2>Summary</h2><p>First note</p><img src="data:image/png;base64,iVBORw0KGgo=" alt="Inline"><figure><img src="https://cdn.example.com/pic.png" alt="Remote"><figcaption>Cap</figcaption></figure>';
+    const htmlTransfer = {
+      getData: (type: string) => (type === 'text/html' ? richHtml : 'Summary\nFirst note'),
+      items: [],
+      files: [],
+    } as unknown as DataTransfer;
+
+    const stripped = readBlocksFromWebClipboardData(htmlTransfer, {
+      allowDataUriImageUpload: false,
+      allowRemoteImageImport: false,
+    });
+    expect(stripped?.fromHtml).toBe(true);
+    expect(stripped?.blocks).toEqual([
+      { id: 'paste_1', type: 'heading', level: 2, text: 'Summary' },
+      { id: 'paste_2', type: 'text', text: 'First note' },
+    ]);
+    expect(stripped?.pendingImages).toEqual([]);
+    expect(stripped?.skippedImageCount).toBe(2);
+
+    const enabled = readBlocksFromWebClipboardData(htmlTransfer, {
+      allowDataUriImageUpload: true,
+      allowRemoteImageImport: true,
+    });
+    expect(enabled?.blocks.length).toBe(4);
+    expect(enabled?.blocks[2]).toEqual({
+      id: 'paste_3',
+      type: 'image',
+      src: '',
+      alt: 'Inline',
+    });
+    expect(enabled?.blocks[3]).toEqual({
+      id: 'paste_4',
+      type: 'image',
+      src: '',
+      alt: 'Remote',
+      caption: 'Cap',
+    });
+    expect(enabled?.pendingImages.length).toBe(2);
+    expect(enabled?.skippedImageCount).toBe(0);
+
+    // 3. Flat HTML wrapper (e.g. VS Code copy of Markdown) falls back to Markdown parser
+    const vsCodeTransfer = {
+      getData: (type: string) =>
+        type === 'text/html'
+          ? '<div style="color:#ccc"><div># Heading From Code</div><div>Body</div></div>'
+          : '# Heading From Code\n\nBody',
+      items: [],
+      files: [],
+    } as unknown as DataTransfer;
+    const mdFallback = readBlocksFromWebClipboardData(vsCodeTransfer);
+    expect(mdFallback?.detectedMarkdown).toBe(true);
+    expect(mdFallback?.blocks).toEqual([
+      { id: 'paste_1', type: 'heading', level: 1, text: 'Heading From Code' },
+      { id: 'paste_2', type: 'text', text: 'Body' },
+    ]);
+
+    // 4. Data URI decoding into File (rejects SVG)
+    const decodedFile = decodeDataUriToImageFile(
+      'data:image/png;base64,iVBORw0KGgo=',
+      'clip',
+    );
+    expect(decodedFile).not.toBeNull();
+    expect(decodedFile?.name).toBe('clip.png');
+    expect(decodedFile?.type).toBe('image/png');
+    expect(decodedFile?.size).toBeGreaterThan(0);
+    expect(
+      decodeDataUriToImageFile('data:image/svg+xml;base64,PHN2Zz48L3N2Zz4='),
+    ).toBeNull();
+  });
+
+  it('renders DEditor with history config cleanly in SSR and keeps canvas free of undo/redo buttons', () => {
+    expect(typeof globalThis.window).toBe('undefined');
+    const doc = buildSampleTextDocument();
+    const html = renderToString(
+      <DEditor
+        document={doc}
+        onChange={() => {}}
+        history={{ maxEntries: 50, coalesceMs: 500, onStateChange: () => {} }}
+      />,
+    );
+
+    expect(html).toContain('data-d-editor=""');
+    expect(html).toContain('tabindex="-1"');
+    expect(html).toContain('data-block-count="4"');
+    expect(html).not.toContain('>Undo<');
+    expect(html).not.toContain('>Redo<');
+
+    const disabledHtml = renderToString(<DEditor document={doc} />);
+    expect(disabledHtml).not.toContain('tabindex="-1"');
   });
 });

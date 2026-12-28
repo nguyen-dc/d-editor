@@ -1,32 +1,86 @@
 import {
+  forwardRef,
+  useCallback,
   useEffect,
   useId,
+  useImperativeHandle,
+  useLayoutEffect,
   useRef,
   useState,
   type ChangeEvent,
+  type ClipboardEvent,
   type CSSProperties,
   type FocusEvent,
   type KeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactElement,
+  type RefObject,
 } from 'react';
 import {
+  DEFAULT_HISTORY_COALESCE_MS,
+  DEFAULT_HISTORY_MAX_ENTRIES,
+  DEFAULT_MAX_PASTED_BLOCKS,
+  areDocumentsEqual,
+  clearDocumentHistory,
+  commitHistoryBarrier,
   convertTextBlock,
   createBlockFromVariant,
+  createDocumentHistory,
   createImageBlock,
+  duplicateBlock,
   generateNextBlockId,
+  getHistoryStatus,
   getTextBlockVariant,
   insertBlock,
   isImageBlock,
   moveBlock,
+  pasteBlocksAtSelection,
+  recordHistoryChange,
+  redoHistory,
   removeBlock,
+  replaceHistoryPresent,
+  undoHistory,
+  updateHistoryConfig,
   updateImageBlock,
   updateTextBlockContent,
   type DocumentEnvelopeV1,
+  type DocumentHistoryState,
+  type EditorBlock,
+  type HistorySelection,
+  type HistorySelectionField,
+  type HistoryStatus,
   type ImageBlock,
+  type PasteTarget,
   type TextBlockVariant,
   type TextLikeBlock,
   type UpdateImageBlockPatch,
 } from '../core/index.js';
+import {
+  DEFAULT_MAX_CONCURRENT_IMAGE_UPLOADS,
+  decodeDataUriToImageFile,
+  readBlocksFromWebClipboardData,
+  writeBlocksToWebClipboard,
+  type DEditorClipboardConfig,
+  type ImageUrlImportHandler,
+  type WebClipboardReadResult,
+} from './clipboard.js';
+import {
+  areHistoryStatusesEqual,
+  getHistoryCoalesceKey,
+  resolveHistoryBeforeInputAction,
+  resolveHistoryShortcutAction,
+  type DEditorHandle,
+  type DEditorHistoryConfig,
+} from './history.js';
+import {
+  computeInsertionIndexFromMidpoints,
+  resolveDropTargetIndex,
+} from './dragReorder.js';
+import {
+  resolvePostDeleteFocusTarget,
+  type DeleteFocusDirection,
+  type TextCaretPlacement,
+} from './keyboardDelete.js';
 import {
   isHeicFile,
   isSafeImageSrc,
@@ -43,6 +97,8 @@ export interface DEditorProps {
   readonly document: DocumentEnvelopeV1;
   readonly onChange?: (nextDocument: DocumentEnvelopeV1) => void;
   readonly image?: DEditorImageConfig;
+  readonly clipboard?: DEditorClipboardConfig;
+  readonly history?: DEditorHistoryConfig;
   readonly className?: string;
 }
 
@@ -63,6 +119,7 @@ const INSERT_PICKER_OPTIONS: readonly InsertPickerOption[] = [
 
 const BLOCK_STACK_GAP_PX = 14;
 const HALF_BLOCK_STACK_GAP_PX = BLOCK_STACK_GAP_PX / 2;
+const EDITOR_VERTICAL_PADDING_PX = 24;
 
 const AUTO_SIZING_TEXTAREA_STYLE = {
   fieldSizing: 'content',
@@ -137,7 +194,276 @@ const INSERT_SLOT_STYLES = `
   outline: 2px solid CanvasText;
   outline-offset: 2px;
 }
+
+[data-d-editor] [data-d-editor-drag-handle],
+[data-d-editor] [data-d-editor-remove] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 22px;
+  block-size: 22px;
+  padding: 0;
+  margin: 0;
+  border: none;
+  border-radius: 6px;
+  background-color: transparent;
+  color: #64748b;
+  opacity: 0;
+  flex-shrink: 0;
+}
+
+[data-d-editor] [data-d-editor-drag-handle] {
+  cursor: grab;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+[data-d-editor] [data-d-editor-remove] {
+  cursor: pointer;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-d-editor] [data-d-editor-drag-handle],
+  [data-d-editor] [data-d-editor-remove] {
+    transition: opacity 150ms ease-out, background-color 150ms ease-out, color 150ms ease-out;
+  }
+}
+
+[data-d-editor] [data-d-editor-block-wrapper]:hover [data-d-editor-drag-handle]:not(:disabled),
+[data-d-editor] [data-d-editor-block-wrapper][data-d-editor-block-dragging="true"] [data-d-editor-drag-handle]:not(:disabled),
+[data-d-editor] [data-d-editor-drag-handle]:not(:disabled):focus-visible {
+  opacity: 1;
+}
+
+[data-d-editor] [data-d-editor-block-wrapper]:hover [data-d-editor-remove]:not(:disabled),
+[data-d-editor] [data-d-editor-remove]:not(:disabled):focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+[data-d-editor] [data-d-editor-drag-handle]:not(:disabled):is(:hover, :focus-visible),
+[data-d-editor] [data-d-editor-remove]:not(:disabled):is(:hover, :focus-visible),
+[data-d-editor] [data-d-editor-block-wrapper][data-d-editor-block-dragging="true"] [data-d-editor-drag-handle]:not(:disabled) {
+  color: #0f172a;
+  background-color: #f1f5f9;
+}
+
+[data-d-editor] [data-d-editor-drag-handle]:focus-visible,
+[data-d-editor] [data-d-editor-remove]:focus-visible {
+  outline: 2px solid var(--drop-marker-color, #2563eb);
+  outline-offset: 2px;
+}
+
+[data-d-editor] [data-d-editor-drag-handle]:not(:disabled)[aria-pressed="true"] {
+  opacity: 1;
+  color: #ffffff;
+  background-color: #0f172a;
+}
+
+[data-d-editor] [data-d-editor-drag-handle]:disabled,
+[data-d-editor] [data-d-editor-remove]:disabled {
+  cursor: not-allowed;
+  opacity: 0;
+  pointer-events: none;
+}
+
+[data-d-editor][data-d-editor-dragging="true"],
+[data-d-editor][data-d-editor-dragging="true"] * {
+  cursor: grabbing !important;
+}
+
+[data-d-editor][data-d-editor-dragging="true"] [data-d-editor-insert-compact="true"],
+[data-d-editor][data-d-editor-dragging="true"] [data-d-editor-remove] {
+  opacity: 0;
+  pointer-events: none;
+}
+
+[data-d-editor] [data-d-editor-block-wrapper][data-d-editor-block-dragging="true"],
+[data-d-editor] [data-d-editor-block-wrapper][data-d-editor-block-grabbed="true"] {
+  position: relative;
+  z-index: 30;
+  border-radius: 8px;
+  background-color: #ffffff;
+  box-shadow: var(--drag-lifted-shadow, 0 10px 28px rgb(15 23 42 / 0.16));
+  scale: 1.01;
+}
+
+[data-d-editor] [data-d-editor-block-wrapper][data-d-editor-block-dragging="true"] {
+  pointer-events: none;
+  opacity: var(--drag-lifted-opacity, 0.96);
+}
+
+[data-d-editor][data-drop="true"]::before {
+  content: "";
+  position: fixed;
+  pointer-events: none;
+  z-index: 35;
+  left: var(--drop-x, 0px);
+  top: var(--drop-y, 0px);
+  width: var(--drop-ring-size, 8px);
+  height: var(--drop-ring-size, 8px);
+  border-radius: 9999px;
+  border: 2px solid var(--drop-marker-color, #2563eb);
+  background-color: #ffffff;
+  box-sizing: border-box;
+  transform: translate(-50%, -50%);
+}
+
+[data-d-editor][data-drop="true"]::after {
+  content: "";
+  position: fixed;
+  pointer-events: none;
+  z-index: 35;
+  left: calc(var(--drop-x, 0px) + var(--drop-ring-size, 8px) / 2);
+  top: var(--drop-y, 0px);
+  width: max(0px, calc(var(--drop-w, 0px) - var(--drop-ring-size, 8px) / 2));
+  height: var(--drop-line-size, 2px);
+  border-radius: 9999px;
+  background-color: var(--drop-marker-color, #2563eb);
+  transform: translateY(-50%);
+}
+
+@media (forced-colors: active) {
+  [data-d-editor][data-drop="true"]::before {
+    border-color: Highlight;
+    background-color: Canvas;
+  }
+
+  [data-d-editor][data-drop="true"]::after {
+    background-color: Highlight;
+  }
+}
+
+[data-d-editor] [data-d-editor-sr-live] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
 `;
+
+const useIsomorphicLayoutEffect =
+  typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
+function getBlockDisplayLabel(block: EditorBlock): string {
+  if (isImageBlock(block)) {
+    return 'Image';
+  }
+  return TEXT_BLOCK_VARIANT_META[getTextBlockVariant(block)].label;
+}
+
+function getDragHandleTopOffsetPx(block: EditorBlock): number {
+  if (isImageBlock(block)) {
+    return 2;
+  }
+  switch (getTextBlockVariant(block)) {
+    case 'heading1':
+      return 6;
+    case 'heading2':
+      return 2;
+    case 'heading3':
+      return 0;
+    case 'text':
+      return 2;
+  }
+}
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
+}
+
+function findVerticalScrollContainer(element: HTMLElement): HTMLElement | Window {
+  let parent = element.parentElement;
+  while (parent) {
+    const style = window.getComputedStyle(parent);
+    const overflowY = style.overflowY;
+    if (
+      (overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay') &&
+      parent.scrollHeight > parent.clientHeight
+    ) {
+      return parent;
+    }
+    parent = parent.parentElement;
+  }
+  return window;
+}
+
+function SixDotGripIcon(): ReactElement {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 14 14"
+      fill="currentColor"
+      aria-hidden="true"
+      focusable="false"
+      data-d-editor-drag-dots=""
+      style={{ display: 'block', pointerEvents: 'none' }}
+    >
+      <circle cx="4.5" cy="3" r="1.25" />
+      <circle cx="9.5" cy="3" r="1.25" />
+      <circle cx="4.5" cy="7" r="1.25" />
+      <circle cx="9.5" cy="7" r="1.25" />
+      <circle cx="4.5" cy="11" r="1.25" />
+      <circle cx="9.5" cy="11" r="1.25" />
+    </svg>
+  );
+}
+
+interface DragHandleButtonProps {
+  readonly blockId: string;
+  readonly label: string;
+  readonly topOffsetPx: number;
+  readonly disabled: boolean;
+  readonly isKeyboardGrabbed: boolean;
+  readonly buttonRef: (node: HTMLButtonElement | null) => void;
+  readonly onPointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => void;
+  readonly onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => void;
+  readonly onBlur: () => void;
+}
+
+function DragHandleButton({
+  blockId,
+  label,
+  topOffsetPx,
+  disabled,
+  isKeyboardGrabbed,
+  buttonRef,
+  onPointerDown,
+  onKeyDown,
+  onBlur,
+}: DragHandleButtonProps): ReactElement {
+  return (
+    <button
+      ref={buttonRef}
+      type="button"
+      disabled={disabled}
+      aria-label={`Drag to reorder ${label}`}
+      aria-pressed={isKeyboardGrabbed}
+      title="Drag to reorder (or press Space to move with arrow keys)"
+      data-d-editor-drag-handle={blockId}
+      onPointerDown={onPointerDown}
+      onKeyDown={onKeyDown}
+      onBlur={onBlur}
+      style={{
+        marginTop: `${topOffsetPx}px`,
+      }}
+    >
+      <SixDotGripIcon />
+    </button>
+  );
+}
 
 function formatMaxSize(bytes: number): string {
   if (bytes >= 1024 * 1024) {
@@ -154,7 +480,7 @@ function handleToolbarKeyNavigation(
   toolbar: HTMLDivElement | null,
 ): void {
   const target = event.target as HTMLElement | null;
-  if (target?.tagName === 'INPUT') {
+  if (target?.tagName === 'INPUT' || target?.closest('[data-d-editor-overflow-menu]')) {
     return;
   }
   if (
@@ -168,7 +494,7 @@ function handleToolbarKeyNavigation(
   }
   const items = Array.from(
     toolbar.querySelectorAll<HTMLElement>('select, button, input[type="text"]'),
-  );
+  ).filter((item) => !item.closest('[data-d-editor-overflow-menu]'));
   const activeIndex = target ? items.indexOf(target) : -1;
   if (activeIndex === -1 || items.length === 0) {
     return;
@@ -203,6 +529,7 @@ interface InsertSlotProps {
   readonly isOpen: boolean;
   readonly pickerId: string;
   readonly disabled: boolean;
+  readonly triggerRef?: (node: HTMLButtonElement | null) => void;
   readonly onToggle: (index: number) => void;
   readonly onSelect: (index: number, kind: InsertableComponent) => void;
 }
@@ -215,11 +542,13 @@ function InsertSlot({
   isOpen,
   pickerId,
   disabled,
+  triggerRef,
   onToggle,
   onSelect,
 }: InsertSlotProps): ReactElement {
   const triggerButton = (
     <button
+      ref={triggerRef}
       type="button"
       disabled={disabled}
       aria-expanded={isOpen}
@@ -256,12 +585,12 @@ function InsertSlot({
       style={{
         ...(compact
           ? {
-              position: 'absolute',
-              insetInline: 0,
-              top: '14px',
-              zIndex: 25,
-              boxShadow: '0 8px 24px rgba(15, 23, 42, 0.14)',
-            }
+            position: 'absolute',
+            insetInline: 0,
+            top: '14px',
+            zIndex: 25,
+            boxShadow: '0 8px 24px rgba(15, 23, 42, 0.14)',
+          }
           : {}),
         display: 'flex',
         flexWrap: 'wrap',
@@ -397,111 +726,315 @@ function InsertSlot({
   );
 }
 
-interface BlockOrderActionsProps {
+function TrashIcon(): ReactElement {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+      data-d-editor-remove-icon=""
+      style={{ display: 'block', pointerEvents: 'none' }}
+    >
+      <path d="M2.5 4h11" />
+      <path d="M6 4V2.75A.75.75 0 0 1 6.75 2h2.5a.75.75 0 0 1 .75.75V4" />
+      <path d="M4 4l.65 9.1a1 1 0 0 0 1 .9h4.7a1 1 0 0 0 1-.9L12 4" />
+      <path d="M6.5 7v4" />
+      <path d="M9.5 7v4" />
+    </svg>
+  );
+}
+
+interface DeleteBlockButtonProps {
   readonly blockId: string;
   readonly label: string;
-  readonly index: number;
-  readonly total: number;
+  readonly topOffsetPx: number;
   readonly disabled: boolean;
-  readonly onMoveUp: (index: number) => void;
-  readonly onMoveDown: (index: number) => void;
   readonly onRemove: (blockId: string) => void;
 }
 
-function BlockOrderActions({
+function DeleteBlockButton({
   blockId,
   label,
-  index,
-  total,
+  topOffsetPx,
   disabled,
-  onMoveUp,
-  onMoveDown,
   onRemove,
-}: BlockOrderActionsProps): ReactElement {
-  const canMoveUp = !disabled && index > 0;
-  const canMoveDown = !disabled && index < total - 1;
+}: DeleteBlockButtonProps): ReactElement {
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      aria-label={`Remove ${label}`}
+      title={`Remove ${label}`}
+      data-d-editor-remove={blockId}
+      onClick={() => {
+        if (!disabled) {
+          onRemove(blockId);
+        }
+      }}
+      style={{
+        marginTop: `${topOffsetPx}px`,
+      }}
+    >
+      <TrashIcon />
+    </button>
+  );
+}
+
+const OVERFLOW_MENU_ITEM_STYLE: CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  gap: '12px',
+  width: '100%',
+  minBlockSize: '28px',
+  padding: '4px 10px',
+  border: 'none',
+  borderRadius: '5px',
+  backgroundColor: 'transparent',
+  color: '#0f172a',
+  fontSize: '0.8125rem',
+  fontWeight: 500,
+  textAlign: 'left',
+  cursor: 'pointer',
+  whiteSpace: 'nowrap',
+};
+
+function BlockOverflowMenu({
+  blockId,
+  label,
+  disabled,
+  onCopy,
+  onCut,
+  onDuplicate,
+}: {
+  readonly blockId: string;
+  readonly label: string;
+  readonly disabled: boolean;
+  readonly onCopy: (blockId: string) => void;
+  readonly onCut: (blockId: string) => void;
+  readonly onDuplicate: (blockId: string) => void;
+}): ReactElement {
+  const menuId = useId();
+  const triggerId = `${menuId}-trigger`;
+  const [isOpen, setIsOpen] = useState<boolean>(false);
+  const [enterOnOpen, setEnterOnOpen] = useState<boolean>(false);
+  const wrapperRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const supportsFocusGroup =
+    typeof HTMLElement !== 'undefined' && 'focusGroup' in HTMLElement.prototype;
+
+  useEffect(() => {
+    if (!isOpen) {
+      return;
+    }
+    if (enterOnOpen) {
+      const firstItem = menuRef.current?.querySelector<HTMLButtonElement>(
+        'button:not(:disabled)',
+      );
+      firstItem?.focus({ preventScroll: true });
+      setEnterOnOpen(false);
+    }
+
+    const handlePointerDown = (event: PointerEvent): void => {
+      const target = event.target as Node | null;
+      if (wrapperRef.current && target && !wrapperRef.current.contains(target)) {
+        setIsOpen(false);
+      }
+    };
+
+    document.addEventListener('pointerdown', handlePointerDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+    };
+  }, [isOpen, enterOnOpen]);
+
+  const handleTriggerKeyDown = (event: KeyboardEvent<HTMLButtonElement>): void => {
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!isOpen) {
+        setEnterOnOpen(true);
+        setIsOpen(true);
+      } else {
+        const firstItem = menuRef.current?.querySelector<HTMLButtonElement>(
+          'button:not(:disabled)',
+        );
+        firstItem?.focus({ preventScroll: true });
+      }
+    } else if (event.key === 'Enter' || event.key === ' ') {
+      if (!isOpen) {
+        setEnterOnOpen(true);
+      }
+    } else if (event.key === 'Escape' && isOpen) {
+      event.preventDefault();
+      event.stopPropagation();
+      setIsOpen(false);
+    }
+  };
+
+  const handleMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      setIsOpen(false);
+      triggerRef.current?.focus({ preventScroll: true });
+      return;
+    }
+    if (event.key === 'Tab') {
+      setIsOpen(false);
+      return;
+    }
+    if (supportsFocusGroup) {
+      return;
+    }
+    if (
+      event.key !== 'ArrowDown' &&
+      event.key !== 'ArrowUp' &&
+      event.key !== 'Home' &&
+      event.key !== 'End'
+    ) {
+      return;
+    }
+    const items = Array.from(
+      menuRef.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [],
+    );
+    if (items.length === 0) {
+      return;
+    }
+    const current = items.indexOf(document.activeElement as HTMLButtonElement);
+    const next =
+      event.key === 'Home'
+        ? 0
+        : event.key === 'End'
+          ? items.length - 1
+          : current < 0
+            ? 0
+            : (current + (event.key === 'ArrowUp' ? -1 : 1) + items.length) %
+              items.length;
+    event.preventDefault();
+    event.stopPropagation();
+    items[next]?.focus({ preventScroll: true });
+  };
+
+  const runAction = (action: () => void): void => {
+    setIsOpen(false);
+    action();
+  };
 
   return (
     <div
-      role="group"
-      aria-label="Block actions"
-      style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+      ref={wrapperRef}
+      style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}
     >
       <button
+        ref={triggerRef}
+        id={triggerId}
         type="button"
-        aria-label={`Move ${label} up`}
-        title="Move up"
-        aria-disabled={!canMoveUp}
-        onClick={() => {
-          if (canMoveUp) {
-            onMoveUp(index);
-          }
-        }}
+        aria-label={`More actions for ${label}`}
+        aria-haspopup="menu"
+        aria-expanded={isOpen}
+        aria-controls={isOpen ? menuId : undefined}
+        title="More actions"
+        data-d-editor-overflow-trigger={blockId}
+        onClick={() => setIsOpen((current) => !current)}
+        onKeyDown={handleTriggerKeyDown}
         style={{
           minInlineSize: '28px',
           minBlockSize: '28px',
           padding: '2px 6px',
           borderRadius: '6px',
           border: '1px solid #cbd5e1',
-          backgroundColor: '#ffffff',
-          color: canMoveUp ? '#0f172a' : '#94a3b8',
-          fontSize: '0.75rem',
-          fontWeight: 600,
-          cursor: canMoveUp ? 'pointer' : 'not-allowed',
+          backgroundColor: isOpen ? '#0f172a' : '#ffffff',
+          color: isOpen ? '#ffffff' : '#0f172a',
+          fontSize: '0.875rem',
+          fontWeight: 700,
+          lineHeight: 1,
+          cursor: 'pointer',
         }}
       >
-        ↑
+        <span aria-hidden="true">⋯</span>
       </button>
-      <button
-        type="button"
-        aria-label={`Move ${label} down`}
-        title="Move down"
-        aria-disabled={!canMoveDown}
-        onClick={() => {
-          if (canMoveDown) {
-            onMoveDown(index);
-          }
-        }}
-        style={{
-          minInlineSize: '28px',
-          minBlockSize: '28px',
-          padding: '2px 6px',
-          borderRadius: '6px',
-          border: '1px solid #cbd5e1',
-          backgroundColor: '#ffffff',
-          color: canMoveDown ? '#0f172a' : '#94a3b8',
-          fontSize: '0.75rem',
-          fontWeight: 600,
-          cursor: canMoveDown ? 'pointer' : 'not-allowed',
-        }}
-      >
-        ↓
-      </button>
-      <button
-        type="button"
-        aria-label={`Remove ${label}`}
-        title="Remove"
-        aria-disabled={disabled}
-        onClick={() => {
-          if (!disabled) {
-            onRemove(blockId);
-          }
-        }}
-        style={{
-          minInlineSize: '28px',
-          minBlockSize: '28px',
-          padding: '2px 8px',
-          borderRadius: '6px',
-          border: '1px solid #fecaca',
-          backgroundColor: '#fff1f2',
-          color: disabled ? '#fda4af' : '#be123c',
-          fontSize: '0.75rem',
-          fontWeight: 600,
-          cursor: disabled ? 'not-allowed' : 'pointer',
-        }}
-      >
-        Remove
-      </button>
+
+      {isOpen ? (
+        <div
+          ref={menuRef}
+          id={menuId}
+          role={supportsFocusGroup ? undefined : 'menu'}
+          aria-labelledby={triggerId}
+          data-d-editor-overflow-menu={blockId}
+          onKeyDown={handleMenuKeyDown}
+          {...({ focusgroup: 'menu nomemory' } as Record<string, string>)}
+          style={{
+            position: 'absolute',
+            insetBlockStart: 'calc(100% + 4px)',
+            insetInlineEnd: 0,
+            zIndex: 30,
+            minInlineSize: '132px',
+            padding: '4px',
+            borderRadius: '8px',
+            backgroundColor: '#ffffff',
+            border: '1px solid #cbd5e1',
+            boxShadow: '0 8px 20px rgba(15, 23, 42, 0.14)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '2px',
+          }}
+        >
+          <button
+            type="button"
+            role={supportsFocusGroup ? undefined : 'menuitem'}
+            data-d-editor-action-copy={blockId}
+            onClick={() => runAction(() => onCopy(blockId))}
+            style={OVERFLOW_MENU_ITEM_STYLE}
+          >
+            <span>Copy</span>
+          </button>
+          <button
+            type="button"
+            role={supportsFocusGroup ? undefined : 'menuitem'}
+            disabled={disabled}
+            data-d-editor-action-cut={blockId}
+            onClick={() => {
+              if (!disabled) {
+                runAction(() => onCut(blockId));
+              }
+            }}
+            style={{
+              ...OVERFLOW_MENU_ITEM_STYLE,
+              color: disabled ? '#94a3b8' : '#0f172a',
+              cursor: disabled ? 'not-allowed' : 'pointer',
+            }}
+          >
+            <span>Cut</span>
+          </button>
+          <button
+            type="button"
+            role={supportsFocusGroup ? undefined : 'menuitem'}
+            disabled={disabled}
+            data-d-editor-action-duplicate={blockId}
+            onClick={() => {
+              if (!disabled) {
+                runAction(() => onDuplicate(blockId));
+              }
+            }}
+            style={{
+              ...OVERFLOW_MENU_ITEM_STYLE,
+              color: disabled ? '#94a3b8' : '#0f172a',
+              cursor: disabled ? 'not-allowed' : 'pointer',
+            }}
+          >
+            <span>Duplicate</span>
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -535,13 +1068,11 @@ interface FloatingTextMenuBarProps {
   readonly inputId: string;
   readonly variant: TextBlockVariant;
   readonly label: string;
-  readonly index: number;
-  readonly total: number;
   readonly disabled: boolean;
   readonly onVariantChange: (blockId: string, nextVariant: TextBlockVariant) => void;
-  readonly onMoveUp: (index: number) => void;
-  readonly onMoveDown: (index: number) => void;
-  readonly onRemove: (blockId: string) => void;
+  readonly onCopy: (blockId: string) => void;
+  readonly onCut: (blockId: string) => void;
+  readonly onDuplicate: (blockId: string) => void;
 }
 
 function FloatingTextMenuBar({
@@ -549,13 +1080,11 @@ function FloatingTextMenuBar({
   inputId,
   variant,
   label,
-  index,
-  total,
   disabled,
   onVariantChange,
-  onMoveUp,
-  onMoveDown,
-  onRemove,
+  onCopy,
+  onCut,
+  onDuplicate,
 }: FloatingTextMenuBarProps): ReactElement {
   const toolbarRef = useRef<HTMLDivElement | null>(null);
 
@@ -605,15 +1134,13 @@ function FloatingTextMenuBar({
 
       <span role="separator" aria-orientation="vertical" style={SEPARATOR_STYLE} />
 
-      <BlockOrderActions
+      <BlockOverflowMenu
         blockId={blockId}
         label={label}
-        index={index}
-        total={total}
         disabled={disabled}
-        onMoveUp={onMoveUp}
-        onMoveDown={onMoveDown}
-        onRemove={onRemove}
+        onCopy={onCopy}
+        onCut={onCut}
+        onDuplicate={onDuplicate}
       />
     </div>
   );
@@ -622,37 +1149,35 @@ function FloatingTextMenuBar({
 interface FloatingImageMenuBarProps {
   readonly blockId: string;
   readonly altInputId: string;
+  readonly altInputRef: RefObject<HTMLInputElement | null>;
   readonly alt: string;
   readonly hasImage: boolean;
   readonly isUploading: boolean;
   readonly canUpload: boolean;
   readonly hasUploadHandler: boolean;
-  readonly index: number;
-  readonly total: number;
   readonly disabled: boolean;
   readonly onTriggerUpload: () => void;
-  readonly onAltChange: (nextAlt: string) => void;
-  readonly onMoveUp: (index: number) => void;
-  readonly onMoveDown: (index: number) => void;
-  readonly onRemove: (blockId: string) => void;
+  readonly onAltChange: (nextAlt: string, caretOffset: number | null) => void;
+  readonly onCopy: (blockId: string) => void;
+  readonly onCut: (blockId: string) => void;
+  readonly onDuplicate: (blockId: string) => void;
 }
 
 function FloatingImageMenuBar({
   blockId,
   altInputId,
+  altInputRef,
   alt,
   hasImage,
   isUploading,
   canUpload,
   hasUploadHandler,
-  index,
-  total,
   disabled,
   onTriggerUpload,
   onAltChange,
-  onMoveUp,
-  onMoveDown,
-  onRemove,
+  onCopy,
+  onCut,
+  onDuplicate,
 }: FloatingImageMenuBarProps): ReactElement {
   const toolbarRef = useRef<HTMLDivElement | null>(null);
   const uploadButtonLabel = isUploading
@@ -724,13 +1249,16 @@ function FloatingImageMenuBar({
           Alt
         </label>
         <input
+          ref={altInputRef}
           id={altInputId}
           type="text"
           value={alt}
           disabled={disabled}
           placeholder="Describe image…"
           data-d-editor-image-alt={blockId}
-          onChange={(event) => onAltChange(event.target.value)}
+          onChange={(event) =>
+            onAltChange(event.target.value, event.target.selectionStart)
+          }
           style={{
             minBlockSize: '28px',
             inlineSize: '150px',
@@ -744,57 +1272,79 @@ function FloatingImageMenuBar({
           }}
         />
       </div>
-
       <span role="separator" aria-orientation="vertical" style={SEPARATOR_STYLE} />
 
-      <BlockOrderActions
+      <BlockOverflowMenu
         blockId={blockId}
         label="Image"
-        index={index}
-        total={total}
         disabled={disabled}
-        onMoveUp={onMoveUp}
-        onMoveDown={onMoveDown}
-        onRemove={onRemove}
+        onCopy={onCopy}
+        onCut={onCut}
+        onDuplicate={onDuplicate}
       />
     </div>
   );
 }
 
+interface TextChangeMeta {
+  readonly caretOffset?: number | null;
+  readonly forceNewEntry?: boolean;
+}
+
+interface ImageChangeMeta {
+  readonly field?: 'alt' | 'caption';
+  readonly caretOffset?: number | null;
+  readonly fromUpload?: boolean;
+}
+
 interface EditableTextBlockItemProps {
   readonly block: TextLikeBlock;
-  readonly index: number;
-  readonly total: number;
   readonly idPrefix: string;
   readonly isFocused: boolean;
   readonly shouldAutoFocus: boolean;
+  readonly autoFocusCaret: TextCaretPlacement | number | null | undefined;
   readonly disabled: boolean;
   readonly onFocusBlock: (blockId: string) => void;
   readonly onBlurBlock: (blockId: string) => void;
   readonly onAutoFocusHandled: () => void;
-  readonly onTextChange: (blockId: string, nextText: string) => void;
+  readonly onTextChange: (
+    blockId: string,
+    nextText: string,
+    meta?: TextChangeMeta,
+  ) => void;
   readonly onVariantChange: (blockId: string, nextVariant: TextBlockVariant) => void;
-  readonly onMoveUp: (index: number) => void;
-  readonly onMoveDown: (index: number) => void;
-  readonly onRemove: (blockId: string) => void;
+  readonly onEnterInsertTextBlock: (blockId: string) => void;
+  readonly onKeyboardDelete: (
+    blockId: string,
+    direction: DeleteFocusDirection,
+  ) => void;
+  readonly onCopyBlock: (blockId: string, nativeData?: DataTransfer | null) => void;
+  readonly onCutBlock: (blockId: string, nativeData?: DataTransfer | null) => void;
+  readonly onDuplicateBlock: (blockId: string) => void;
+  readonly onPasteInText: (
+    block: TextLikeBlock,
+    event: ClipboardEvent<HTMLTextAreaElement>,
+  ) => void;
 }
 
 function EditableTextBlockItem({
   block,
-  index,
-  total,
   idPrefix,
   isFocused,
   shouldAutoFocus,
+  autoFocusCaret,
   disabled,
   onFocusBlock,
   onBlurBlock,
   onAutoFocusHandled,
   onTextChange,
   onVariantChange,
-  onMoveUp,
-  onMoveDown,
-  onRemove,
+  onEnterInsertTextBlock,
+  onKeyboardDelete,
+  onCopyBlock,
+  onCutBlock,
+  onDuplicateBlock,
+  onPasteInText,
 }: EditableTextBlockItemProps): ReactElement {
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const variant = getTextBlockVariant(block);
@@ -805,15 +1355,95 @@ function EditableTextBlockItem({
 
   useEffect(() => {
     if (shouldAutoFocus && inputRef.current) {
-      inputRef.current.focus();
+      const input = inputRef.current;
+      input.focus();
+      if (autoFocusCaret === 'start') {
+        input.setSelectionRange(0, 0);
+      } else if (autoFocusCaret === 'end') {
+        const len = input.value.length;
+        input.setSelectionRange(len, len);
+      } else if (typeof autoFocusCaret === 'number') {
+        const clamped = Math.max(0, Math.min(autoFocusCaret, input.value.length));
+        input.setSelectionRange(clamped, clamped);
+      }
       onAutoFocusHandled();
     }
-  }, [shouldAutoFocus, onAutoFocusHandled]);
+  }, [shouldAutoFocus, autoFocusCaret, onAutoFocusHandled]);
 
   const handleBlur = (event: FocusEvent<HTMLDivElement>): void => {
     const nextTarget = event.relatedTarget as Node | null;
     if (!event.currentTarget.contains(nextTarget)) {
       onBlurBlock(block.id);
+    }
+  };
+
+  const handleTextareaCopy = (event: ClipboardEvent<HTMLTextAreaElement>): void => {
+    const el = event.currentTarget;
+    if (
+      block.text.length > 0 &&
+      el.selectionStart === 0 &&
+      el.selectionEnd === block.text.length
+    ) {
+      event.preventDefault();
+      onCopyBlock(block.id, event.clipboardData);
+    }
+  };
+
+  const handleTextareaCut = (event: ClipboardEvent<HTMLTextAreaElement>): void => {
+    if (disabled) {
+      return;
+    }
+    const el = event.currentTarget;
+    if (
+      block.text.length > 0 &&
+      el.selectionStart === 0 &&
+      el.selectionEnd === block.text.length
+    ) {
+      event.preventDefault();
+      onCopyBlock(block.id, event.clipboardData);
+      onTextChange(block.id, '', { caretOffset: 0, forceNewEntry: true });
+    }
+  };
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
+    if (disabled || event.nativeEvent.isComposing) {
+      return;
+    }
+
+    if (
+      (event.metaKey || event.ctrlKey) &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.key.toLowerCase() === 'd'
+    ) {
+      event.preventDefault();
+      onDuplicateBlock(block.id);
+      return;
+    }
+
+    if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) {
+      return;
+    }
+
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      if (!event.repeat) {
+        onEnterInsertTextBlock(block.id);
+      }
+      return;
+    }
+
+    if (
+      (event.key === 'Backspace' || event.key === 'Delete') &&
+      !event.repeat &&
+      block.text.length === 0 &&
+      event.currentTarget.value.length === 0
+    ) {
+      event.preventDefault();
+      onKeyboardDelete(
+        block.id,
+        event.key === 'Backspace' ? 'previous' : 'next',
+      );
     }
   };
 
@@ -829,7 +1459,6 @@ function EditableTextBlockItem({
       onBlur={handleBlur}
       style={{
         position: 'relative',
-        ...(isFocused ? FOCUSED_BLOCK_STYLE : {}),
       }}
     >
       {isFocused ? (
@@ -838,13 +1467,11 @@ function EditableTextBlockItem({
           inputId={inputId}
           variant={variant}
           label={meta.label}
-          index={index}
-          total={total}
           disabled={disabled}
           onVariantChange={onVariantChange}
-          onMoveUp={onMoveUp}
-          onMoveDown={onMoveDown}
-          onRemove={onRemove}
+          onCopy={(id) => onCopyBlock(id)}
+          onCut={(id) => onCutBlock(id)}
+          onDuplicate={onDuplicateBlock}
         />
       ) : null}
 
@@ -855,9 +1482,18 @@ function EditableTextBlockItem({
         value={block.text}
         rows={rows}
         disabled={disabled}
+        enterKeyHint="next"
         placeholder={meta.placeholder}
         data-d-editor-text-input={block.id}
-        onChange={(event) => onTextChange(block.id, event.target.value)}
+        onChange={(event) =>
+          onTextChange(block.id, event.target.value, {
+            caretOffset: event.target.selectionStart,
+          })
+        }
+        onCopy={handleTextareaCopy}
+        onCut={handleTextareaCut}
+        onPaste={(event) => onPasteInText(block, event)}
+        onKeyDown={handleKeyDown}
         style={{
           ...AUTO_SIZING_TEXTAREA_STYLE,
           ...meta.typographyStyle,
@@ -868,6 +1504,7 @@ function EditableTextBlockItem({
           margin: 0,
           padding: 0,
           border: 'none',
+          outline: 'none',
           backgroundColor: 'transparent',
           color: 'inherit',
           fontFamily: 'inherit',
@@ -881,36 +1518,58 @@ function EditableTextBlockItem({
   );
 }
 
+type ImageRetrySource =
+  | { readonly kind: 'file'; readonly file: File }
+  | { readonly kind: 'remote-url'; readonly url: string };
+
+type PendingImageUploadTask =
+  | { readonly id: number; readonly kind: 'file'; readonly file: File }
+  | { readonly id: number; readonly kind: 'remote-url'; readonly url: string };
+
 type ImageUploadState =
   | { readonly status: 'idle' }
   | {
-      readonly status: 'uploading';
-      readonly previewUrl: string | null;
-      readonly progress: number | null;
-      readonly file: File;
-    }
+    readonly status: 'uploading';
+    readonly previewUrl: string | null;
+    readonly progress: number | null;
+  }
   | {
-      readonly status: 'error';
-      readonly message: string;
-      readonly file: File | null;
-    };
+    readonly status: 'error';
+    readonly message: string;
+    readonly retrySource: ImageRetrySource | null;
+  };
 
 interface EditableImageBlockItemProps {
   readonly block: ImageBlock;
-  readonly index: number;
-  readonly total: number;
   readonly idPrefix: string;
   readonly isFocused: boolean;
   readonly shouldAutoFocus: boolean;
+  readonly autoFocusField?: HistorySelectionField | null | undefined;
+  readonly autoFocusCaret?: number | null | undefined;
   readonly disabled: boolean;
   readonly imageConfig: DEditorImageConfig | undefined;
+  readonly onImportImageUrl: ImageUrlImportHandler | undefined;
+  readonly pendingUploadTask: PendingImageUploadTask | undefined;
+  readonly onPendingUploadSettled: (blockId: string, taskId: number) => void;
   readonly onFocusBlock: (blockId: string) => void;
   readonly onBlurBlock: (blockId: string) => void;
   readonly onAutoFocusHandled: () => void;
-  readonly onImageChange: (blockId: string, patch: UpdateImageBlockPatch) => void;
-  readonly onMoveUp: (index: number) => void;
-  readonly onMoveDown: (index: number) => void;
-  readonly onRemove: (blockId: string) => void;
+  readonly onImageChange: (
+    blockId: string,
+    patch: UpdateImageBlockPatch,
+    meta?: ImageChangeMeta,
+  ) => void;
+  readonly onKeyboardDelete: (
+    blockId: string,
+    direction: DeleteFocusDirection,
+  ) => void;
+  readonly onCopyBlock: (blockId: string, nativeData?: DataTransfer | null) => void;
+  readonly onCutBlock: (blockId: string, nativeData?: DataTransfer | null) => void;
+  readonly onDuplicateBlock: (blockId: string) => void;
+  readonly onPasteAfterBlock: (
+    blockId: string,
+    event: ClipboardEvent<HTMLDivElement>,
+  ) => void;
 }
 
 function revokePreviewUrl(url: string | null): void {
@@ -925,28 +1584,39 @@ function revokePreviewUrl(url: string | null): void {
 
 function EditableImageBlockItem({
   block,
-  index,
-  total,
   idPrefix,
   isFocused,
   shouldAutoFocus,
+  autoFocusField,
+  autoFocusCaret,
   disabled,
   imageConfig,
+  onImportImageUrl,
+  pendingUploadTask,
+  onPendingUploadSettled,
   onFocusBlock,
   onBlurBlock,
   onAutoFocusHandled,
   onImageChange,
-  onMoveUp,
-  onMoveDown,
-  onRemove,
+  onKeyboardDelete,
+  onCopyBlock,
+  onCutBlock,
+  onDuplicateBlock,
+  onPasteAfterBlock,
 }: EditableImageBlockItemProps): ReactElement {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const altInputRef = useRef<HTMLInputElement | null>(null);
+  const captionInputRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const activePreviewUrlRef = useRef<string | null>(null);
+  const activeTaskIdRef = useRef<number | null>(null);
+  const lastStartedTaskIdRef = useRef<number | null>(null);
   const decodedFallbackAbortRef = useRef<AbortController | null>(null);
   const decodedFallbackUrlRef = useRef<string | null>(null);
   const isMountedRef = useRef<boolean>(true);
+  const onPendingUploadSettledRef = useRef(onPendingUploadSettled);
+  onPendingUploadSettledRef.current = onPendingUploadSettled;
 
   const [uploadState, setUploadState] = useState<ImageUploadState>({ status: 'idle' });
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
@@ -961,10 +1631,22 @@ function EditableImageBlockItem({
   const isUploading = uploadState.status === 'uploading';
   const canUpload = !disabled && hasUploadHandler && !isUploading;
 
+  const settleTaskIfActive = (taskId: number | undefined): void => {
+    if (taskId === undefined) {
+      return;
+    }
+    if (activeTaskIdRef.current === taskId) {
+      activeTaskIdRef.current = null;
+    }
+    onPendingUploadSettledRef.current(block.id, taskId);
+  };
+
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      const pendingTaskId = activeTaskIdRef.current;
+      activeTaskIdRef.current = null;
       abortControllerRef.current?.abort();
       abortControllerRef.current = null;
       revokePreviewUrl(activePreviewUrlRef.current);
@@ -973,8 +1655,11 @@ function EditableImageBlockItem({
       decodedFallbackAbortRef.current = null;
       revokePreviewUrl(decodedFallbackUrlRef.current);
       decodedFallbackUrlRef.current = null;
+      if (pendingTaskId !== null) {
+        onPendingUploadSettledRef.current(block.id, pendingTaskId);
+      }
     };
-  }, []);
+  }, [block.id]);
 
   useEffect(() => {
     decodedFallbackAbortRef.current?.abort();
@@ -987,11 +1672,34 @@ function EditableImageBlockItem({
   }, [block.src]);
 
   useEffect(() => {
-    if (shouldAutoFocus && containerRef.current) {
+    if (!shouldAutoFocus) {
+      return;
+    }
+    if (autoFocusField === 'alt' && altInputRef.current) {
+      const input = altInputRef.current;
+      input.focus();
+      if (typeof autoFocusCaret === 'number') {
+        const clamped = Math.max(0, Math.min(autoFocusCaret, input.value.length));
+        input.setSelectionRange(clamped, clamped);
+      }
+      onAutoFocusHandled();
+      return;
+    }
+    if (autoFocusField === 'caption' && captionInputRef.current) {
+      const input = captionInputRef.current;
+      input.focus();
+      if (typeof autoFocusCaret === 'number') {
+        const clamped = Math.max(0, Math.min(autoFocusCaret, input.value.length));
+        input.setSelectionRange(clamped, clamped);
+      }
+      onAutoFocusHandled();
+      return;
+    }
+    if (containerRef.current) {
       containerRef.current.focus();
       onAutoFocusHandled();
     }
-  }, [shouldAutoFocus, onAutoFocusHandled]);
+  }, [shouldAutoFocus, autoFocusField, autoFocusCaret, onAutoFocusHandled]);
 
   const handleBlur = (event: FocusEvent<HTMLDivElement>): void => {
     const nextTarget = event.relatedTarget as Node | null;
@@ -1008,16 +1716,22 @@ function EditableImageBlockItem({
   };
 
   const cancelUpload = (): void => {
+    const pendingTaskId = activeTaskIdRef.current;
+    activeTaskIdRef.current = null;
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
     revokePreviewUrl(activePreviewUrlRef.current);
     activePreviewUrlRef.current = null;
     setUploadState({ status: 'idle' });
+    if (pendingTaskId !== null) {
+      onPendingUploadSettledRef.current(block.id, pendingTaskId);
+    }
   };
 
-  const startUpload = async (file: File): Promise<void> => {
+  const startUpload = async (file: File, taskId?: number): Promise<void> => {
     const uploadHandler = imageConfig?.onUpload;
     if (!uploadHandler || disabled) {
+      settleTaskIfActive(taskId);
       return;
     }
 
@@ -1027,6 +1741,9 @@ function EditableImageBlockItem({
 
     const controller = new AbortController();
     abortControllerRef.current = controller;
+    if (taskId !== undefined) {
+      activeTaskIdRef.current = taskId;
+    }
 
     let previewUrl: string | null = null;
 
@@ -1035,7 +1752,6 @@ function EditableImageBlockItem({
       status: 'uploading',
       previewUrl: null,
       progress: null,
-      file,
     });
 
     try {
@@ -1061,7 +1777,7 @@ function EditableImageBlockItem({
         setUploadState({
           status: 'error',
           message: `Image exceeds maximum size (${formatMaxSize(imageConfig.maxSizeBytes)}).`,
-          file: null,
+          retrySource: null,
         });
         return;
       }
@@ -1075,7 +1791,6 @@ function EditableImageBlockItem({
         status: 'uploading',
         previewUrl,
         progress: null,
-        file: preparedFile,
       });
 
       const result = await uploadHandler(preparedFile, {
@@ -1116,7 +1831,7 @@ function EditableImageBlockItem({
       }
 
       setUploadState({ status: 'idle' });
-      onImageChange(block.id, patch);
+      onImageChange(block.id, patch, { fromUpload: true });
     } catch (error: unknown) {
       if (!isMountedRef.current || controller.signal.aborted) {
         return;
@@ -1132,9 +1847,112 @@ function EditableImageBlockItem({
         error instanceof Error && error.message.length > 0
           ? error.message
           : 'Failed to upload image.';
-      setUploadState({ status: 'error', message, file });
+      setUploadState({
+        status: 'error',
+        message,
+        retrySource: { kind: 'file', file },
+      });
+    } finally {
+      settleTaskIfActive(taskId);
     }
   };
+
+  const startRemoteUrlImport = async (
+    url: string,
+    taskId?: number,
+  ): Promise<void> => {
+    if (!onImportImageUrl || disabled) {
+      settleTaskIfActive(taskId);
+      return;
+    }
+
+    abortControllerRef.current?.abort();
+    revokePreviewUrl(activePreviewUrlRef.current);
+    activePreviewUrlRef.current = null;
+
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    if (taskId !== undefined) {
+      activeTaskIdRef.current = taskId;
+    }
+
+    setFailedSrc(null);
+    setUploadState({
+      status: 'uploading',
+      previewUrl: null,
+      progress: null,
+    });
+
+    try {
+      const result = await onImportImageUrl(url, {
+        blockId: block.id,
+        signal: controller.signal,
+        onProgress: (rawProgress) => {
+          if (!isMountedRef.current || controller.signal.aborted) {
+            return;
+          }
+          const clamped = Math.max(0, Math.min(100, Math.round(rawProgress)));
+          setUploadState((current) =>
+            current.status === 'uploading'
+              ? { ...current, progress: clamped }
+              : current,
+          );
+        },
+      });
+
+      if (!isMountedRef.current || controller.signal.aborted) {
+        return;
+      }
+
+      if (!result || typeof result.src !== 'string' || !isSafeImageSrc(result.src)) {
+        throw new Error('Image import handler must return a valid http(s), relative, or data:image URL.');
+      }
+
+      const patch: UpdateImageBlockPatch =
+        block.alt.length === 0 && typeof result.alt === 'string'
+          ? { src: result.src, alt: result.alt }
+          : { src: result.src };
+
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
+      setUploadState({ status: 'idle' });
+      onImageChange(block.id, patch, { fromUpload: true });
+    } catch (error: unknown) {
+      if (!isMountedRef.current || controller.signal.aborted) {
+        return;
+      }
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
+      const message =
+        error instanceof Error && error.message.length > 0
+          ? error.message
+          : 'Failed to import image.';
+      setUploadState({
+        status: 'error',
+        message,
+        retrySource: { kind: 'remote-url', url },
+      });
+    } finally {
+      settleTaskIfActive(taskId);
+    }
+  };
+
+  useEffect(() => {
+    if (!pendingUploadTask) {
+      return;
+    }
+    if (lastStartedTaskIdRef.current === pendingUploadTask.id) {
+      return;
+    }
+    lastStartedTaskIdRef.current = pendingUploadTask.id;
+    if (pendingUploadTask.kind === 'file') {
+      void startUpload(pendingUploadTask.file, pendingUploadTask.id);
+    } else {
+      void startRemoteUrlImport(pendingUploadTask.url, pendingUploadTask.id);
+    }
+  });
 
   const handleFileChange = (event: ChangeEvent<HTMLInputElement>): void => {
     const file = event.target.files?.[0];
@@ -1188,6 +2006,74 @@ function EditableImageBlockItem({
     );
   };
 
+  const isNestedTextInput = (target: EventTarget | null): boolean => {
+    if (!(target instanceof HTMLElement)) {
+      return false;
+    }
+    return target.tagName === 'INPUT' || target.tagName === 'TEXTAREA';
+  };
+
+  const handleContainerKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (disabled || isNestedTextInput(event.target) || event.nativeEvent.isComposing) {
+      return;
+    }
+
+    if (
+      (event.metaKey || event.ctrlKey) &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.key.toLowerCase() === 'd'
+    ) {
+      event.preventDefault();
+      onDuplicateBlock(block.id);
+      return;
+    }
+
+    if (
+      event.target !== event.currentTarget ||
+      event.repeat ||
+      event.shiftKey ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey
+    ) {
+      return;
+    }
+
+    if (event.key === 'Backspace' || event.key === 'Delete') {
+      event.preventDefault();
+      cancelUpload();
+      onKeyboardDelete(
+        block.id,
+        event.key === 'Backspace' ? 'previous' : 'next',
+      );
+    }
+  };
+
+  const handleImageBlockCopy = (event: ClipboardEvent<HTMLDivElement>): void => {
+    if (isNestedTextInput(event.target)) {
+      return;
+    }
+    event.preventDefault();
+    onCopyBlock(block.id, event.clipboardData);
+  };
+
+  const handleImageBlockCut = (event: ClipboardEvent<HTMLDivElement>): void => {
+    if (disabled || isNestedTextInput(event.target)) {
+      return;
+    }
+    event.preventDefault();
+    cancelUpload();
+    onCutBlock(block.id, event.clipboardData);
+  };
+
+  const handleImageBlockPaste = (event: ClipboardEvent<HTMLDivElement>): void => {
+    if (disabled || isNestedTextInput(event.target)) {
+      return;
+    }
+    onPasteAfterBlock(block.id, event);
+  };
+
   return (
     <div
       ref={containerRef}
@@ -1200,6 +2086,10 @@ function EditableImageBlockItem({
       data-block-focused={isFocused ? 'true' : 'false'}
       onFocus={() => onFocusBlock(block.id)}
       onBlur={handleBlur}
+      onKeyDown={handleContainerKeyDown}
+      onCopy={handleImageBlockCopy}
+      onCut={handleImageBlockCut}
+      onPaste={handleImageBlockPaste}
       style={{
         position: 'relative',
         ...(isFocused ? FOCUSED_BLOCK_STYLE : {}),
@@ -1220,22 +2110,27 @@ function EditableImageBlockItem({
         <FloatingImageMenuBar
           blockId={block.id}
           altInputId={altInputId}
+          altInputRef={altInputRef}
           alt={block.alt}
           hasImage={displaySrc !== null}
           isUploading={isUploading}
           canUpload={canUpload}
           hasUploadHandler={hasUploadHandler}
-          index={index}
-          total={total}
           disabled={disabled}
           onTriggerUpload={triggerFilePicker}
-          onAltChange={(nextAlt) => onImageChange(block.id, { alt: nextAlt })}
-          onMoveUp={onMoveUp}
-          onMoveDown={onMoveDown}
-          onRemove={(id) => {
+          onAltChange={(nextAlt, caretOffset) =>
+            onImageChange(
+              block.id,
+              { alt: nextAlt },
+              { field: 'alt', caretOffset },
+            )
+          }
+          onCopy={(id) => onCopyBlock(id)}
+          onCut={(id) => {
             cancelUpload();
-            onRemove(id);
+            onCutBlock(id);
           }}
+          onDuplicate={onDuplicateBlock}
         />
       ) : null}
 
@@ -1386,6 +2281,7 @@ function EditableImageBlockItem({
         {isFocused ? (
           <figcaption style={{ marginTop: '6px' }}>
             <textarea
+              ref={captionInputRef}
               aria-label="Image caption"
               value={captionText}
               rows={Math.max(1, captionText.split('\n').length)}
@@ -1393,7 +2289,11 @@ function EditableImageBlockItem({
               placeholder="Add a caption…"
               data-d-editor-image-caption={block.id}
               onChange={(event) =>
-                onImageChange(block.id, { caption: event.target.value })
+                onImageChange(
+                  block.id,
+                  { caption: event.target.value },
+                  { field: 'caption', caretOffset: event.target.selectionStart },
+                )
               }
               style={{
                 ...AUTO_SIZING_TEXTAREA_STYLE,
@@ -1454,12 +2354,22 @@ function EditableImageBlockItem({
           }}
         >
           <span>{uploadState.message}</span>
-          {uploadState.file && !disabled && hasUploadHandler ? (
+          {uploadState.retrySource &&
+          !disabled &&
+          ((uploadState.retrySource.kind === 'file' && hasUploadHandler) ||
+            (uploadState.retrySource.kind === 'remote-url' &&
+              Boolean(onImportImageUrl))) ? (
             <button
               type="button"
               onClick={() => {
-                if (uploadState.file) {
-                  void startUpload(uploadState.file);
+                const retry = uploadState.retrySource;
+                if (!retry) {
+                  return;
+                }
+                if (retry.kind === 'file') {
+                  void startUpload(retry.file);
+                } else {
+                  void startRemoteUrlImport(retry.url);
                 }
               }}
               style={{
@@ -1483,26 +2393,850 @@ function EditableImageBlockItem({
   );
 }
 
+interface PointerDragSession {
+  readonly pointerId: number;
+  readonly blockId: string;
+  readonly fromIndex: number;
+  readonly label: string;
+  readonly handleElement: HTMLButtonElement;
+  readonly startClientY: number;
+  readonly startEditorTop: number;
+  readonly draggedHeight: number;
+  lastClientY: number;
+  insertionIndex: number;
+  rafId: number | null;
+  lastFrameTime: number | null;
+  cleanupListeners: (() => void) | null;
+}
+
+interface KeyboardGrabSession {
+  readonly blockId: string;
+  readonly originIndex: number;
+}
+
+interface PendingFocusBlock {
+  readonly blockId: string;
+  readonly field?: HistorySelectionField | null;
+  readonly caret?: TextCaretPlacement | number | null;
+}
+
 /**
  * Interactive SSR-safe React stack editor for `d-editor`.
  * Each component renders content only; controls live in a floating menu bar
- * anchored to the component's top-left when focused.
+ * anchored to the component's top-left when focused, and a 6-dot handle on the
+ * left lets users drag and drop components to reorder them.
  */
-export function DEditor({
-  document,
-  onChange,
-  image,
-  className,
-}: DEditorProps): ReactElement {
+export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
+  { document, onChange, image, clipboard, history, className },
+  ref,
+): ReactElement {
   const idPrefix = useId();
+  const editorRef = useRef<HTMLDivElement | null>(null);
+  const emptyInsertTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const blockWrapperRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const dragHandleRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const pointerDragRef = useRef<PointerDragSession | null>(null);
+  const pendingFlipRectsRef = useRef<Map<string, DOMRect> | null>(null);
+  const pendingRefocusHandleIdRef = useRef<string | null>(null);
+  const ignoringHandleBlurRef = useRef<boolean>(false);
+  const announceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   const documentRef = useRef<DocumentEnvelopeV1>(document);
   documentRef.current = document;
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+
+  const historyEnabled = history?.enabled ?? true;
+  const historyMaxEntries = Math.max(
+    1,
+    Math.trunc(history?.maxEntries ?? DEFAULT_HISTORY_MAX_ENTRIES),
+  );
+  const historyCoalesceMs = Math.max(
+    0,
+    Math.trunc(history?.coalesceMs ?? DEFAULT_HISTORY_COALESCE_MS),
+  );
+  const historyEnabledRef = useRef<boolean>(historyEnabled);
+  historyEnabledRef.current = historyEnabled;
+  const onHistoryStateChangeRef = useRef(history?.onStateChange);
+  onHistoryStateChangeRef.current = history?.onStateChange;
+
+  const historyRef = useRef<DocumentHistoryState | null>(null);
+  if (historyRef.current === null) {
+    historyRef.current = createDocumentHistory(document, {
+      maxEntries: historyMaxEntries,
+      coalesceMs: historyCoalesceMs,
+    });
+  }
+  const lastNotifiedHistoryStatusRef = useRef<HistoryStatus>(
+    getHistoryStatus(historyRef.current),
+  );
+  const pastedUploadBlockIdsRef = useRef<Set<string>>(new Set());
+  const preGrabHistoryRef = useRef<DocumentHistoryState | null>(null);
+  const liveGrabPreviewDocRef = useRef<DocumentEnvelopeV1 | null>(null);
+
+  // Reconcile history synchronously when host replaces `document` externally or changes config.
+  if (
+    !historyEnabled ||
+    (liveGrabPreviewDocRef.current !== null &&
+      areDocumentsEqual(liveGrabPreviewDocRef.current, document))
+  ) {
+    if (!historyEnabled) {
+      if (
+        historyRef.current.past.length > 0 ||
+        historyRef.current.future.length > 0 ||
+        !areDocumentsEqual(historyRef.current.present.document, document)
+      ) {
+        historyRef.current = createDocumentHistory(document, {
+          maxEntries: historyMaxEntries,
+          coalesceMs: historyCoalesceMs,
+        });
+        pastedUploadBlockIdsRef.current.clear();
+      }
+    }
+  } else if (
+    historyRef.current.present.document.id !== document.id ||
+    !areDocumentsEqual(historyRef.current.present.document, document)
+  ) {
+    historyRef.current = createDocumentHistory(document, {
+      maxEntries: historyMaxEntries,
+      coalesceMs: historyCoalesceMs,
+    });
+    pastedUploadBlockIdsRef.current.clear();
+    preGrabHistoryRef.current = null;
+    liveGrabPreviewDocRef.current = null;
+  } else if (
+    historyRef.current.maxEntries !== historyMaxEntries ||
+    historyRef.current.coalesceMs !== historyCoalesceMs
+  ) {
+    historyRef.current = updateHistoryConfig(historyRef.current, {
+      maxEntries: historyMaxEntries,
+      coalesceMs: historyCoalesceMs,
+    });
+  }
+
+  const notifyHistoryStatusIfChanged = useCallback((): void => {
+    const current = historyRef.current;
+    if (!current) {
+      return;
+    }
+    const nextStatus = getHistoryStatus(current);
+    if (!areHistoryStatusesEqual(lastNotifiedHistoryStatusRef.current, nextStatus)) {
+      lastNotifiedHistoryStatusRef.current = nextStatus;
+      onHistoryStateChangeRef.current?.(nextStatus);
+    }
+  }, []);
+
+  useEffect(() => {
+    notifyHistoryStatusIfChanged();
+  }, [document, historyEnabled, historyMaxEntries, historyCoalesceMs, notifyHistoryStatusIfChanged]);
 
   const [openSlotIndex, setOpenSlotIndex] = useState<number | null>(null);
   const [focusedBlockId, setFocusedBlockId] = useState<string | null>(null);
-  const [pendingFocusBlockId, setPendingFocusBlockId] = useState<string | null>(null);
+  const [pendingFocusBlock, setPendingFocusBlock] =
+    useState<PendingFocusBlock | null>(null);
+  const [pendingFocusEmptyTrigger, setPendingFocusEmptyTrigger] =
+    useState<number>(0);
+  const [pendingFocusEditorRoot, setPendingFocusEditorRoot] =
+    useState<number>(0);
   const [isMobileScrolling, setIsMobileScrolling] = useState<boolean>(false);
+  const [draggingBlockId, setDraggingBlockId] = useState<string | null>(null);
+  const [keyboardGrab, setKeyboardGrab] = useState<KeyboardGrabSession | null>(null);
+  const [liveAnnouncement, setLiveAnnouncement] = useState<string>('');
+  const [statusMessage, setStatusMessage] = useState<string>('');
+  const [activeUploadTasks, setActiveUploadTasks] = useState<
+    Record<string, PendingImageUploadTask>
+  >({});
+  const statusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const plainTextPasteArmedRef = useRef<boolean>(false);
+  const plainTextPasteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const nextUploadTaskIdRef = useRef<number>(1);
+  const queuedImageTasksRef = useRef<
+    Array<{ readonly blockId: string; readonly task: PendingImageUploadTask }>
+  >([]);
   const disabled = !onChange;
+
+  const enableMarkdownPaste = clipboard?.enableMarkdownPaste ?? true;
+  const enableHtmlPaste = clipboard?.enableHtmlPaste ?? true;
+  const maxPastedBlocks = Math.max(
+    1,
+    clipboard?.maxPastedBlocks ?? DEFAULT_MAX_PASTED_BLOCKS,
+  );
+  const maxConcurrentImageUploads = Math.max(
+    1,
+    clipboard?.maxConcurrentImageUploads ?? DEFAULT_MAX_CONCURRENT_IMAGE_UPLOADS,
+  );
+  const allowDataUriImageUpload = Boolean(image?.onUpload);
+  const allowRemoteImageImport = Boolean(clipboard?.onImportImageUrl);
+
+  const pumpImageUploadQueue = useCallback(
+    (
+      currentActive: Record<string, PendingImageUploadTask>,
+    ): Record<string, PendingImageUploadTask> => {
+      if (queuedImageTasksRef.current.length === 0) {
+        return currentActive;
+      }
+      const next = { ...currentActive };
+      let changed = false;
+      while (
+        Object.keys(next).length < maxConcurrentImageUploads &&
+        queuedImageTasksRef.current.length > 0
+      ) {
+        const idx = queuedImageTasksRef.current.findIndex(
+          (entry) => !(entry.blockId in next),
+        );
+        if (idx === -1) {
+          break;
+        }
+        const [entry] = queuedImageTasksRef.current.splice(idx, 1);
+        if (entry) {
+          next[entry.blockId] = entry.task;
+          changed = true;
+        }
+      }
+      return changed ? next : currentActive;
+    },
+    [maxConcurrentImageUploads],
+  );
+
+  const enqueueImageUploadTasks = useCallback(
+    (
+      entries: ReadonlyArray<{
+        readonly blockId: string;
+        readonly task: PendingImageUploadTask;
+      }>,
+    ): void => {
+      if (entries.length === 0) {
+        return;
+      }
+      queuedImageTasksRef.current.push(...entries);
+      setActiveUploadTasks((current) => pumpImageUploadQueue(current));
+    },
+    [pumpImageUploadQueue],
+  );
+
+  const handlePendingUploadSettled = useCallback(
+    (blockId: string, taskId: number): void => {
+      setActiveUploadTasks((current) => {
+        const active = current[blockId];
+        if (!active || active.id !== taskId) {
+          return pumpImageUploadQueue(current);
+        }
+        const rest = { ...current };
+        delete rest[blockId];
+        return pumpImageUploadQueue(rest);
+      });
+    },
+    [pumpImageUploadQueue],
+  );
+
+  const dropQueuedUploadsForBlock = useCallback((blockId: string): void => {
+    queuedImageTasksRef.current = queuedImageTasksRef.current.filter(
+      (entry) => entry.blockId !== blockId,
+    );
+    setActiveUploadTasks((current) => {
+      if (!(blockId in current)) {
+        return current;
+      }
+      const rest = { ...current };
+      delete rest[blockId];
+      return pumpImageUploadQueue(rest);
+    });
+  }, [pumpImageUploadQueue]);
+
+  useEffect(() => {
+    return () => {
+      if (statusTimerRef.current !== null) {
+        clearTimeout(statusTimerRef.current);
+      }
+      if (plainTextPasteTimerRef.current !== null) {
+        clearTimeout(plainTextPasteTimerRef.current);
+      }
+    };
+  }, []);
+
+  const announceStatus = (message: string): void => {
+    if (statusTimerRef.current !== null) {
+      clearTimeout(statusTimerRef.current);
+    }
+    setStatusMessage(message);
+    clipboard?.onPasteFeedback?.(message);
+    statusTimerRef.current = setTimeout(() => {
+      statusTimerRef.current = null;
+      setStatusMessage('');
+    }, 2000);
+  };
+
+  const consumePlainTextPasteFlag = (): boolean => {
+    const armed = plainTextPasteArmedRef.current;
+    plainTextPasteArmedRef.current = false;
+    if (plainTextPasteTimerRef.current !== null) {
+      clearTimeout(plainTextPasteTimerRef.current);
+      plainTextPasteTimerRef.current = null;
+    }
+    return armed;
+  };
+
+  const announce = useCallback((message: string): void => {
+    if (announceTimerRef.current !== null) {
+      clearTimeout(announceTimerRef.current);
+      announceTimerRef.current = null;
+    }
+    setLiveAnnouncement('');
+    announceTimerRef.current = setTimeout(() => {
+      announceTimerRef.current = null;
+      setLiveAnnouncement(message);
+    }, 50);
+  }, []);
+
+  const readActiveDomSelection = useCallback((): HistorySelection | null => {
+    if (typeof window === 'undefined') {
+      return null;
+    }
+    const active = window.document.activeElement;
+    if (!(active instanceof HTMLElement)) {
+      return null;
+    }
+    const editorEl = editorRef.current;
+    if (!editorEl || !editorEl.contains(active)) {
+      return null;
+    }
+    const textBlockId = active.getAttribute('data-d-editor-text-input');
+    if (textBlockId && active instanceof HTMLTextAreaElement) {
+      return {
+        blockId: textBlockId,
+        field: 'text',
+        caretOffset: active.selectionStart ?? active.value.length,
+      };
+    }
+    const altBlockId = active.getAttribute('data-d-editor-image-alt');
+    if (altBlockId && active instanceof HTMLInputElement) {
+      return {
+        blockId: altBlockId,
+        field: 'alt',
+        caretOffset: active.selectionStart ?? active.value.length,
+      };
+    }
+    const captionBlockId = active.getAttribute('data-d-editor-image-caption');
+    if (captionBlockId && active instanceof HTMLTextAreaElement) {
+      return {
+        blockId: captionBlockId,
+        field: 'caption',
+        caretOffset: active.selectionStart ?? active.value.length,
+      };
+    }
+    const blockEl = active.closest<HTMLElement>('[data-d-editor-block]');
+    const blockId = blockEl?.getAttribute('data-block-id') ?? null;
+    if (blockId) {
+      return {
+        blockId,
+        field: 'block',
+        caretOffset: null,
+      };
+    }
+    return null;
+  }, []);
+
+  const commitDocumentChange = useCallback(
+    (
+      nextDoc: DocumentEnvelopeV1,
+      options?: {
+        readonly coalesceKey?: string | null;
+        readonly selectionBefore?: HistorySelection | null;
+        readonly selectionAfter?: HistorySelection | null;
+        readonly forceNewEntry?: boolean;
+        readonly amendPresent?: boolean;
+        readonly amendCoalesceKey?: string | null;
+      },
+    ): void => {
+      const changeCallback = onChangeRef.current;
+      if (!changeCallback) {
+        return;
+      }
+      if (historyEnabledRef.current && historyRef.current) {
+        if (options?.amendPresent) {
+          historyRef.current = replaceHistoryPresent(historyRef.current, nextDoc, {
+            coalesceKey: options.amendCoalesceKey ?? null,
+          });
+        } else {
+          const selectionBefore: HistorySelection | null =
+            options && Object.prototype.hasOwnProperty.call(options, 'selectionBefore')
+              ? (options.selectionBefore ?? null)
+              : readActiveDomSelection();
+          const hasSelectionAfter =
+            options !== undefined &&
+            Object.prototype.hasOwnProperty.call(options, 'selectionAfter');
+          historyRef.current = recordHistoryChange(historyRef.current, nextDoc, {
+            coalesceKey: options?.coalesceKey ?? null,
+            timestampMs: Date.now(),
+            selectionBefore,
+            ...(hasSelectionAfter
+              ? { selectionAfter: options.selectionAfter ?? null }
+              : {}),
+            forceNewEntry: options?.forceNewEntry ?? false,
+          });
+        }
+        notifyHistoryStatusIfChanged();
+      }
+      changeCallback(nextDoc);
+    },
+    [notifyHistoryStatusIfChanged, readActiveDomSelection],
+  );
+
+  const dropUploadsRemovedByTransition = useCallback(
+    (prevDoc: DocumentEnvelopeV1, nextDoc: DocumentEnvelopeV1): void => {
+      const nextIds = new Set(nextDoc.blocks.map((item) => item.id));
+      for (const block of prevDoc.blocks) {
+        if (!nextIds.has(block.id)) {
+          dropQueuedUploadsForBlock(block.id);
+        }
+      }
+    },
+    [dropQueuedUploadsForBlock],
+  );
+
+  const applyHistoryTransition = useCallback(
+    (direction: 'undo' | 'redo'): boolean => {
+      const changeCallback = onChangeRef.current;
+      if (
+        !changeCallback ||
+        !historyEnabledRef.current ||
+        !historyRef.current ||
+        pointerDragRef.current !== null
+      ) {
+        return false;
+      }
+
+      if (preGrabHistoryRef.current !== null) {
+        historyRef.current = preGrabHistoryRef.current;
+        preGrabHistoryRef.current = null;
+        liveGrabPreviewDocRef.current = null;
+        setKeyboardGrab(null);
+      }
+
+      const prevDoc = documentRef.current;
+      const result =
+        direction === 'undo'
+          ? undoHistory(historyRef.current)
+          : redoHistory(historyRef.current);
+      if (!result.changed) {
+        return false;
+      }
+
+      historyRef.current = result.state;
+      pastedUploadBlockIdsRef.current.clear();
+      dropUploadsRemovedByTransition(prevDoc, result.document);
+      setOpenSlotIndex(null);
+      setKeyboardGrab(null);
+
+      const sel = result.selection;
+      const restoredBlock =
+        sel?.blockId !== null && sel?.blockId !== undefined
+          ? result.document.blocks.find((item) => item.id === sel.blockId)
+          : undefined;
+
+      if (restoredBlock && sel) {
+        setPendingFocusEmptyTrigger(0);
+        setPendingFocusEditorRoot(0);
+        setFocusedBlockId(restoredBlock.id);
+        setPendingFocusBlock({
+          blockId: restoredBlock.id,
+          field: sel.field,
+          caret: sel.caretOffset,
+        });
+      } else if (result.document.blocks.length === 0) {
+        setFocusedBlockId(null);
+        setPendingFocusBlock(null);
+        setPendingFocusEditorRoot(0);
+        setPendingFocusEmptyTrigger((count) => count + 1);
+      } else {
+        setPendingFocusEmptyTrigger(0);
+        setPendingFocusBlock(null);
+        const keepFocused =
+          focusedBlockId !== null &&
+          result.document.blocks.some((b) => b.id === focusedBlockId);
+        if (!keepFocused) {
+          setFocusedBlockId(null);
+          setPendingFocusEditorRoot((count) => count + 1);
+        }
+      }
+
+      notifyHistoryStatusIfChanged();
+      changeCallback(result.document);
+      announce(direction === 'undo' ? 'Undid last change.' : 'Redid change.');
+      return true;
+    },
+    [
+      announce,
+      dropUploadsRemovedByTransition,
+      focusedBlockId,
+      notifyHistoryStatusIfChanged,
+    ],
+  );
+
+  const handleClearHistory = useCallback((): void => {
+    if (!historyRef.current) {
+      return;
+    }
+    historyRef.current = clearDocumentHistory(historyRef.current, {
+      document: documentRef.current,
+    });
+    pastedUploadBlockIdsRef.current.clear();
+    notifyHistoryStatusIfChanged();
+  }, [notifyHistoryStatusIfChanged]);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      undo: () => applyHistoryTransition('undo'),
+      redo: () => applyHistoryTransition('redo'),
+      clearHistory: () => handleClearHistory(),
+      getHistoryState: () =>
+        historyRef.current
+          ? getHistoryStatus(historyRef.current)
+          : { canUndo: false, canRedo: false, undoDepth: 0, redoDepth: 0 },
+    }),
+    [applyHistoryTransition, handleClearHistory],
+  );
+
+  useEffect(() => {
+    const editorEl = editorRef.current;
+    if (!editorEl) {
+      return;
+    }
+    const handleBeforeInput = (event: Event): void => {
+      if (!historyEnabledRef.current || !onChangeRef.current) {
+        return;
+      }
+      const inputEvent = event as InputEvent;
+      const action = resolveHistoryBeforeInputAction(inputEvent.inputType);
+      if (!action) {
+        return;
+      }
+      inputEvent.preventDefault();
+      applyHistoryTransition(action);
+    };
+    editorEl.addEventListener('beforeinput', handleBeforeInput);
+    return () => {
+      editorEl.removeEventListener('beforeinput', handleBeforeInput);
+    };
+  }, [applyHistoryTransition]);
+
+  const handleRootKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (!disabled && historyEnabled) {
+      const historyAction = resolveHistoryShortcutAction({
+        key: event.key,
+        metaKey: event.metaKey,
+        ctrlKey: event.ctrlKey,
+        shiftKey: event.shiftKey,
+        altKey: event.altKey,
+        isComposing: event.nativeEvent.isComposing,
+      });
+      if (historyAction !== null) {
+        event.preventDefault();
+        applyHistoryTransition(historyAction);
+        return;
+      }
+    }
+
+    if (
+      (event.metaKey || event.ctrlKey) &&
+      event.shiftKey &&
+      !event.altKey &&
+      event.key.toLowerCase() === 'v'
+    ) {
+      plainTextPasteArmedRef.current = true;
+      if (plainTextPasteTimerRef.current !== null) {
+        clearTimeout(plainTextPasteTimerRef.current);
+      }
+      plainTextPasteTimerRef.current = setTimeout(() => {
+        plainTextPasteArmedRef.current = false;
+        plainTextPasteTimerRef.current = null;
+      }, 500);
+    }
+  };
+
+  useEffect(() => {
+    if (pendingFocusEmptyTrigger > 0 && document.blocks.length === 0) {
+      const target = emptyInsertTriggerRef.current ?? editorRef.current;
+      target?.focus({ preventScroll: true });
+      setPendingFocusEmptyTrigger(0);
+    }
+  }, [pendingFocusEmptyTrigger, document.blocks.length]);
+
+  useEffect(() => {
+    if (pendingFocusEditorRoot > 0) {
+      editorRef.current?.focus({ preventScroll: true });
+      setPendingFocusEditorRoot(0);
+    }
+  }, [pendingFocusEditorRoot]);
+
+  const clearDropMarker = useCallback((): void => {
+    const editorEl = editorRef.current;
+    if (!editorEl) {
+      return;
+    }
+    editorEl.removeAttribute('data-drop');
+    editorEl.style.removeProperty('--drop-x');
+    editorEl.style.removeProperty('--drop-y');
+    editorEl.style.removeProperty('--drop-w');
+  }, []);
+
+  const snapshotBlockRects = useCallback((): Map<string, DOMRect> => {
+    const snapshot = new Map<string, DOMRect>();
+    for (const [id, el] of blockWrapperRefs.current.entries()) {
+      if (typeof el.getAnimations === 'function') {
+        for (const anim of el.getAnimations()) {
+          anim.finish();
+        }
+      }
+      snapshot.set(id, el.getBoundingClientRect());
+    }
+    return snapshot;
+  }, []);
+
+  const updatePointerDragVisuals = useCallback(
+    (clientY: number): void => {
+      const session = pointerDragRef.current;
+      const editorEl = editorRef.current;
+      if (!session || !editorEl) {
+        return;
+      }
+
+      session.lastClientY = clientY;
+      const editorRect = editorEl.getBoundingClientRect();
+      const blocks = documentRef.current.blocks;
+
+      // Keep the lifted item glued under the pointer even while ancestors scroll
+      const draggedEl = blockWrapperRefs.current.get(session.blockId);
+      if (draggedEl) {
+        const dy = clientY - session.startClientY - (editorRect.top - session.startEditorTop);
+        draggedEl.style.translate = `0px ${dy}px`;
+      }
+
+      // Compute layout midpoints from untransformed offsetTop/offsetHeight
+      const pointerYInEditor =
+        Math.max(editorRect.top, Math.min(editorRect.bottom, clientY)) -
+        editorRect.top -
+        editorEl.clientTop +
+        editorEl.scrollTop;
+
+      const midpoints: number[] = [];
+      for (const block of blocks) {
+        const wrapper = blockWrapperRefs.current.get(block.id);
+        if (wrapper) {
+          midpoints.push(wrapper.offsetTop + wrapper.offsetHeight / 2);
+        } else {
+          midpoints.push(0);
+        }
+      }
+
+      const insertionIndex = computeInsertionIndexFromMidpoints(
+        pointerYInEditor,
+        midpoints,
+      );
+      session.insertionIndex = insertionIndex;
+
+      const targetIndex = resolveDropTargetIndex(session.fromIndex, insertionIndex);
+      if (targetIndex === null) {
+        clearDropMarker();
+        return;
+      }
+
+      let markerY: number | null = null;
+      if (insertionIndex === 0) {
+        const firstBlock = blocks[0];
+        const firstEl = firstBlock ? blockWrapperRefs.current.get(firstBlock.id) : null;
+        if (firstEl) {
+          markerY = firstEl.getBoundingClientRect().top - HALF_BLOCK_STACK_GAP_PX;
+        }
+      } else if (insertionIndex >= blocks.length) {
+        const lastBlock = blocks[blocks.length - 1];
+        const lastEl = lastBlock ? blockWrapperRefs.current.get(lastBlock.id) : null;
+        if (lastEl) {
+          markerY = lastEl.getBoundingClientRect().bottom + HALF_BLOCK_STACK_GAP_PX;
+        }
+      } else {
+        const prevBlock = blocks[insertionIndex - 1];
+        const nextBlock = blocks[insertionIndex];
+        const prevEl = prevBlock ? blockWrapperRefs.current.get(prevBlock.id) : null;
+        const nextEl = nextBlock ? blockWrapperRefs.current.get(nextBlock.id) : null;
+        if (prevEl && nextEl) {
+          markerY =
+            (prevEl.getBoundingClientRect().bottom +
+              nextEl.getBoundingClientRect().top) /
+            2;
+        }
+      }
+
+      if (markerY !== null) {
+        editorEl.setAttribute('data-drop', 'true');
+        editorEl.style.setProperty('--drop-x', `${editorRect.left}px`);
+        editorEl.style.setProperty('--drop-y', `${markerY}px`);
+        editorEl.style.setProperty('--drop-w', `${editorRect.width}px`);
+      } else {
+        clearDropMarker();
+      }
+    },
+    [clearDropMarker],
+  );
+
+  const finishPointerDrag = useCallback(
+    (mode: 'commit' | 'cancel'): void => {
+      const session = pointerDragRef.current;
+      if (!session) {
+        return;
+      }
+      pointerDragRef.current = null;
+
+      if (session.rafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(session.rafId);
+      }
+      session.cleanupListeners?.();
+      session.cleanupListeners = null;
+
+      try {
+        if (
+          typeof session.handleElement.hasPointerCapture === 'function' &&
+          session.handleElement.hasPointerCapture(session.pointerId)
+        ) {
+          session.handleElement.releasePointerCapture(session.pointerId);
+        }
+      } catch {
+        // Ignore if pointer capture was already released.
+      }
+
+      clearDropMarker();
+
+      const draggedEl = blockWrapperRefs.current.get(session.blockId);
+      const releasedRect = draggedEl?.getBoundingClientRect() ?? null;
+      const targetIndex =
+        mode === 'commit'
+          ? resolveDropTargetIndex(session.fromIndex, session.insertionIndex)
+          : null;
+
+      if (targetIndex !== null && onChangeRef.current) {
+        const snapshot = snapshotBlockRects();
+        if (releasedRect) {
+          snapshot.set(session.blockId, releasedRect);
+        }
+        if (draggedEl) {
+          draggedEl.style.translate = '';
+        }
+        pendingFlipRectsRef.current = snapshot;
+        setDraggingBlockId(null);
+        const currentDoc = documentRef.current;
+        if (
+          session.fromIndex >= 0 &&
+          session.fromIndex < currentDoc.blocks.length &&
+          targetIndex >= 0 &&
+          targetIndex < currentDoc.blocks.length
+        ) {
+          const movedDoc = moveBlock(currentDoc, session.fromIndex, targetIndex);
+          commitDocumentChange(movedDoc, {
+            coalesceKey: null,
+            selectionBefore: {
+              blockId: session.blockId,
+              field: 'block',
+              caretOffset: null,
+            },
+            selectionAfter: {
+              blockId: session.blockId,
+              field: 'block',
+              caretOffset: null,
+            },
+          });
+          announce(
+            `Moved ${session.label} to position ${targetIndex + 1} of ${currentDoc.blocks.length}.`,
+          );
+        }
+        return;
+      }
+
+      if (draggedEl) {
+        draggedEl.style.translate = '';
+      }
+      setDraggingBlockId(null);
+
+      if (mode === 'cancel' && draggedEl && releasedRect) {
+        if (typeof draggedEl.scrollIntoView === 'function') {
+          draggedEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        }
+        if (!prefersReducedMotion() && typeof draggedEl.animate === 'function') {
+          const finalRect = draggedEl.getBoundingClientRect();
+          const dx = releasedRect.left - finalRect.left;
+          const dy = releasedRect.top - finalRect.top;
+          if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) {
+            draggedEl.animate(
+              [{ translate: `${dx}px ${dy}px` }, { translate: '0px 0px' }],
+              { duration: 200, easing: 'cubic-bezier(0.2, 0, 0, 1)' },
+            );
+          }
+        }
+        announce(`Cancelled moving ${session.label}.`);
+      }
+    },
+    [announce, clearDropMarker, commitDocumentChange, snapshotBlockRects],
+  );
+
+  // Cleanup any in-flight drag or announcement timer on unmount
+  useEffect(() => {
+    return () => {
+      const session = pointerDragRef.current;
+      if (session) {
+        if (session.rafId !== null && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(session.rafId);
+        }
+        session.cleanupListeners?.();
+        session.cleanupListeners = null;
+      }
+      pointerDragRef.current = null;
+      if (announceTimerRef.current !== null) {
+        clearTimeout(announceTimerRef.current);
+        announceTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // FLIP animation + focus restoration after block reordering
+  useIsomorphicLayoutEffect(() => {
+    const prevRects = pendingFlipRectsRef.current;
+    pendingFlipRectsRef.current = null;
+
+    const refocusId = pendingRefocusHandleIdRef.current;
+    pendingRefocusHandleIdRef.current = null;
+    if (refocusId) {
+      const wrapperEl = blockWrapperRefs.current.get(refocusId);
+      if (wrapperEl && typeof wrapperEl.scrollIntoView === 'function') {
+        wrapperEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      }
+      const handleEl = dragHandleRefs.current.get(refocusId);
+      if (handleEl) {
+        ignoringHandleBlurRef.current = true;
+        handleEl.focus({ preventScroll: true });
+        ignoringHandleBlurRef.current = false;
+      }
+    }
+
+    if (!prevRects || prefersReducedMotion()) {
+      return;
+    }
+
+    for (const [id, prevRect] of prevRects.entries()) {
+      const el = blockWrapperRefs.current.get(id);
+      if (!el || typeof el.animate !== 'function') {
+        continue;
+      }
+      const nextRect = el.getBoundingClientRect();
+      const dx = prevRect.left - nextRect.left;
+      const dy = prevRect.top - nextRect.top;
+      if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) {
+        el.animate(
+          [{ translate: `${dx}px ${dy}px` }, { translate: '0px 0px' }],
+          { duration: 200, easing: 'cubic-bezier(0.2, 0, 0, 1)' },
+        );
+      }
+    }
+  }, [document.blocks]);
 
   useEffect(() => {
     if (
@@ -1571,6 +3305,7 @@ export function DEditor({
     if (!onChange) {
       return;
     }
+    const selectionBefore = readActiveDomSelection();
     const currentDoc = documentRef.current;
     const nextId = generateNextBlockId(currentDoc);
     const nextBlock =
@@ -1579,9 +3314,36 @@ export function DEditor({
         : createBlockFromVariant(nextId, kind, '');
     const nextDoc = insertBlock(currentDoc, nextBlock, index);
     setOpenSlotIndex(null);
+    setPendingFocusEmptyTrigger(0);
+    setPendingFocusEditorRoot(0);
     setFocusedBlockId(nextId);
-    setPendingFocusBlockId(nextId);
-    onChange(nextDoc);
+    setPendingFocusBlock({
+      blockId: nextId,
+      field: kind === 'image' ? 'block' : 'text',
+      caret: kind === 'image' ? null : 0,
+    });
+    commitDocumentChange(nextDoc, {
+      coalesceKey: null,
+      selectionBefore,
+      selectionAfter: {
+        blockId: nextId,
+        field: kind === 'image' ? 'block' : 'text',
+        caretOffset: kind === 'image' ? null : 0,
+      },
+    });
+  };
+
+  const handleInsertTextAfterBlock = (blockId: string): void => {
+    if (!onChange) {
+      return;
+    }
+    const currentIndex = documentRef.current.blocks.findIndex(
+      (block) => block.id === blockId,
+    );
+    if (currentIndex === -1) {
+      return;
+    }
+    handleInsert(currentIndex + 1, 'text');
   };
 
   const handleFocusBlock = (blockId: string): void => {
@@ -1591,68 +3353,1012 @@ export function DEditor({
 
   const handleBlurBlock = (blockId: string): void => {
     setFocusedBlockId((current) => (current === blockId ? null : current));
+    if (historyEnabled && historyRef.current) {
+      historyRef.current = commitHistoryBarrier(historyRef.current);
+    }
   };
 
-  const handleTextChange = (blockId: string, nextText: string): void => {
+  const handleTextChange = (
+    blockId: string,
+    nextText: string,
+    meta?: TextChangeMeta,
+  ): void => {
     if (!onChange) {
       return;
     }
-    onChange(updateTextBlockContent(documentRef.current, blockId, nextText));
+    const currentDoc = documentRef.current;
+    const existing = currentDoc.blocks.find((block) => block.id === blockId);
+    const prevLength =
+      existing && !isImageBlock(existing) ? existing.text.length : 0;
+    const nextCaret =
+      meta?.caretOffset !== undefined && meta.caretOffset !== null
+        ? meta.caretOffset
+        : nextText.length;
+    const nextDoc = updateTextBlockContent(currentDoc, blockId, nextText);
+    commitDocumentChange(nextDoc, {
+      coalesceKey: getHistoryCoalesceKey('text', blockId),
+      forceNewEntry: meta?.forceNewEntry ?? false,
+      selectionBefore: {
+        blockId,
+        field: 'text',
+        caretOffset: prevLength,
+      },
+      selectionAfter: {
+        blockId,
+        field: 'text',
+        caretOffset: nextCaret,
+      },
+    });
   };
 
   const handleVariantChange = (blockId: string, nextVariant: TextBlockVariant): void => {
     if (!onChange) {
       return;
     }
-    onChange(convertTextBlock(documentRef.current, blockId, nextVariant));
+    const currentDoc = documentRef.current;
+    const existing = currentDoc.blocks.find((block) => block.id === blockId);
+    const caret = existing && !isImageBlock(existing) ? existing.text.length : null;
+    const sel: HistorySelection = {
+      blockId,
+      field: 'text',
+      caretOffset: caret,
+    };
+    commitDocumentChange(convertTextBlock(currentDoc, blockId, nextVariant), {
+      coalesceKey: null,
+      selectionBefore: sel,
+      selectionAfter: sel,
+    });
   };
 
-  const handleImageChange = (blockId: string, patch: UpdateImageBlockPatch): void => {
+  const handleImageChange = (
+    blockId: string,
+    patch: UpdateImageBlockPatch,
+    meta?: ImageChangeMeta,
+  ): void => {
     if (!onChange) {
       return;
     }
     const currentDoc = documentRef.current;
-    if (!currentDoc.blocks.some((block) => block.id === blockId && isImageBlock(block))) {
+    const existing = currentDoc.blocks.find(
+      (block): block is ImageBlock => block.id === blockId && isImageBlock(block),
+    );
+    if (!existing) {
       return;
     }
-    onChange(updateImageBlock(currentDoc, blockId, patch));
+    const nextDoc = updateImageBlock(currentDoc, blockId, patch);
+
+    if (meta?.fromUpload && pastedUploadBlockIdsRef.current.has(blockId)) {
+      pastedUploadBlockIdsRef.current.delete(blockId);
+      const pasteUploadKey = getHistoryCoalesceKey('paste-upload', blockId);
+      if (
+        historyRef.current &&
+        historyRef.current.present.coalesceKey === pasteUploadKey &&
+        historyRef.current.past.length > 0
+      ) {
+        commitDocumentChange(nextDoc, {
+          amendPresent: true,
+          amendCoalesceKey: null,
+        });
+        return;
+      }
+    }
+
+    if (meta?.field === 'alt') {
+      const nextAlt = patch.alt ?? existing.alt;
+      commitDocumentChange(nextDoc, {
+        coalesceKey: getHistoryCoalesceKey('image-alt', blockId),
+        selectionBefore: {
+          blockId,
+          field: 'alt',
+          caretOffset: existing.alt.length,
+        },
+        selectionAfter: {
+          blockId,
+          field: 'alt',
+          caretOffset: meta.caretOffset ?? nextAlt.length,
+        },
+      });
+      return;
+    }
+
+    if (meta?.field === 'caption') {
+      const prevCaption = existing.caption ?? '';
+      const nextCaption = patch.caption ?? prevCaption;
+      commitDocumentChange(nextDoc, {
+        coalesceKey: getHistoryCoalesceKey('image-caption', blockId),
+        selectionBefore: {
+          blockId,
+          field: 'caption',
+          caretOffset: prevCaption.length,
+        },
+        selectionAfter: {
+          blockId,
+          field: 'caption',
+          caretOffset: meta.caretOffset ?? nextCaption.length,
+        },
+      });
+      return;
+    }
+
+    const blockSel: HistorySelection = {
+      blockId,
+      field: 'block',
+      caretOffset: null,
+    };
+    commitDocumentChange(nextDoc, {
+      coalesceKey: null,
+      selectionBefore: blockSel,
+      selectionAfter: blockSel,
+    });
   };
 
-  const handleMove = (fromIndex: number, toIndex: number): void => {
-    if (!onChange) {
+  const handleDragHandlePointerDown = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+    block: EditorBlock,
+    index: number,
+  ): void => {
+    if (disabled || pointerDragRef.current !== null) {
       return;
     }
-    onChange(moveBlock(documentRef.current, fromIndex, toIndex));
+    if (event.pointerType === 'mouse' && event.button !== 0) {
+      return;
+    }
+    const editorEl = editorRef.current;
+    const wrapperEl = blockWrapperRefs.current.get(block.id);
+    if (!editorEl || !wrapperEl) {
+      return;
+    }
+
+    event.preventDefault();
+    setOpenSlotIndex(null);
+    setFocusedBlockId(null);
+    setKeyboardGrab(null);
+
+    const handleElement = event.currentTarget;
+    try {
+      if (typeof handleElement.setPointerCapture === 'function') {
+        handleElement.setPointerCapture(event.pointerId);
+      }
+    } catch {
+      // Ignore pointer capture errors in synthetic test environments.
+    }
+
+    const editorRect = editorEl.getBoundingClientRect();
+    const wrapperRect = wrapperEl.getBoundingClientRect();
+
+    const session: PointerDragSession = {
+      pointerId: event.pointerId,
+      blockId: block.id,
+      fromIndex: index,
+      label: getBlockDisplayLabel(block),
+      handleElement,
+      startClientY: event.clientY,
+      startEditorTop: editorRect.top,
+      draggedHeight: wrapperRect.height,
+      lastClientY: event.clientY,
+      insertionIndex: index,
+      rafId: null,
+      lastFrameTime: null,
+      cleanupListeners: null,
+    };
+
+    if (typeof window !== 'undefined') {
+      const handlePointerMove = (moveEvent: PointerEvent): void => {
+        const active = pointerDragRef.current;
+        if (!active || active !== session || moveEvent.pointerId !== active.pointerId) {
+          return;
+        }
+        updatePointerDragVisuals(moveEvent.clientY);
+      };
+
+      const handlePointerUp = (upEvent: PointerEvent): void => {
+        const active = pointerDragRef.current;
+        if (!active || active !== session || upEvent.pointerId !== active.pointerId) {
+          return;
+        }
+        updatePointerDragVisuals(upEvent.clientY);
+        finishPointerDrag('commit');
+      };
+
+      const handlePointerCancel = (cancelEvent: PointerEvent): void => {
+        const active = pointerDragRef.current;
+        if (!active || active !== session || cancelEvent.pointerId !== active.pointerId) {
+          return;
+        }
+        finishPointerDrag('cancel');
+      };
+
+      const handleLostPointerCapture = (lostEvent: PointerEvent): void => {
+        const active = pointerDragRef.current;
+        if (!active || active !== session || lostEvent.pointerId !== active.pointerId) {
+          return;
+        }
+        finishPointerDrag('commit');
+      };
+
+      const handleKeyDown = (keyEvent: globalThis.KeyboardEvent): void => {
+        if (keyEvent.key === 'Escape' && pointerDragRef.current === session) {
+          keyEvent.preventDefault();
+          finishPointerDrag('cancel');
+        }
+      };
+
+      window.document.addEventListener('pointermove', handlePointerMove);
+      window.document.addEventListener('pointerup', handlePointerUp);
+      window.document.addEventListener('pointercancel', handlePointerCancel);
+      window.document.addEventListener('keydown', handleKeyDown);
+      handleElement.addEventListener('lostpointercapture', handleLostPointerCapture);
+
+      session.cleanupListeners = () => {
+        window.document.removeEventListener('pointermove', handlePointerMove);
+        window.document.removeEventListener('pointerup', handlePointerUp);
+        window.document.removeEventListener('pointercancel', handlePointerCancel);
+        window.document.removeEventListener('keydown', handleKeyDown);
+        handleElement.removeEventListener(
+          'lostpointercapture',
+          handleLostPointerCapture,
+        );
+      };
+    }
+
+    pointerDragRef.current = session;
+    setDraggingBlockId(block.id);
+    updatePointerDragVisuals(event.clientY);
+
+    // Auto-scroll loop while dragging near top/bottom edge of scroll container
+    if (typeof requestAnimationFrame === 'function') {
+      const scrollContainer = findVerticalScrollContainer(editorEl);
+      const tick = (now: number): void => {
+        const active = pointerDragRef.current;
+        if (!active || active !== session) {
+          return;
+        }
+        const dt =
+          active.lastFrameTime === null
+            ? 16
+            : Math.min(64, Math.max(1, now - active.lastFrameTime));
+        active.lastFrameTime = now;
+
+        const isWindow = scrollContainer === window;
+        const containerTop = isWindow
+          ? 0
+          : (scrollContainer as HTMLElement).getBoundingClientRect().top;
+        const containerBottom = isWindow
+          ? window.innerHeight
+          : (scrollContainer as HTMLElement).getBoundingClientRect().bottom;
+        const containerHeight = Math.max(1, containerBottom - containerTop);
+        const edgeZone = Math.max(
+          48,
+          Math.min(active.draggedHeight, containerHeight / 3),
+        );
+
+        let velocityPxPerSec = 0;
+        if (active.lastClientY < containerTop + edgeZone) {
+          const depth = Math.min(
+            2,
+            (containerTop + edgeZone - active.lastClientY) / edgeZone,
+          );
+          velocityPxPerSec = -depth * 480;
+        } else if (active.lastClientY > containerBottom - edgeZone) {
+          const depth = Math.min(
+            2,
+            (active.lastClientY - (containerBottom - edgeZone)) / edgeZone,
+          );
+          velocityPxPerSec = depth * 480;
+        }
+
+        if (velocityPxPerSec !== 0) {
+          const step = (velocityPxPerSec * dt) / 1000;
+          if (isWindow) {
+            const beforeY = window.scrollY;
+            window.scrollBy(0, step);
+            if (window.scrollY !== beforeY) {
+              updatePointerDragVisuals(active.lastClientY);
+            }
+          } else {
+            const scroller = scrollContainer as HTMLElement;
+            const beforeTop = scroller.scrollTop;
+            scroller.scrollTop += step;
+            if (scroller.scrollTop !== beforeTop) {
+              updatePointerDragVisuals(active.lastClientY);
+            }
+          }
+        }
+
+        active.rafId = requestAnimationFrame(tick);
+      };
+      session.rafId = requestAnimationFrame(tick);
+    }
+  };
+
+  const handleDragHandleKeyDown = (
+    event: KeyboardEvent<HTMLButtonElement>,
+    block: EditorBlock,
+    index: number,
+  ): void => {
+    if (disabled || !onChange) {
+      return;
+    }
+    const label = getBlockDisplayLabel(block);
+    const total = document.blocks.length;
+    const isGrabbed = keyboardGrab?.blockId === block.id;
+
+    if (event.key === ' ' || event.key === 'Enter') {
+      event.preventDefault();
+      if (event.repeat) {
+        return;
+      }
+      if (isGrabbed) {
+        const baseHistory = preGrabHistoryRef.current;
+        preGrabHistoryRef.current = null;
+        liveGrabPreviewDocRef.current = null;
+        setKeyboardGrab(null);
+        if (historyEnabled && baseHistory && historyRef.current) {
+          const finalDoc = documentRef.current;
+          if (!areDocumentsEqual(baseHistory.present.document, finalDoc)) {
+            historyRef.current = recordHistoryChange(baseHistory, finalDoc, {
+              coalesceKey: null,
+              timestampMs: Date.now(),
+              selectionBefore: {
+                blockId: block.id,
+                field: 'block',
+                caretOffset: null,
+              },
+              selectionAfter: {
+                blockId: block.id,
+                field: 'block',
+                caretOffset: null,
+              },
+            });
+            notifyHistoryStatusIfChanged();
+          } else {
+            historyRef.current = baseHistory;
+          }
+        }
+        announce(`Dropped ${label} at position ${index + 1} of ${total}.`);
+      } else {
+        setOpenSlotIndex(null);
+        setFocusedBlockId(null);
+        preGrabHistoryRef.current = historyRef.current;
+        liveGrabPreviewDocRef.current = documentRef.current;
+        setKeyboardGrab({ blockId: block.id, originIndex: index });
+        announce(
+          `Grabbed ${label}, position ${index + 1} of ${total}. Use Up and Down arrow keys to move, Space or Enter to drop, Escape to cancel.`,
+        );
+      }
+      return;
+    }
+
+    if (!isGrabbed) {
+      return;
+    }
+
+    if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+      event.preventDefault();
+      const nextIndex = event.key === 'ArrowUp' ? index - 1 : index + 1;
+      if (nextIndex < 0 || nextIndex >= total) {
+        return;
+      }
+      pendingFlipRectsRef.current = snapshotBlockRects();
+      pendingRefocusHandleIdRef.current = block.id;
+      ignoringHandleBlurRef.current = true;
+      const previewDoc = moveBlock(documentRef.current, index, nextIndex);
+      liveGrabPreviewDocRef.current = previewDoc;
+      onChange(previewDoc);
+      announce(`Moved ${label} to position ${nextIndex + 1} of ${total}.`);
+      return;
+    }
+
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      const originIndex = keyboardGrab.originIndex;
+      const baseHistory = preGrabHistoryRef.current;
+      preGrabHistoryRef.current = null;
+      liveGrabPreviewDocRef.current = null;
+      if (baseHistory) {
+        historyRef.current = baseHistory;
+      }
+      setKeyboardGrab(null);
+      if (originIndex !== index && originIndex >= 0 && originIndex < total) {
+        pendingFlipRectsRef.current = snapshotBlockRects();
+        pendingRefocusHandleIdRef.current = block.id;
+        ignoringHandleBlurRef.current = true;
+        onChange(moveBlock(documentRef.current, index, originIndex));
+      }
+      announce(`Cancelled moving ${label}.`);
+    }
+  };
+
+  const handleDragHandleBlur = (blockId: string): void => {
+    if (ignoringHandleBlurRef.current) {
+      return;
+    }
+    if (keyboardGrab?.blockId === blockId) {
+      const baseHistory = preGrabHistoryRef.current;
+      preGrabHistoryRef.current = null;
+      liveGrabPreviewDocRef.current = null;
+      if (historyEnabled && baseHistory && historyRef.current) {
+        const finalDoc = documentRef.current;
+        if (!areDocumentsEqual(baseHistory.present.document, finalDoc)) {
+          historyRef.current = recordHistoryChange(baseHistory, finalDoc, {
+            coalesceKey: null,
+            timestampMs: Date.now(),
+            selectionBefore: { blockId, field: 'block', caretOffset: null },
+            selectionAfter: { blockId, field: 'block', caretOffset: null },
+          });
+          notifyHistoryStatusIfChanged();
+        } else {
+          historyRef.current = baseHistory;
+        }
+      }
+    }
+    setKeyboardGrab((current) => (current?.blockId === blockId ? null : current));
   };
 
   const handleRemove = (blockId: string): void => {
     if (!onChange) {
       return;
     }
+    dropQueuedUploadsForBlock(blockId);
+    const currentDoc = documentRef.current;
+    const removedBlock = currentDoc.blocks.find((b) => b.id === blockId);
+    const nextDoc = removeBlock(currentDoc, blockId);
     setFocusedBlockId((current) => (current === blockId ? null : current));
-    onChange(removeBlock(documentRef.current, blockId));
+    setKeyboardGrab((current) => (current?.blockId === blockId ? null : current));
+    if (nextDoc.blocks.length === 0) {
+      setPendingFocusBlock(null);
+      setPendingFocusEditorRoot(0);
+      setPendingFocusEmptyTrigger((count) => count + 1);
+    } else {
+      setPendingFocusBlock(null);
+      setPendingFocusEditorRoot((count) => count + 1);
+    }
+    commitDocumentChange(nextDoc, {
+      coalesceKey: null,
+      selectionBefore: removedBlock
+        ? {
+            blockId,
+            field: isImageBlock(removedBlock) ? 'block' : 'text',
+            caretOffset: isImageBlock(removedBlock)
+              ? null
+              : removedBlock.text.length,
+          }
+        : null,
+      selectionAfter: null,
+    });
+  };
+
+  const handleKeyboardDelete = (
+    blockId: string,
+    direction: DeleteFocusDirection,
+  ): void => {
+    if (!onChange) {
+      return;
+    }
+    dropQueuedUploadsForBlock(blockId);
+    const currentDoc = documentRef.current;
+    const deletedIndex = currentDoc.blocks.findIndex((b) => b.id === blockId);
+    if (deletedIndex === -1) {
+      return;
+    }
+    const deletedBlock = currentDoc.blocks[deletedIndex]!;
+    const focusTarget = resolvePostDeleteFocusTarget(
+      currentDoc.blocks,
+      deletedIndex,
+      direction,
+    );
+    const nextDoc = removeBlock(currentDoc, blockId);
+    setOpenSlotIndex(null);
+    setKeyboardGrab((current) => (current?.blockId === blockId ? null : current));
+
+    let selectionAfter: HistorySelection | null = null;
+    if (focusTarget.kind === 'empty-trigger') {
+      setFocusedBlockId(null);
+      setPendingFocusBlock(null);
+      setPendingFocusEditorRoot(0);
+      setPendingFocusEmptyTrigger((count) => count + 1);
+    } else {
+      setPendingFocusEmptyTrigger(0);
+      setPendingFocusEditorRoot(0);
+      setFocusedBlockId(focusTarget.blockId);
+      const targetBlock = nextDoc.blocks.find((b) => b.id === focusTarget.blockId);
+      const targetCaret =
+        targetBlock && !isImageBlock(targetBlock)
+          ? focusTarget.caret === 'end'
+            ? targetBlock.text.length
+            : 0
+          : null;
+      setPendingFocusBlock({
+        blockId: focusTarget.blockId,
+        field: targetBlock && !isImageBlock(targetBlock) ? 'text' : 'block',
+        caret: focusTarget.caret,
+      });
+      selectionAfter = {
+        blockId: focusTarget.blockId,
+        field: targetBlock && !isImageBlock(targetBlock) ? 'text' : 'block',
+        caretOffset: targetCaret,
+      };
+    }
+
+    commitDocumentChange(nextDoc, {
+      coalesceKey: null,
+      selectionBefore: {
+        blockId,
+        field: isImageBlock(deletedBlock) ? 'block' : 'text',
+        caretOffset: isImageBlock(deletedBlock) ? null : 0,
+      },
+      selectionAfter,
+    });
+  };
+
+  const handleCopyBlock = (
+    blockId: string,
+    nativeData?: DataTransfer | null,
+  ): void => {
+    const block = documentRef.current.blocks.find((item) => item.id === blockId);
+    if (!block) {
+      return;
+    }
+    void writeBlocksToWebClipboard([block], nativeData).then((ok) => {
+      announceStatus(ok ? 'Copied block' : 'Copy failed');
+    });
+  };
+
+  const handleCutBlock = (
+    blockId: string,
+    nativeData?: DataTransfer | null,
+  ): void => {
+    if (!onChange) {
+      return;
+    }
+    const currentDoc = documentRef.current;
+    const block = currentDoc.blocks.find((item) => item.id === blockId);
+    if (!block) {
+      return;
+    }
+    dropQueuedUploadsForBlock(blockId);
+    void writeBlocksToWebClipboard([block], nativeData);
+    const nextDoc = removeBlock(currentDoc, blockId);
+    setFocusedBlockId((current) => (current === blockId ? null : current));
+    setKeyboardGrab((current) => (current?.blockId === blockId ? null : current));
+    if (nextDoc.blocks.length === 0) {
+      setPendingFocusBlock(null);
+      setPendingFocusEditorRoot(0);
+      setPendingFocusEmptyTrigger((count) => count + 1);
+    } else {
+      setPendingFocusBlock(null);
+      setPendingFocusEditorRoot((count) => count + 1);
+    }
+    commitDocumentChange(nextDoc, {
+      coalesceKey: null,
+      selectionBefore: {
+        blockId,
+        field: isImageBlock(block) ? 'block' : 'text',
+        caretOffset: isImageBlock(block) ? null : block.text.length,
+      },
+      selectionAfter: null,
+    });
+    announceStatus('Cut block');
+  };
+
+  const handleDuplicateBlock = (blockId: string): void => {
+    if (!onChange) {
+      return;
+    }
+    const selectionBefore = readActiveDomSelection();
+    const result = duplicateBlock(documentRef.current, blockId);
+    const cloned = result.document.blocks.find(
+      (item) => item.id === result.duplicatedBlockId,
+    );
+    const nextField: HistorySelectionField =
+      cloned && !isImageBlock(cloned) ? 'text' : 'block';
+    const nextCaret = cloned && !isImageBlock(cloned) ? cloned.text.length : null;
+    setOpenSlotIndex(null);
+    setPendingFocusEmptyTrigger(0);
+    setPendingFocusEditorRoot(0);
+    setFocusedBlockId(result.duplicatedBlockId);
+    setPendingFocusBlock({
+      blockId: result.duplicatedBlockId,
+      field: nextField,
+      caret: nextCaret,
+    });
+    commitDocumentChange(result.document, {
+      coalesceKey: null,
+      selectionBefore,
+      selectionAfter: {
+        blockId: result.duplicatedBlockId,
+        field: nextField,
+        caretOffset: nextCaret,
+      },
+    });
+    announceStatus('Duplicated block');
+  };
+
+  const applyClipboardPasteResult = (
+    target: PasteTarget,
+    parsed: WebClipboardReadResult,
+  ): void => {
+    if (!onChange) {
+      return;
+    }
+
+    // 1. Direct binary image files (screenshots / copied image files)
+    if (parsed.imageFiles.length > 0) {
+      if (!image?.onUpload) {
+        announceStatus('Image upload is not configured.');
+        return;
+      }
+
+      // If focused on an empty ImageBlock and pasting a single image, upload into it directly.
+      if (target.kind === 'block' && parsed.imageFiles.length === 1) {
+        const targetBlock = documentRef.current.blocks.find(
+          (item) => item.id === target.blockId,
+        );
+        if (
+          targetBlock &&
+          isImageBlock(targetBlock) &&
+          targetBlock.src.trim().length === 0
+        ) {
+          const taskId = nextUploadTaskIdRef.current++;
+          enqueueImageUploadTasks([
+            {
+              blockId: targetBlock.id,
+              task: { id: taskId, kind: 'file', file: parsed.imageFiles[0]! },
+            },
+          ]);
+          announceStatus('Uploading pasted image…');
+          return;
+        }
+      }
+
+      const placeholders = parsed.imageFiles.map((_, index) =>
+        createImageBlock(`paste_img_${index + 1}`, '', ''),
+      );
+      const selectionBefore = readActiveDomSelection();
+      const result = pasteBlocksAtSelection(
+        documentRef.current,
+        target,
+        placeholders,
+        { preserveSingleBlockType: true },
+      );
+      setOpenSlotIndex(null);
+      setPendingFocusEmptyTrigger(0);
+      setPendingFocusEditorRoot(0);
+      if (result.focusBlockId !== null) {
+        setFocusedBlockId(result.focusBlockId);
+        setPendingFocusBlock({
+          blockId: result.focusBlockId,
+          field: 'block',
+          caret: result.caretOffset,
+        });
+      }
+      const singlePastedId =
+        parsed.imageFiles.length === 1 ? (result.pastedBlockIds[0] ?? null) : null;
+      if (singlePastedId !== null) {
+        pastedUploadBlockIdsRef.current.add(singlePastedId);
+      }
+      commitDocumentChange(result.document, {
+        coalesceKey:
+          singlePastedId !== null
+            ? getHistoryCoalesceKey('paste-upload', singlePastedId)
+            : null,
+        selectionBefore,
+        selectionAfter:
+          result.focusBlockId !== null
+            ? {
+                blockId: result.focusBlockId,
+                field: 'block',
+                caretOffset: null,
+              }
+            : null,
+      });
+
+      const tasks: Array<{
+        readonly blockId: string;
+        readonly task: PendingImageUploadTask;
+      }> = [];
+      parsed.imageFiles.forEach((file, index) => {
+        const blockId = result.pastedBlockIds[index];
+        if (blockId) {
+          const taskId = nextUploadTaskIdRef.current++;
+          tasks.push({ blockId, task: { id: taskId, kind: 'file', file } });
+        }
+      });
+      enqueueImageUploadTasks(tasks);
+
+      const count = tasks.length;
+      const baseMsg =
+        count === 1
+          ? 'Uploading pasted image…'
+          : `Uploading ${count} pasted images…`;
+      announceStatus(
+        parsed.truncated ? `${baseMsg} (limit reached)` : baseMsg,
+      );
+      return;
+    }
+
+    // 2. HTML / fragment / Markdown / plain-text blocks
+    if (parsed.blocks.length === 0) {
+      if (parsed.skippedImageCount > 0) {
+        announceStatus(
+          parsed.skippedImageCount === 1
+            ? 'Skipped 1 external image (upload required)'
+            : `Skipped ${parsed.skippedImageCount} external images (upload required)`,
+        );
+      }
+      return;
+    }
+
+    const selectionBefore = readActiveDomSelection();
+    const result = pasteBlocksAtSelection(
+      documentRef.current,
+      target,
+      parsed.blocks,
+      { preserveSingleBlockType: parsed.preserveSingleBlockType },
+    );
+    setOpenSlotIndex(null);
+    setPendingFocusEmptyTrigger(0);
+    setPendingFocusEditorRoot(0);
+    const focusBlock =
+      result.focusBlockId !== null
+        ? result.document.blocks.find((item) => item.id === result.focusBlockId)
+        : undefined;
+    const focusField: HistorySelectionField | null =
+      focusBlock === undefined
+        ? null
+        : isImageBlock(focusBlock)
+          ? 'block'
+          : 'text';
+    if (result.focusBlockId !== null) {
+      setFocusedBlockId(result.focusBlockId);
+      setPendingFocusBlock({
+        blockId: result.focusBlockId,
+        field: focusField,
+        caret: result.caretOffset,
+      });
+    }
+    const singlePendingImageBlockId =
+      parsed.blocks.length === 1 && parsed.pendingImages.length === 1
+        ? (result.pastedBlockIds[parsed.pendingImages[0]!.blockIndex] ?? null)
+        : null;
+    if (singlePendingImageBlockId !== null) {
+      pastedUploadBlockIdsRef.current.add(singlePendingImageBlockId);
+    }
+    commitDocumentChange(result.document, {
+      coalesceKey:
+        singlePendingImageBlockId !== null
+          ? getHistoryCoalesceKey('paste-upload', singlePendingImageBlockId)
+          : null,
+      selectionBefore,
+      selectionAfter:
+        result.focusBlockId !== null
+          ? {
+              blockId: result.focusBlockId,
+              field: focusField,
+              caretOffset: result.caretOffset,
+            }
+          : null,
+    });
+
+    const tasks: Array<{
+      readonly blockId: string;
+      readonly task: PendingImageUploadTask;
+    }> = [];
+    let extraSkipped = 0;
+
+    for (const pending of parsed.pendingImages) {
+      const allocatedId = result.pastedBlockIds[pending.blockIndex];
+      if (!allocatedId) {
+        continue;
+      }
+      if (pending.kind === 'data-uri') {
+        const file = decodeDataUriToImageFile(
+          pending.source,
+          `pasted-image-${pending.blockIndex + 1}`,
+        );
+        if (file && image?.onUpload) {
+          const taskId = nextUploadTaskIdRef.current++;
+          tasks.push({ blockId: allocatedId, task: { id: taskId, kind: 'file', file } });
+        } else {
+          extraSkipped += 1;
+        }
+      } else if (pending.kind === 'remote-url' && clipboard?.onImportImageUrl) {
+        const taskId = nextUploadTaskIdRef.current++;
+        tasks.push({
+          blockId: allocatedId,
+          task: { id: taskId, kind: 'remote-url', url: pending.source },
+        });
+      }
+    }
+
+    enqueueImageUploadTasks(tasks);
+
+    const totalSkipped = parsed.skippedImageCount + extraSkipped;
+    const summaryParts: string[] = [];
+    if (parsed.truncated) {
+      summaryParts.push(`Pasted first ${parsed.blocks.length} blocks (limit reached)`);
+    } else if (parsed.blocks.length > 1) {
+      summaryParts.push(`Pasted ${parsed.blocks.length} blocks`);
+    } else {
+      summaryParts.push('Pasted');
+    }
+    if (tasks.length > 0) {
+      summaryParts.push(
+        tasks.length === 1
+          ? 'uploading 1 image…'
+          : `uploading ${tasks.length} images…`,
+      );
+    }
+    if (totalSkipped > 0) {
+      summaryParts.push(
+        totalSkipped === 1
+          ? 'skipped 1 external image'
+          : `skipped ${totalSkipped} external images`,
+      );
+    }
+    announceStatus(summaryParts.join('; '));
+  };
+
+  const readWebPastePayload = (
+    data: DataTransfer | null | undefined,
+    plainTextOnly: boolean,
+  ): WebClipboardReadResult | null => {
+    return readBlocksFromWebClipboardData(data, {
+      plainTextOnly,
+      enableMarkdown: enableMarkdownPaste,
+      enableHtml: enableHtmlPaste,
+      maxBlocks: maxPastedBlocks,
+      allowDataUriImageUpload,
+      allowRemoteImageImport,
+    });
+  };
+
+  const handlePasteInText = (
+    block: TextLikeBlock,
+    event: ClipboardEvent<HTMLTextAreaElement>,
+  ): void => {
+    if (!onChange) {
+      return;
+    }
+    const plainTextOnly = consumePlainTextPasteFlag();
+    const parsed = readWebPastePayload(event.clipboardData, plainTextOnly);
+    if (
+      !parsed ||
+      (parsed.blocks.length === 0 &&
+        parsed.imageFiles.length === 0 &&
+        parsed.skippedImageCount === 0)
+    ) {
+      return;
+    }
+
+    const first = parsed.blocks[0];
+    const shouldIntercept =
+      plainTextOnly ||
+      parsed.imageFiles.length > 0 ||
+      parsed.pendingImages.length > 0 ||
+      parsed.skippedImageCount > 0 ||
+      parsed.preserveSingleBlockType ||
+      parsed.blocks.length > 1 ||
+      (first !== undefined && first.type !== 'text') ||
+      (first !== undefined &&
+        block.type === 'heading' &&
+        first.text.includes('\n'));
+
+    if (!shouldIntercept) {
+      return;
+    }
+
+    event.preventDefault();
+    const el = event.currentTarget;
+    applyClipboardPasteResult(
+      {
+        kind: 'text',
+        blockId: block.id,
+        selectionStart: el.selectionStart ?? block.text.length,
+        selectionEnd: el.selectionEnd ?? block.text.length,
+      },
+      parsed,
+    );
+  };
+
+  const handlePasteAfterBlock = (
+    blockId: string,
+    event: ClipboardEvent<HTMLDivElement>,
+  ): void => {
+    if (!onChange) {
+      return;
+    }
+    const plainTextOnly = consumePlainTextPasteFlag();
+    const parsed = readWebPastePayload(event.clipboardData, plainTextOnly);
+    if (
+      !parsed ||
+      (parsed.blocks.length === 0 &&
+        parsed.imageFiles.length === 0 &&
+        parsed.skippedImageCount === 0)
+    ) {
+      return;
+    }
+    event.preventDefault();
+    applyClipboardPasteResult({ kind: 'block', blockId }, parsed);
+  };
+
+  const handlePasteAtEmptyOrSlot = (
+    event: ClipboardEvent<HTMLDivElement>,
+    slotIndex?: number,
+  ): void => {
+    if (!onChange) {
+      return;
+    }
+    const targetEl = event.target as HTMLElement | null;
+    if (
+      targetEl &&
+      (targetEl.tagName === 'INPUT' || targetEl.tagName === 'TEXTAREA')
+    ) {
+      return;
+    }
+    const resolvedIndex =
+      slotIndex ??
+      (openSlotIndex !== null
+        ? openSlotIndex
+        : documentRef.current.blocks.length === 0
+          ? 0
+          : null);
+    if (resolvedIndex === null) {
+      return;
+    }
+    const plainTextOnly = consumePlainTextPasteFlag();
+    const parsed = readWebPastePayload(event.clipboardData, plainTextOnly);
+    if (
+      !parsed ||
+      (parsed.blocks.length === 0 &&
+        parsed.imageFiles.length === 0 &&
+        parsed.skippedImageCount === 0)
+    ) {
+      return;
+    }
+    event.preventDefault();
+    applyClipboardPasteResult({ kind: 'empty', index: resolvedIndex }, parsed);
   };
 
   return (
     <div
+      ref={editorRef}
+      tabIndex={disabled ? undefined : -1}
       data-d-editor=""
       data-document-id={document.id}
       data-schema-version={String(document.schemaVersion)}
       data-block-count={String(document.blocks.length)}
       data-d-editor-scrolling={isMobileScrolling ? 'true' : 'false'}
+      data-d-editor-dragging={draggingBlockId !== null ? 'true' : 'false'}
       className={className}
+      onKeyDown={handleRootKeyDown}
+      onPaste={(event) => handlePasteAtEmptyOrSlot(event)}
       style={{
+        position: 'relative',
         display: 'flex',
         flexDirection: 'column',
         gap: `${BLOCK_STACK_GAP_PX}px`,
+        paddingBlock: `${EDITOR_VERTICAL_PADDING_PX}px`,
         color: '#0f172a',
         overflow: 'visible',
+        outline: 'none',
       }}
     >
       <style>{INSERT_SLOT_STYLES}</style>
+      <div
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        data-d-editor-sr-live=""
+        data-d-editor-status=""
+      >
+        {liveAnnouncement || statusMessage}
+      </div>
       {document.blocks.length === 0 ? (
         <div
+          tabIndex={disabled ? undefined : 0}
           data-d-editor-empty=""
+          onPaste={(event) => handlePasteAtEmptyOrSlot(event, 0)}
           style={{
             padding: '16px',
             borderRadius: '10px',
@@ -1665,7 +4371,7 @@ export function DEditor({
           }}
         >
           <p style={{ margin: 0, fontSize: '0.875rem', color: '#475569' }}>
-            Start your document by inserting a component.
+            Start your document by inserting a component or pasting content.
           </p>
           <InsertSlot
             index={0}
@@ -1674,6 +4380,9 @@ export function DEditor({
             isOpen={openSlotIndex === 0}
             pickerId={`${idPrefix}-picker-0`}
             disabled={disabled}
+            triggerRef={(node) => {
+              emptyInsertTriggerRef.current = node;
+            }}
             onToggle={handleToggleSlot}
             onSelect={handleInsert}
           />
@@ -1682,11 +4391,30 @@ export function DEditor({
         document.blocks.map((block, index) => {
           const nextIndex = index + 1;
           const isBottom = nextIndex === document.blocks.length;
+          const isDraggingThis = draggingBlockId === block.id;
+          const isKeyboardGrabbed = keyboardGrab?.blockId === block.id;
+          const blockLabel = getBlockDisplayLabel(block);
+
           return (
             <div
               key={block.id}
+              ref={(node) => {
+                if (node) {
+                  blockWrapperRefs.current.set(block.id, node);
+                } else {
+                  blockWrapperRefs.current.delete(block.id);
+                }
+              }}
               data-d-editor-block-wrapper={block.id}
-              style={{ position: 'relative' }}
+              data-d-editor-block-dragging={isDraggingThis ? 'true' : undefined}
+              data-d-editor-block-grabbed={isKeyboardGrabbed ? 'true' : undefined}
+              style={{
+                position: 'relative',
+                display: 'grid',
+                gridTemplateColumns: 'auto minmax(0, 1fr) auto',
+                columnGap: '4px',
+                alignItems: 'start',
+              }}
             >
               {index === 0 ? (
                 <InsertSlot
@@ -1702,43 +4430,95 @@ export function DEditor({
                 />
               ) : null}
 
-              {isImageBlock(block) ? (
-                <EditableImageBlockItem
-                  block={block}
-                  index={index}
-                  total={document.blocks.length}
-                  idPrefix={idPrefix}
-                  isFocused={activeFocusedId === block.id}
-                  shouldAutoFocus={pendingFocusBlockId === block.id}
-                  disabled={disabled}
-                  imageConfig={image}
-                  onFocusBlock={handleFocusBlock}
-                  onBlurBlock={handleBlurBlock}
-                  onAutoFocusHandled={() => setPendingFocusBlockId(null)}
-                  onImageChange={handleImageChange}
-                  onMoveUp={(idx) => handleMove(idx, idx - 1)}
-                  onMoveDown={(idx) => handleMove(idx, idx + 1)}
-                  onRemove={handleRemove}
-                />
-              ) : (
-                <EditableTextBlockItem
-                  block={block}
-                  index={index}
-                  total={document.blocks.length}
-                  idPrefix={idPrefix}
-                  isFocused={activeFocusedId === block.id}
-                  shouldAutoFocus={pendingFocusBlockId === block.id}
-                  disabled={disabled}
-                  onFocusBlock={handleFocusBlock}
-                  onBlurBlock={handleBlurBlock}
-                  onAutoFocusHandled={() => setPendingFocusBlockId(null)}
-                  onTextChange={handleTextChange}
-                  onVariantChange={handleVariantChange}
-                  onMoveUp={(idx) => handleMove(idx, idx - 1)}
-                  onMoveDown={(idx) => handleMove(idx, idx + 1)}
-                  onRemove={handleRemove}
-                />
-              )}
+              <DragHandleButton
+                blockId={block.id}
+                label={blockLabel}
+                topOffsetPx={getDragHandleTopOffsetPx(block)}
+                disabled={disabled}
+                isKeyboardGrabbed={isKeyboardGrabbed}
+                buttonRef={(node) => {
+                  if (node) {
+                    dragHandleRefs.current.set(block.id, node);
+                  } else {
+                    dragHandleRefs.current.delete(block.id);
+                  }
+                }}
+                onPointerDown={(event) =>
+                  handleDragHandlePointerDown(event, block, index)
+                }
+                onKeyDown={(event) =>
+                  handleDragHandleKeyDown(event, block, index)
+                }
+                onBlur={() => handleDragHandleBlur(block.id)}
+              />
+
+              <div style={{ minWidth: 0 }}>
+                {isImageBlock(block) ? (
+                  <EditableImageBlockItem
+                    block={block}
+                    idPrefix={idPrefix}
+                    isFocused={activeFocusedId === block.id}
+                    shouldAutoFocus={pendingFocusBlock?.blockId === block.id}
+                    autoFocusField={
+                      pendingFocusBlock?.blockId === block.id
+                        ? pendingFocusBlock.field
+                        : undefined
+                    }
+                    autoFocusCaret={
+                      pendingFocusBlock?.blockId === block.id &&
+                      typeof pendingFocusBlock.caret === 'number'
+                        ? pendingFocusBlock.caret
+                        : undefined
+                    }
+                    disabled={disabled}
+                    imageConfig={image}
+                    onImportImageUrl={clipboard?.onImportImageUrl}
+                    pendingUploadTask={activeUploadTasks[block.id]}
+                    onPendingUploadSettled={handlePendingUploadSettled}
+                    onFocusBlock={handleFocusBlock}
+                    onBlurBlock={handleBlurBlock}
+                    onAutoFocusHandled={() => setPendingFocusBlock(null)}
+                    onImageChange={handleImageChange}
+                    onKeyboardDelete={handleKeyboardDelete}
+                    onCopyBlock={handleCopyBlock}
+                    onCutBlock={handleCutBlock}
+                    onDuplicateBlock={handleDuplicateBlock}
+                    onPasteAfterBlock={handlePasteAfterBlock}
+                  />
+                ) : (
+                  <EditableTextBlockItem
+                    block={block}
+                    idPrefix={idPrefix}
+                    isFocused={activeFocusedId === block.id}
+                    shouldAutoFocus={pendingFocusBlock?.blockId === block.id}
+                    autoFocusCaret={
+                      pendingFocusBlock?.blockId === block.id
+                        ? pendingFocusBlock.caret
+                        : undefined
+                    }
+                    disabled={disabled}
+                    onFocusBlock={handleFocusBlock}
+                    onBlurBlock={handleBlurBlock}
+                    onAutoFocusHandled={() => setPendingFocusBlock(null)}
+                    onTextChange={handleTextChange}
+                    onVariantChange={handleVariantChange}
+                    onEnterInsertTextBlock={handleInsertTextAfterBlock}
+                    onKeyboardDelete={handleKeyboardDelete}
+                    onCopyBlock={handleCopyBlock}
+                    onCutBlock={handleCutBlock}
+                    onDuplicateBlock={handleDuplicateBlock}
+                    onPasteInText={handlePasteInText}
+                  />
+                )}
+              </div>
+
+              <DeleteBlockButton
+                blockId={block.id}
+                label={blockLabel}
+                topOffsetPx={getDragHandleTopOffsetPx(block)}
+                disabled={disabled}
+                onRemove={handleRemove}
+              />
 
               <InsertSlot
                 index={nextIndex}
@@ -1757,4 +4537,6 @@ export function DEditor({
       )}
     </div>
   );
-}
+});
+
+DEditor.displayName = 'DEditor';
