@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.4](https://github.com/nguyen-dc/d-editor/compare/v0.1.3...v0.1.4) (2026-12-28)
+
+
+### Features
+
+* add inline rich text marks support (bold, italic, underline, strikethrough) ([b9c1cdd](https://github.com/nguyen-dc/d-editor/commit/b9c1cdda88a272e2237b7a87da048fae857b57a5))
+* add rich text caption support for image blocks ([3005818](https://github.com/nguyen-dc/d-editor/commit/30058189253eb9b6770de72b9836d082da37adf1))
+
 ## [0.1.3](https://github.com/nguyen-dc/d-editor/compare/v0.1.2...v0.1.3) (2026-12-28)
 
 
