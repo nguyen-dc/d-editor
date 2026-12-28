@@ -5,19 +5,18 @@ import 'package:material_ui/material_ui.dart';
 void main() {
   group('DEditorViewer widget (read-only mode)', () {
     testWidgets(
-      'renders Title, Heading (1, 2, 3), and Plain text without any editing controls',
+      'renders Heading (1, 2, 3) and Plain text without any editing controls',
       (tester) async {
         var doc = createEmptyDocument('doc_viewer_001');
-        doc = insertBlock(doc, createTitleBlock('blk_001', 'Viewer Title'));
-        doc = insertBlock(doc, createHeadingBlock('blk_002', 1, 'Heading One'));
-        doc = insertBlock(doc, createHeadingBlock('blk_003', 2, 'Heading Two'));
+        doc = insertBlock(doc, createHeadingBlock('blk_001', 1, 'Heading One'));
+        doc = insertBlock(doc, createHeadingBlock('blk_002', 2, 'Heading Two'));
         doc = insertBlock(
           doc,
-          createHeadingBlock('blk_004', 3, 'Heading Three'),
+          createHeadingBlock('blk_003', 3, 'Heading Three'),
         );
         doc = insertBlock(
           doc,
-          createTextBlock('blk_005', 'Line one\nLine two'),
+          createTextBlock('blk_004', 'Line one\nLine two'),
         );
 
         await tester.pumpWidget(
@@ -35,7 +34,6 @@ void main() {
           find.bySemanticsLabel('d-editor-viewer:doc_viewer_001'),
           findsOneWidget,
         );
-        expect(find.text('Viewer Title'), findsOneWidget);
         expect(find.text('Heading One'), findsOneWidget);
         expect(find.text('Heading Two'), findsOneWidget);
         expect(find.text('Heading Three'), findsOneWidget);

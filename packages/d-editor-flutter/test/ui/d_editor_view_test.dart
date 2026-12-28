@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:d_editor/d_editor.dart';
 import 'package:flutter/gestures.dart';
@@ -15,14 +14,19 @@ class _EditorTestHost extends StatefulWidget {
   const _EditorTestHost({
     required this.initialDocument,
     this.imageConfig,
+    this.clipboardConfig,
     this.scrollController,
     this.platform,
+    this.onDocChanged,
+    super.key,
   });
 
   final DocumentEnvelopeV1 initialDocument;
   final DEditorImageConfig? imageConfig;
+  final DEditorClipboardConfig? clipboardConfig;
   final ScrollController? scrollController;
   final TargetPlatform? platform;
+  final ValueChanged<DocumentEnvelopeV1>? onDocChanged;
 
   @override
   State<_EditorTestHost> createState() => _EditorTestHostState();
@@ -60,7 +64,11 @@ class _EditorTestHostState extends State<_EditorTestHost> {
               DEditorView(
                 document: _doc,
                 imageConfig: widget.imageConfig,
-                onChanged: (next) => setState(() => _doc = next),
+                clipboardConfig: widget.clipboardConfig,
+                onChanged: (next) {
+                  setState(() => _doc = next);
+                  widget.onDocChanged?.call(next);
+                },
               ),
               const Divider(),
               DEditorViewer(document: _doc),
@@ -99,7 +107,10 @@ void main() {
       'shows only content when unfocused and floats top-left menu bar only while focused',
       (tester) async {
         var initial = createEmptyDocument('doc_focus_bar');
-        initial = insertBlock(initial, createTitleBlock('blk_001', 'Hello'));
+        initial = insertBlock(
+          initial,
+          createHeadingBlock('blk_001', 1, 'Hello'),
+        );
 
         await tester.pumpWidget(_EditorTestHost(initialDocument: initial));
         await tester.pumpAndSettle();
@@ -183,19 +194,19 @@ void main() {
           ),
         );
 
-        // 1. Insert first component (Title) at index 0 (empty-state CTA is always visible)
+        // 1. Insert first component (Heading 1) at index 0 (empty-state CTA is always visible)
         await tester.tap(
           find.byKey(const ValueKey<String>('d-editor-insert-trigger-0')),
         );
         await tester.pumpAndSettle();
         await tester.tap(
-          find.byKey(const ValueKey<String>('d-editor-picker-0-title')),
+          find.byKey(const ValueKey<String>('d-editor-picker-0-heading1')),
         );
         await tester.pumpAndSettle();
 
         await tester.enterText(
           find.byKey(const ValueKey<String>('d-editor-input-blk_001')),
-          'My Document Title',
+          'My Document Heading',
         );
         await tester.pumpAndSettle();
 
@@ -258,7 +269,7 @@ void main() {
         expect(
           find.descendant(
             of: viewerFinder,
-            matching: find.text('My Document Title'),
+            matching: find.text('My Document Heading'),
           ),
           findsOneWidget,
         );
@@ -289,7 +300,10 @@ void main() {
         addTearDown(scrollController.dispose);
 
         var initial = createEmptyDocument('doc_0px_mobile_scroll');
-        initial = insertBlock(initial, createTitleBlock('blk_001', 'First'));
+        initial = insertBlock(
+          initial,
+          createHeadingBlock('blk_001', 1, 'First'),
+        );
         initial = insertBlock(initial, createTextBlock('blk_002', 'Second'));
 
         await tester.pumpWidget(
@@ -835,7 +849,10 @@ void main() {
       'shows 6-dot drag handle on left and delete icon on right only on component hover, reorders on drag, and deletes on tap',
       (tester) async {
         var initial = createEmptyDocument('doc_drag_reorder');
-        initial = insertBlock(initial, createTitleBlock('blk_001', 'First'));
+        initial = insertBlock(
+          initial,
+          createHeadingBlock('blk_001', 1, 'First'),
+        );
         initial = insertBlock(
           initial,
           createHeadingBlock('blk_002', 2, 'Second'),
@@ -1051,16 +1068,19 @@ void main() {
       'pressing Enter in a text-type component inserts a Plain text component next to it and focuses it',
       (tester) async {
         var initial = createEmptyDocument('doc_enter_insert');
-        initial = insertBlock(initial, createTitleBlock('blk_001', 'Title'));
         initial = insertBlock(
           initial,
-          createHeadingBlock('blk_002', 1, 'Existing Heading'),
+          createHeadingBlock('blk_001', 1, 'Heading One'),
+        );
+        initial = insertBlock(
+          initial,
+          createHeadingBlock('blk_002', 2, 'Existing Heading'),
         );
 
         await tester.pumpWidget(_EditorTestHost(initialDocument: initial));
         await tester.pumpAndSettle();
 
-        // Focus Title (blk_001) and press hardware Enter
+        // Focus Heading 1 (blk_001) and press hardware Enter
         await tester.tap(
           find.byKey(const ValueKey<String>('d-editor-input-blk_001')),
         );
@@ -1099,10 +1119,10 @@ void main() {
         expect(rect3.top, lessThan(rect2.top));
 
         // blk_001 did not gain a trailing newline
-        final titleField = tester.widget<TextField>(
+        final headingField = tester.widget<TextField>(
           find.byKey(const ValueKey<String>('d-editor-input-blk_001')),
         );
-        expect(titleField.controller?.text, equals('Title'));
+        expect(headingField.controller?.text, equals('Heading One'));
 
         // Soft keyboard action inside the focused Plain text block (blk_003) inserts blk_004 next to it and focuses it
         await tester.testTextInput.receiveAction(TextInputAction.next);
@@ -1119,8 +1139,11 @@ void main() {
         final rect4 = tester.getRect(
           find.byKey(const ValueKey<String>('d-editor-block-blk_004')),
         );
+        final rect2After = tester.getRect(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_002')),
+        );
         expect(rect3.top, lessThan(rect4.top));
-        expect(rect4.top, lessThan(rect2.top));
+        expect(rect4.top, lessThan(rect2After.top));
       },
     );
 
@@ -1128,9 +1151,12 @@ void main() {
       'supports Backspace/Delete on focused Image and empty Text-type components with boundary and empty-document focus fallback',
       (tester) async {
         var initial = createEmptyDocument('doc_kbd_delete');
-        initial = insertBlock(initial, createTitleBlock('blk_001', 'First'));
+        initial = insertBlock(
+          initial,
+          createHeadingBlock('blk_001', 1, 'First'),
+        );
         initial = insertBlock(initial, createImageBlock('blk_002'));
-        initial = insertBlock(initial, createTextBlock('blk_003', ''));
+        initial = insertBlock(initial, createTextBlock('blk_003'));
         initial = insertBlock(initial, createTextBlock('blk_004', 'Last'));
 
         await tester.pumpWidget(_EditorTestHost(initialDocument: initial));
@@ -1231,6 +1257,330 @@ void main() {
           find.byKey(const ValueKey<String>('d-editor-insert-trigger-0')),
         );
         expect(triggerButton.focusNode?.hasFocus, isTrue);
+      },
+    );
+
+    testWidgets(
+      'supports overflow menu Copy, Duplicate, and Cut plus Markdown and internal fragment paste',
+      (tester) async {
+        resetFlutterClipboardCache();
+        DEditorClipboardPayload? storedClipboard;
+        final feedbackLog = <String>[];
+        DocumentEnvelopeV1 latestDoc = insertBlock(
+          createEmptyDocument('doc_clipboard_ui'),
+          createHeadingBlock('blk_001', 2, 'Original Heading'),
+        );
+
+        final clipboardConfig = DEditorClipboardConfig(
+          onWriteClipboard: (payload) async {
+            storedClipboard = payload;
+          },
+          onReadClipboard: () async => storedClipboard,
+          onPasteFeedback: feedbackLog.add,
+        );
+
+        await tester.pumpWidget(
+          _EditorTestHost(
+            initialDocument: latestDoc,
+            clipboardConfig: clipboardConfig,
+            onDocChanged: (next) => latestDoc = next,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Focus blk_001 and open compact ⋯ overflow menu -> Duplicate
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-input-blk_001')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-overflow-blk_001')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(
+            const ValueKey<String>('d-editor-action-duplicate-blk_001'),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(latestDoc.blocks.length, equals(2));
+        expect(
+          latestDoc.blocks[1],
+          equals(
+            HeadingBlock(id: 'blk_002', level: 2, text: 'Original Heading'),
+          ),
+        );
+        expect(feedbackLog, contains('Duplicated block'));
+
+        // Copy blk_002 via ⋯ overflow menu
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-overflow-blk_002')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-action-copy-blk_002')),
+        );
+        await tester.pumpAndSettle();
+        expect(storedClipboard?.fragmentJson, isNotNull);
+        expect(storedClipboard?.html, contains('<h2>Original Heading</h2>'));
+
+        // Cut blk_002 via ⋯ overflow menu
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-overflow-blk_002')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-action-cut-blk_002')),
+        );
+        await tester.pumpAndSettle();
+        expect(latestDoc.blocks.length, equals(1));
+
+        // Now simulate pasting external Markdown into blk_001 via PasteTextIntent
+        storedClipboard = const DEditorClipboardPayload(
+          plainText: '# Pasted H1\n\nPasted body paragraph',
+        );
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-input-blk_001')),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.control);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.control);
+        await tester.pumpAndSettle();
+
+        expect(
+          latestDoc.blocks.any(
+            (b) => b is HeadingBlock && b.level == 1 && b.text == 'Pasted H1',
+          ),
+          isTrue,
+        );
+        expect(
+          latestDoc.blocks.any(
+            (b) => b is TextBlock && b.text == 'Pasted body paragraph',
+          ),
+          isTrue,
+        );
+      },
+    );
+
+    testWidgets(
+      'supports Phase 2 rich HTML paste, strictly upload-only image stripping, data-URI upload, remote URL import, and binary image paste',
+      (tester) async {
+        resetFlutterClipboardCache();
+        DEditorClipboardPayload? storedClipboard;
+        final feedbackLog = <String>[];
+        final uploadedFileNames = <String>[];
+        final importedRemoteUrls = <String>[];
+
+        DocumentEnvelopeV1 latestDoc = insertBlock(
+          createEmptyDocument('doc_phase2_ui'),
+          createTextBlock('blk_001', 'Start'),
+        );
+
+        final tinyPng = Uint8List.fromList(<int>[
+          0x89,
+          0x50,
+          0x4e,
+          0x47,
+          0x0d,
+          0x0a,
+          0x1a,
+          0x0a,
+        ]);
+        const tinyPngBase64 = 'iVBORw0KGgo=';
+
+        final imageConfig = DEditorImageConfig(
+          onPickImage: (_) async => null,
+          onUploadImage: (picked, {required blockId, onProgress}) async {
+            uploadedFileNames.add(picked.fileName);
+            onProgress?.call(0.5);
+            onProgress?.call(1.0);
+            return DEditorImageUploadResult(
+              src: 'https://uploads.example.com/$blockId-${picked.fileName}',
+              alt: 'Uploaded alt',
+            );
+          },
+        );
+
+        // A. Paste HTML with data-URI image + remote URL when onImportImageUrl is NOT set:
+        //    data-URI uploads via onUploadImage; remote URL is strictly stripped + reported.
+        await tester.pumpWidget(
+          _EditorTestHost(
+            key: const ValueKey<String>('phase2-host-a'),
+            initialDocument: latestDoc,
+            imageConfig: imageConfig,
+            clipboardConfig: DEditorClipboardConfig(
+              onReadClipboard: () async => storedClipboard,
+              onPasteFeedback: feedbackLog.add,
+            ),
+            onDocChanged: (next) => latestDoc = next,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        storedClipboard = const DEditorClipboardPayload(
+          html:
+              '<h2>Imported Section</h2>'
+              '<img src="data:image/png;base64,$tinyPngBase64" alt="Inline shot">'
+              '<figure><img src="https://external.example.com/hotlink.png" alt="Ext"><figcaption>Cap</figcaption></figure>',
+        );
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-input-blk_001')),
+        );
+        await tester.pumpAndSettle();
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.control);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.control);
+        await tester.pumpAndSettle();
+
+        expect(
+          latestDoc.blocks.any(
+            (b) =>
+                b is HeadingBlock &&
+                b.level == 2 &&
+                b.text == 'Imported Section',
+          ),
+          isTrue,
+        );
+        final uploadedDataImg = latestDoc.blocks
+            .whereType<ImageBlock>()
+            .toList();
+        expect(uploadedDataImg.length, equals(1));
+        expect(
+          uploadedDataImg.first.src,
+          startsWith('https://uploads.example.com/'),
+        );
+        expect(uploadedDataImg.first.alt, equals('Inline shot'));
+        expect(uploadedFileNames, contains('pasted-image-2.png'));
+        expect(
+          feedbackLog.any((msg) => msg.contains('skipped 1 external image')),
+          isTrue,
+        );
+
+        // B. Paste binary screenshot directly into an empty focused ImageBlock -> reuses it
+        final emptyImgDoc = insertBlock(
+          createEmptyDocument('doc_phase2_empty_img'),
+          createImageBlock('blk_001'),
+        );
+        latestDoc = emptyImgDoc;
+        uploadedFileNames.clear();
+        feedbackLog.clear();
+
+        await tester.pumpWidget(
+          _EditorTestHost(
+            key: const ValueKey<String>('phase2-host-b'),
+            initialDocument: latestDoc,
+            imageConfig: imageConfig,
+            clipboardConfig: DEditorClipboardConfig(
+              onReadClipboard: () async => storedClipboard,
+              onImportImageUrl: (url, {required blockId, onProgress}) async {
+                importedRemoteUrls.add(url);
+                return DEditorImageUploadResult(
+                  src: 'https://uploads.example.com/imported-$blockId.png',
+                );
+              },
+              onPasteFeedback: feedbackLog.add,
+            ),
+            onDocChanged: (next) => latestDoc = next,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        storedClipboard = DEditorClipboardPayload(
+          images: <DEditorPickedImage>[
+            DEditorPickedImage(
+              bytes: tinyPng,
+              fileName: 'shot.png',
+              mimeType: 'image/png',
+            ),
+          ],
+        );
+
+        await tester.tap(
+          find.byKey(
+            const ValueKey<String>('d-editor-image-placeholder-blk_001'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.control);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.control);
+        await tester.pumpAndSettle();
+
+        expect(latestDoc.blocks.length, equals(1));
+        expect(
+          (latestDoc.blocks.first as ImageBlock).src,
+          equals('https://uploads.example.com/blk_001-shot.png'),
+        );
+        expect(feedbackLog, contains('Uploading pasted image…'));
+
+        // C. Paste HTML with remote URL when onImportImageUrl IS provided -> imports & preserves caption
+        storedClipboard = const DEditorClipboardPayload(
+          html: '<figure><img src="https://external.example.com/arch.png" alt="Arch"><figcaption>Diagram</figcaption></figure>',
+        );
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_001')),
+        );
+        await tester.pumpAndSettle();
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.control);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.control);
+        await tester.pumpAndSettle();
+
+        expect(
+          importedRemoteUrls,
+          contains('https://external.example.com/arch.png'),
+        );
+        expect(latestDoc.blocks.length, equals(2));
+        final importedBlock = latestDoc.blocks[1] as ImageBlock;
+        expect(
+          importedBlock.src,
+          equals('https://uploads.example.com/imported-blk_002.png'),
+        );
+        expect(importedBlock.alt, equals('Arch'));
+        expect(importedBlock.caption, equals('Diagram'));
+
+        // D. Binary image paste without imageConfig -> announces unconfigured, does NOT insert broken block
+        feedbackLog.clear();
+        latestDoc = insertBlock(
+          createEmptyDocument('doc_phase2_no_upload'),
+          createTextBlock('blk_001', 'Only text'),
+        );
+        await tester.pumpWidget(
+          _EditorTestHost(
+            key: const ValueKey<String>('phase2-host-d'),
+            initialDocument: latestDoc,
+            clipboardConfig: DEditorClipboardConfig(
+              onReadClipboard: () async => DEditorClipboardPayload(
+                images: <DEditorPickedImage>[
+                  DEditorPickedImage(
+                    bytes: tinyPng,
+                    fileName: 'blocked.png',
+                    mimeType: 'image/png',
+                  ),
+                ],
+              ),
+              onPasteFeedback: feedbackLog.add,
+            ),
+            onDocChanged: (next) => latestDoc = next,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-input-blk_001')),
+        );
+        await tester.pumpAndSettle();
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.control);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.control);
+        await tester.pumpAndSettle();
+
+        expect(latestDoc.blocks.length, equals(1));
+        expect(feedbackLog, contains('Image upload is not configured.'));
       },
     );
   });

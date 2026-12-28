@@ -1,0 +1,67 @@
+{
+  "fragmentCases": [
+    {
+      "name": "mixed-heading-text-image",
+      "blocks": [
+        { "id": "blk_001", "type": "heading", "level": 1, "text": "Release Notes" },
+        { "id": "blk_002", "type": "text", "text": "Line 1\nLine 2 & <safe>" },
+        {
+          "id": "blk_003",
+          "type": "image",
+          "src": "https://cdn.example.com/photo.jpg",
+          "alt": "Alpine \"ridge\"",
+          "caption": "Morning light"
+        }
+      ]
+    }
+  ],
+  "plainTextCases": [
+    {
+      "name": "markdown-headings-and-paragraphs",
+      "enableMarkdown": true,
+      "input": "# Top Heading\r\n\r\nFirst paragraph.\r\nLine two.\r\n\r\n## Sub Heading ##\r\n\r\n#### Deep Heading\r\n\r\n- Bullet one\r\n- Bullet two"
+    },
+    {
+      "name": "markdown-fenced-code-and-upload-only-image",
+      "enableMarkdown": true,
+      "input": "```python\n# comment inside code\nprint('hi')\n```\n\n![Remote](https://example.com/hotlink.png)"
+    },
+    {
+      "name": "plain-text-only-bypass",
+      "enableMarkdown": false,
+      "input": "# Keep hash literal\n\nSecond paragraph"
+    }
+  ],
+  "htmlCases": [
+    {
+      "name": "google-docs-rich-selection",
+      "allowDataUriImageUpload": false,
+      "allowRemoteImageImport": false,
+      "html": "<meta charset=\"utf-8\"><b style=\"font-weight:normal;\" id=\"docs-internal-guid-1\"><h1 dir=\"ltr\"><span>Project Roadmap</span></h1><p dir=\"ltr\"><span>First <b>bold</b> paragraph &amp; notes.</span></p><ul><li><p><span>Alpha item</span></p></li><li><p><span>Beta item</span></p></li></ul></b>"
+    },
+    {
+      "name": "word-cf-html-fragment-and-sanitization",
+      "allowDataUriImageUpload": false,
+      "allowRemoteImageImport": false,
+      "html": "<html><head><style>p{color:red;}</style></head><body>Ignored header<!--StartFragment--><h2 class=\"MsoNormal\">Quarterly Update<o:p></o:p></h2><script>alert(1)</script><div style=\"display:none\">Secret hidden</div><p class=\"MsoNormal\">Line one<br>Line two<o:p></o:p></p><p class=\"MsoNormal\"><o:p>&nbsp;</o:p></p><!--EndFragment-->Ignored footer</body></html>"
+    },
+    {
+      "name": "viewer-selection-upload-only-strip",
+      "allowDataUriImageUpload": false,
+      "allowRemoteImageImport": false,
+      "html": "<div data-d-editor-viewer-block=\"\" data-block-type=\"heading\" data-heading-level=\"1\"><h1>Release</h1></div><div data-d-editor-viewer-block=\"\" data-block-type=\"text\"><p>Ready to ship.</p></div><figure data-d-editor-viewer-block=\"\" data-block-type=\"image\"><img src=\"https://cdn.example.com/chart.png\" alt=\"Chart\"><figcaption>Q4 metrics</figcaption></figure>"
+    },
+    {
+      "name": "html-images-upload-and-import-enabled",
+      "allowDataUriImageUpload": true,
+      "allowRemoteImageImport": true,
+      "html": "<p>Overview</p><img src=\"https://tracker.example.com/px.gif\" width=\"1\" height=\"1\"><img src=\"javascript:alert(1)\" alt=\"xss\"><img src=\"data:image/png;base64,iVBORw0KGgo=\" alt=\"Inline shot\"><figure><img src=\"https://cdn.example.com/diagram.png\" alt=\"Architecture\"><figcaption>System overview</figcaption></figure>"
+    },
+    {
+      "name": "tables-and-nested-ordered-lists",
+      "allowDataUriImageUpload": false,
+      "allowRemoteImageImport": false,
+      "html": "<table><tr><th>Item</th><th>Status</th></tr><tr><td>Phase 1</td><td>Done</td></tr><tr><td>Phase 2</td><td>Active</td></tr></table><ol start=\"2\"><li>Step two<ul><li>Sub detail</li></ul></li><li>Step three</li></ol>"
+    }
+  ]
+}

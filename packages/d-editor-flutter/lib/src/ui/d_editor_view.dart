@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/gestures.dart';
@@ -7,11 +6,53 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../core/clipboard.dart';
 import '../core/document.dart';
+import 'd_editor_clipboard_config.dart';
 import 'd_editor_image_config.dart';
 import 'text_block_meta.dart';
 
-enum _InsertableComponent { title, heading1, heading2, heading3, text, image }
+sealed class _PendingImageUploadTask {
+  const _PendingImageUploadTask({required this.id});
+
+  final int id;
+}
+
+final class _PendingPickedImageTask extends _PendingImageUploadTask {
+  const _PendingPickedImageTask({required super.id, required this.image});
+
+  final DEditorPickedImage image;
+}
+
+final class _PendingRemoteUrlImageTask extends _PendingImageUploadTask {
+  const _PendingRemoteUrlImageTask({required super.id, required this.url});
+
+  final String url;
+}
+
+enum _InsertableComponent { heading1, heading2, heading3, text, image }
+
+enum _BlockOverflowAction { copy, cut, duplicate }
+
+class _DuplicateBlockIntent extends Intent {
+  const _DuplicateBlockIntent();
+}
+
+class _PastePlainTextIntent extends Intent {
+  const _PastePlainTextIntent();
+}
+
+class _CopyBlockIntent extends Intent {
+  const _CopyBlockIntent();
+}
+
+class _CutBlockIntent extends Intent {
+  const _CutBlockIntent();
+}
+
+class _PasteBlockIntent extends Intent {
+  const _PasteBlockIntent();
+}
 
 enum _InsertSlotVisibilityMode {
   scrollTriggered,
@@ -39,8 +80,7 @@ double _dragHandleTopOffset(EditorBlock block) {
     return 2.0;
   }
   return switch (getTextBlockVariant(block as TextLikeBlock)) {
-    TextBlockVariant.title => 8.0,
-    TextBlockVariant.heading1 => 4.0,
+    TextBlockVariant.heading1 => 6.0,
     TextBlockVariant.heading2 => 2.0,
     TextBlockVariant.heading3 => 0.0,
     TextBlockVariant.text => 2.0,
@@ -65,9 +105,6 @@ int? _resolveDropTargetIndex(int fromIndex, int insertionIndex) {
 
 String _labelForInsertable(_InsertableComponent kind) {
   return switch (kind) {
-    _InsertableComponent.title => metaForTextVariant(
-      TextBlockVariant.title,
-    ).label,
     _InsertableComponent.heading1 => metaForTextVariant(
       TextBlockVariant.heading1,
     ).label,
@@ -105,12 +142,14 @@ class DEditorView extends StatefulWidget {
     required this.document,
     this.onChanged,
     this.imageConfig,
+    this.clipboardConfig,
     super.key,
   });
 
   final DocumentEnvelopeV1 document;
   final ValueChanged<DocumentEnvelopeV1>? onChanged;
   final DEditorImageConfig? imageConfig;
+  final DEditorClipboardConfig? clipboardConfig;
 
   @override
   State<DEditorView> createState() => _DEditorViewState();
@@ -130,6 +169,9 @@ class _DEditorViewState extends State<DEditorView> {
       <String, TextEditingController>{};
   final Map<String, FocusNode> _focusNodes = <String, FocusNode>{};
   final Map<String, VoidCallback> _focusListeners = <String, VoidCallback>{};
+  final FocusNode _emptyFocusNode = FocusNode(
+    debugLabel: 'd-editor-empty-canvas',
+  );
 
   int? _openSlotIndex;
   String? _focusedBlockId;
@@ -148,6 +190,71 @@ class _DEditorViewState extends State<DEditorView> {
   int? _dropInsertionIndex;
   Timer? _autoScrollTimer;
   _BlockHandleDrag? _activeDragSession;
+
+  int _nextUploadTaskId = 1;
+  final List<({String blockId, _PendingImageUploadTask task})>
+  _queuedImageTasks = <({String blockId, _PendingImageUploadTask task})>[];
+  final Map<String, _PendingImageUploadTask> _activeUploadTasks =
+      <String, _PendingImageUploadTask>{};
+
+  int get _maxConcurrentImageUploads {
+    final raw =
+        widget.clipboardConfig?.maxConcurrentImageUploads ??
+        defaultMaxConcurrentImageUploads;
+    return raw < 1 ? 1 : raw;
+  }
+
+  bool _pumpImageUploadQueueLocked() {
+    var changed = false;
+    while (_activeUploadTasks.length < _maxConcurrentImageUploads &&
+        _queuedImageTasks.isNotEmpty) {
+      final idx = _queuedImageTasks.indexWhere(
+        (entry) => !_activeUploadTasks.containsKey(entry.blockId),
+      );
+      if (idx == -1) {
+        break;
+      }
+      final entry = _queuedImageTasks.removeAt(idx);
+      _activeUploadTasks[entry.blockId] = entry.task;
+      changed = true;
+    }
+    return changed;
+  }
+
+  void _enqueueImageUploadTasks(
+    List<({String blockId, _PendingImageUploadTask task})> entries,
+  ) {
+    if (entries.isEmpty) {
+      return;
+    }
+    _queuedImageTasks.addAll(entries);
+    if (mounted) {
+      setState(_pumpImageUploadQueueLocked);
+    }
+  }
+
+  void _handlePendingUploadSettled(String blockId, int taskId) {
+    if (!mounted) {
+      return;
+    }
+    final active = _activeUploadTasks[blockId];
+    if (active != null && active.id == taskId) {
+      setState(() {
+        _activeUploadTasks.remove(blockId);
+        _pumpImageUploadQueueLocked();
+      });
+    } else if (_queuedImageTasks.isNotEmpty) {
+      setState(_pumpImageUploadQueueLocked);
+    }
+  }
+
+  void _dropQueuedUploadsForBlock(String blockId) {
+    _queuedImageTasks.removeWhere((entry) => entry.blockId == blockId);
+    if (_activeUploadTasks.containsKey(blockId)) {
+      _activeUploadTasks.remove(blockId);
+      _pumpImageUploadQueueLocked();
+    }
+  }
 
   @override
   void initState() {
@@ -208,6 +315,7 @@ class _DEditorViewState extends State<DEditorView> {
     _captionControllers.clear();
     _blockRowKeys.clear();
     _emptyInsertTriggerFocusNode.dispose();
+    _emptyFocusNode.dispose();
     super.dispose();
   }
 
@@ -507,10 +615,6 @@ class _DEditorViewState extends State<DEditorView> {
     }
     final nextId = generateNextBlockId(widget.document);
     final EditorBlock nextBlock = switch (kind) {
-      _InsertableComponent.title => createBlockFromVariant(
-        nextId,
-        TextBlockVariant.title,
-      ),
       _InsertableComponent.heading1 => createBlockFromVariant(
         nextId,
         TextBlockVariant.heading1,
@@ -834,6 +938,7 @@ class _DEditorViewState extends State<DEditorView> {
     if (callback == null) {
       return;
     }
+    _dropQueuedUploadsForBlock(blockId);
     final nextDoc = removeBlock(widget.document, blockId);
     if (_focusedBlockId == blockId || _hoveredBlockId == blockId) {
       setState(() {
@@ -870,7 +975,9 @@ class _DEditorViewState extends State<DEditorView> {
     if (deletedIndex == -1) {
       return;
     }
+    _dropQueuedUploadsForBlock(blockId);
     final nextDoc = removeBlock(widget.document, blockId);
+    _focusNodes[blockId]?.unfocus();
     if (nextDoc.blocks.isEmpty) {
       setState(() {
         _openSlotIndex = null;
@@ -921,6 +1028,488 @@ class _DEditorViewState extends State<DEditorView> {
     });
   }
 
+  void _emitFeedback(String message) {
+    widget.clipboardConfig?.onPasteFeedback?.call(message);
+  }
+
+  Future<void> _handleCopyBlock(String blockId) async {
+    EditorBlock? target;
+    for (final item in widget.document.blocks) {
+      if (item.id == blockId) {
+        target = item;
+        break;
+      }
+    }
+    if (target == null) {
+      return;
+    }
+    final ok = await writeBlocksToFlutterClipboard(<EditorBlock>[
+      target,
+    ], config: widget.clipboardConfig);
+    if (!mounted) {
+      return;
+    }
+    _emitFeedback(ok ? 'Copied block' : 'Copy failed');
+  }
+
+  Future<void> _handleCutBlock(String blockId) async {
+    final callback = widget.onChanged;
+    if (callback == null) {
+      return;
+    }
+    EditorBlock? target;
+    for (final item in widget.document.blocks) {
+      if (item.id == blockId) {
+        target = item;
+        break;
+      }
+    }
+    if (target == null) {
+      return;
+    }
+    await writeBlocksToFlutterClipboard(<EditorBlock>[
+      target,
+    ], config: widget.clipboardConfig);
+    if (!mounted) {
+      return;
+    }
+    if (!widget.document.blocks.any((item) => item.id == blockId)) {
+      return;
+    }
+    _dropQueuedUploadsForBlock(blockId);
+    if (_focusedBlockId == blockId) {
+      setState(() {
+        _focusedBlockId = null;
+      });
+    }
+    callback(removeBlock(widget.document, blockId));
+    _emitFeedback('Cut block');
+  }
+
+  void _handleDuplicateBlock(String blockId) {
+    final callback = widget.onChanged;
+    if (callback == null) {
+      return;
+    }
+    final result = duplicateBlock(widget.document, blockId);
+    final duplicatedId = result.duplicatedBlockId;
+    EditorBlock? cloned;
+    for (final item in result.document.blocks) {
+      if (item.id == duplicatedId) {
+        cloned = item;
+        break;
+      }
+    }
+    final caretOffset = cloned is TextLikeBlock ? cloned.text.length : null;
+    setState(() {
+      _openSlotIndex = null;
+      _focusedBlockId = duplicatedId;
+    });
+    callback(result.document);
+    _focusBlockWithCaret(duplicatedId, caretOffset);
+    _emitFeedback('Duplicated block');
+  }
+
+  void _focusBlockWithCaret(String blockId, int? caretOffset) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) {
+        return;
+      }
+      _focusNodes[blockId]?.requestFocus();
+      if (caretOffset != null) {
+        final controller = _controllers[blockId];
+        if (controller != null) {
+          final clamped = caretOffset.clamp(0, controller.text.length);
+          controller.selection = TextSelection.collapsed(offset: clamped);
+        }
+      }
+    });
+  }
+
+  void _applyPastedImages(
+    PasteTarget target,
+    List<DEditorPickedImage> images, {
+    required bool truncated,
+  }) {
+    final callback = widget.onChanged;
+    if (callback == null || images.isEmpty) {
+      return;
+    }
+    if (widget.imageConfig == null) {
+      _emitFeedback('Image upload is not configured.');
+      return;
+    }
+
+    // If focused on an empty ImageBlock and pasting a single image, upload into it directly.
+    if (target is BlockPasteTarget && images.length == 1) {
+      ImageBlock? emptyImageTarget;
+      for (final item in widget.document.blocks) {
+        if (item.id == target.blockId &&
+            item is ImageBlock &&
+            item.src.trim().isEmpty) {
+          emptyImageTarget = item;
+          break;
+        }
+      }
+      if (emptyImageTarget != null) {
+        final taskId = _nextUploadTaskId++;
+        _enqueueImageUploadTasks(
+          <({String blockId, _PendingImageUploadTask task})>[
+            (
+              blockId: emptyImageTarget.id,
+              task: _PendingPickedImageTask(id: taskId, image: images.first),
+            ),
+          ],
+        );
+        _emitFeedback('Uploading pasted image…');
+        return;
+      }
+    }
+
+    final placeholders = <EditorBlock>[
+      for (var i = 0; i < images.length; i++)
+        createImageBlock('paste_img_${i + 1}'),
+    ];
+    final result = pasteBlocksAtSelection(
+      widget.document,
+      target,
+      placeholders,
+      preserveSingleBlockType: true,
+    );
+
+    final focusBlockId = result.focusBlockId;
+    setState(() {
+      _openSlotIndex = null;
+      if (focusBlockId != null) {
+        _focusedBlockId = focusBlockId;
+      }
+    });
+    callback(result.document);
+    if (focusBlockId != null) {
+      _focusBlockWithCaret(focusBlockId, result.caretOffset);
+    }
+
+    final tasks = <({String blockId, _PendingImageUploadTask task})>[];
+    for (var i = 0; i < images.length; i++) {
+      final blockId = i < result.pastedBlockIds.length
+          ? result.pastedBlockIds[i]
+          : null;
+      if (blockId != null) {
+        final taskId = _nextUploadTaskId++;
+        tasks.add((
+          blockId: blockId,
+          task: _PendingPickedImageTask(id: taskId, image: images[i]),
+        ));
+      }
+    }
+    _enqueueImageUploadTasks(tasks);
+
+    final count = tasks.length;
+    final baseMsg = count == 1
+        ? 'Uploading pasted image…'
+        : 'Uploading $count pasted images…';
+    _emitFeedback(truncated ? '$baseMsg (limit reached)' : baseMsg);
+  }
+
+  void _handleInsertedKeyboardContent(
+    String blockId,
+    KeyboardInsertedContent content,
+  ) {
+    final bytes = content.data;
+    if (!content.hasData || bytes == null || bytes.isEmpty) {
+      return;
+    }
+    if (!widget.document.blocks.any((item) => item.id == blockId)) {
+      return;
+    }
+    final rawMime = content.mimeType.trim().toLowerCase();
+    final mime = rawMime.startsWith('image/') ? rawMime : 'image/png';
+    if (mime == 'image/svg+xml') {
+      return;
+    }
+    final ext = switch (mime) {
+      'image/jpeg' || 'image/jpg' => '.jpg',
+      'image/gif' => '.gif',
+      'image/webp' => '.webp',
+      'image/heic' => '.heic',
+      'image/heif' => '.heif',
+      _ => '.png',
+    };
+    final picked = DEditorPickedImage(
+      bytes: bytes,
+      fileName: 'pasted-image$ext',
+      mimeType: mime,
+    );
+    _applyPastedImages(BlockPasteTarget(blockId: blockId), <DEditorPickedImage>[
+      picked,
+    ], truncated: false);
+  }
+
+  void _applyPastedImages(
+    PasteTarget target,
+    List<DEditorPickedImage> images, {
+    required bool truncated,
+  }) {
+    final callback = widget.onChanged;
+    if (callback == null || images.isEmpty) {
+      return;
+    }
+    if (widget.imageConfig == null) {
+      _emitFeedback('Image upload is not configured.');
+      return;
+    }
+
+    // If focused on an empty ImageBlock and pasting a single image, upload into it directly.
+    if (target is BlockPasteTarget && images.length == 1) {
+      ImageBlock? emptyImageTarget;
+      for (final item in widget.document.blocks) {
+        if (item.id == target.blockId &&
+            item is ImageBlock &&
+            item.src.trim().isEmpty) {
+          emptyImageTarget = item;
+          break;
+        }
+      }
+      if (emptyImageTarget != null) {
+        final taskId = _nextUploadTaskId++;
+        _enqueueImageUploadTasks(
+          <({String blockId, _PendingImageUploadTask task})>[
+            (
+              blockId: emptyImageTarget.id,
+              task: _PendingPickedImageTask(id: taskId, image: images.first),
+            ),
+          ],
+        );
+        _emitFeedback('Uploading pasted image…');
+        return;
+      }
+    }
+
+    final placeholders = <EditorBlock>[
+      for (var i = 0; i < images.length; i++)
+        createImageBlock('paste_img_${i + 1}'),
+    ];
+    final result = pasteBlocksAtSelection(
+      widget.document,
+      target,
+      placeholders,
+      preserveSingleBlockType: true,
+    );
+
+    final focusBlockId = result.focusBlockId;
+    setState(() {
+      _openSlotIndex = null;
+      if (focusBlockId != null) {
+        _focusedBlockId = focusBlockId;
+      }
+    });
+    callback(result.document);
+    if (focusBlockId != null) {
+      _focusBlockWithCaret(focusBlockId, result.caretOffset);
+    }
+
+    final tasks = <({String blockId, _PendingImageUploadTask task})>[];
+    for (var i = 0; i < images.length; i++) {
+      final blockId = i < result.pastedBlockIds.length
+          ? result.pastedBlockIds[i]
+          : null;
+      if (blockId != null) {
+        final taskId = _nextUploadTaskId++;
+        tasks.add((
+          blockId: blockId,
+          task: _PendingPickedImageTask(id: taskId, image: images[i]),
+        ));
+      }
+    }
+    _enqueueImageUploadTasks(tasks);
+
+    final count = tasks.length;
+    final baseMsg = count == 1
+        ? 'Uploading pasted image…'
+        : 'Uploading $count pasted images…';
+    _emitFeedback(truncated ? '$baseMsg (limit reached)' : baseMsg);
+  }
+
+  void _handleInsertedKeyboardContent(
+    String blockId,
+    KeyboardInsertedContent content,
+  ) {
+    final bytes = content.data;
+    if (!content.hasData || bytes == null || bytes.isEmpty) {
+      return;
+    }
+    if (!widget.document.blocks.any((item) => item.id == blockId)) {
+      return;
+    }
+    final rawMime = content.mimeType.trim().toLowerCase();
+    final mime = rawMime.startsWith('image/') ? rawMime : 'image/png';
+    if (mime == 'image/svg+xml') {
+      return;
+    }
+    final ext = switch (mime) {
+      'image/jpeg' || 'image/jpg' => '.jpg',
+      'image/gif' => '.gif',
+      'image/webp' => '.webp',
+      'image/heic' => '.heic',
+      'image/heif' => '.heif',
+      _ => '.png',
+    };
+    final picked = DEditorPickedImage(
+      bytes: bytes,
+      fileName: 'pasted-image$ext',
+      mimeType: mime,
+    );
+    _applyPastedImages(
+      BlockPasteTarget(blockId: blockId),
+      <DEditorPickedImage>[picked],
+      truncated: false,
+    );
+  }
+
+  Future<void> _handlePasteAtTarget(
+    PasteTarget target, {
+    bool plainTextOnly = false,
+  }) async {
+    final callback = widget.onChanged;
+    if (callback == null) {
+      return;
+    }
+    final readResult = await readBlocksFromFlutterClipboard(
+      config: widget.clipboardConfig,
+      plainTextOnly: plainTextOnly,
+      allowDataUriImageUpload: widget.imageConfig != null,
+      allowRemoteImageImport: widget.clipboardConfig?.onImportImageUrl != null,
+    );
+    if (!mounted || readResult == null) {
+      return;
+    }
+    if (readResult.blocks.isEmpty &&
+        readResult.images.isEmpty &&
+        readResult.skippedImageCount == 0) {
+      return;
+    }
+
+    final PasteTarget effectiveTarget;
+    switch (target) {
+      case EmptyPasteTarget(:final index):
+        effectiveTarget = EmptyPasteTarget(index: index ?? _openSlotIndex);
+      case BlockPasteTarget(:final blockId):
+        if (!widget.document.blocks.any((item) => item.id == blockId)) {
+          return;
+        }
+        effectiveTarget = target;
+      case TextPasteTarget(:final blockId):
+        if (!widget.document.blocks.any((item) => item.id == blockId)) {
+          return;
+        }
+        effectiveTarget = target;
+    }
+
+    // 1. Direct binary image paste
+    if (readResult.images.isNotEmpty) {
+      _applyPastedImages(
+        effectiveTarget,
+        readResult.images,
+        truncated: readResult.truncated,
+      );
+      return;
+    }
+
+    // 2. HTML / fragment / Markdown / plain-text blocks
+    if (readResult.blocks.isEmpty) {
+      if (readResult.skippedImageCount > 0) {
+        _emitFeedback(
+          readResult.skippedImageCount == 1
+              ? 'Skipped 1 external image (upload required)'
+              : 'Skipped ${readResult.skippedImageCount} external images (upload required)',
+        );
+      }
+      return;
+    }
+
+    final result = pasteBlocksAtSelection(
+      widget.document,
+      effectiveTarget,
+      readResult.blocks,
+      preserveSingleBlockType: readResult.preserveSingleBlockType,
+    );
+
+    final focusBlockId = result.focusBlockId;
+    setState(() {
+      _openSlotIndex = null;
+      if (focusBlockId != null) {
+        _focusedBlockId = focusBlockId;
+      }
+    });
+    callback(result.document);
+    if (focusBlockId != null) {
+      _focusBlockWithCaret(focusBlockId, result.caretOffset);
+    }
+
+    final tasks = <({String blockId, _PendingImageUploadTask task})>[];
+    var extraSkipped = 0;
+
+    for (final pending in readResult.pendingImages) {
+      final allocatedId = pending.blockIndex < result.pastedBlockIds.length
+          ? result.pastedBlockIds[pending.blockIndex]
+          : null;
+      if (allocatedId == null) {
+        continue;
+      }
+      if (pending.kind == PendingPastedImageKind.dataUri) {
+        final decoded = decodeDataUriToPickedImage(
+          pending.source,
+          fallbackBaseName: 'pasted-image-${pending.blockIndex + 1}',
+        );
+        if (decoded != null && widget.imageConfig != null) {
+          final taskId = _nextUploadTaskId++;
+          tasks.add((
+            blockId: allocatedId,
+            task: _PendingPickedImageTask(id: taskId, image: decoded),
+          ));
+        } else {
+          extraSkipped += 1;
+        }
+      } else if (pending.kind == PendingPastedImageKind.remoteUrl &&
+          widget.clipboardConfig?.onImportImageUrl != null) {
+        final taskId = _nextUploadTaskId++;
+        tasks.add((
+          blockId: allocatedId,
+          task: _PendingRemoteUrlImageTask(id: taskId, url: pending.source),
+        ));
+      }
+    }
+
+    _enqueueImageUploadTasks(tasks);
+
+    final totalSkipped = readResult.skippedImageCount + extraSkipped;
+    final summaryParts = <String>[];
+    if (readResult.truncated) {
+      summaryParts.add(
+        'Pasted first ${readResult.blocks.length} blocks (limit reached)',
+      );
+    } else if (readResult.blocks.length > 1) {
+      summaryParts.add('Pasted ${readResult.blocks.length} blocks');
+    } else {
+      summaryParts.add('Pasted');
+    }
+    if (tasks.isNotEmpty) {
+      summaryParts.add(
+        tasks.length == 1
+            ? 'uploading 1 image…'
+            : 'uploading ${tasks.length} images…',
+      );
+    }
+    if (totalSkipped > 0) {
+      summaryParts.add(
+        totalSkipped == 1
+            ? 'skipped 1 external image'
+            : 'skipped $totalSkipped external images',
+      );
+    }
+    _emitFeedback(summaryParts.join('; '));
+  }
+
   @override
   Widget build(BuildContext context) {
     final doc = widget.document;
@@ -935,44 +1524,100 @@ class _DEditorViewState extends State<DEditorView> {
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: _kEditorVerticalPadding),
         child: doc.blocks.isEmpty
-            ? Column(
-                key: ValueKey<String>('d-editor-${doc.id}'),
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  Container(
-                    key: const ValueKey<String>('d-editor-empty'),
-                    padding: const EdgeInsets.all(16),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(
-                        color: theme.colorScheme.outlineVariant,
-                      ),
-                      color: theme.colorScheme.surfaceContainerLowest,
+            ? Shortcuts(
+                shortcuts: const <ShortcutActivator, Intent>{
+                  SingleActivator(LogicalKeyboardKey.keyV, meta: true):
+                      _PasteBlockIntent(),
+                  SingleActivator(LogicalKeyboardKey.keyV, control: true):
+                      _PasteBlockIntent(),
+                  SingleActivator(
+                    LogicalKeyboardKey.keyV,
+                    meta: true,
+                    shift: true,
+                  ): _PastePlainTextIntent(),
+                  SingleActivator(
+                    LogicalKeyboardKey.keyV,
+                    control: true,
+                    shift: true,
+                  ): _PastePlainTextIntent(),
+                },
+                child: Actions(
+                  actions: <Type, Action<Intent>>{
+                    _PasteBlockIntent: CallbackAction<_PasteBlockIntent>(
+                      onInvoke: (_) {
+                        if (enabled) {
+                          unawaited(
+                            _handlePasteAtTarget(
+                              const EmptyPasteTarget(index: 0),
+                            ),
+                          );
+                        }
+                        return null;
+                      },
                     ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: <Widget>[
-                        Text(
-                          'Start your document by inserting a component.',
-                          textAlign: TextAlign.center,
-                          style: theme.textTheme.bodyMedium?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
+                    _PastePlainTextIntent:
+                        CallbackAction<_PastePlainTextIntent>(
+                          onInvoke: (_) {
+                            if (enabled) {
+                              unawaited(
+                                _handlePasteAtTarget(
+                                  const EmptyPasteTarget(index: 0),
+                                  plainTextOnly: true,
+                                ),
+                              );
+                            }
+                            return null;
+                          },
+                        ),
+                  },
+                  child: Focus(
+                    focusNode: _emptyFocusNode,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.translucent,
+                      onTap: enabled ? _emptyFocusNode.requestFocus : null,
+                      child: Column(
+                        key: ValueKey<String>('d-editor-${doc.id}'),
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: <Widget>[
+                          Container(
+                            key: const ValueKey<String>('d-editor-empty'),
+                            padding: const EdgeInsets.all(16),
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: theme.colorScheme.outlineVariant,
+                              ),
+                              color: theme.colorScheme.surfaceContainerLowest,
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: <Widget>[
+                                Text(
+                                  'Start your document by inserting a component or pasting content.',
+                                  textAlign: TextAlign.center,
+                                  style: theme.textTheme.bodyMedium?.copyWith(
+                                    color: theme.colorScheme.onSurfaceVariant,
+                                  ),
+                                ),
+                                const SizedBox(height: 10),
+                                _InsertSlot(
+                                  index: 0,
+                                  positionLabel: 'first component',
+                                  isOpen: _openSlotIndex == 0,
+                                  enabled: enabled,
+                                  triggerFocusNode:
+                                      _emptyInsertTriggerFocusNode,
+                                  onToggle: _toggleSlot,
+                                  onSelect: _handleInsert,
+                                ),
+                              ],
+                            ),
                           ),
-                        ),
-                        const SizedBox(height: 10),
-                        _InsertSlot(
-                          index: 0,
-                          positionLabel: 'first component',
-                          isOpen: _openSlotIndex == 0,
-                          enabled: enabled,
-                          triggerFocusNode: _emptyInsertTriggerFocusNode,
-                          onToggle: _toggleSlot,
-                          onSelect: _handleInsert,
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
-                ],
+                ),
               )
             : LayoutBuilder(
                 builder: (BuildContext context, BoxConstraints constraints) {
@@ -1085,7 +1730,7 @@ class _DEditorViewState extends State<DEditorView> {
                   ),
                 ],
               )
-            : null,
+            : const BoxDecoration(),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
@@ -1122,6 +1767,7 @@ class _DEditorViewState extends State<DEditorView> {
     );
 
     return _EditorOverlayChild(
+      key: ValueKey<String>('d-editor-row-${block.id}'),
       paintOrder: isDraggingThis ? 1 : 0,
       child: Transform.translate(
         offset: isDraggingThis
@@ -1146,10 +1792,22 @@ class _DEditorViewState extends State<DEditorView> {
         isFocused: _focusedBlockId == block.id,
         enabled: enabled,
         imageConfig: widget.imageConfig,
+        onImportImageUrl: widget.clipboardConfig?.onImportImageUrl,
+        pendingUploadTask: _activeUploadTasks[block.id],
+        onPendingUploadSettled: _handlePendingUploadSettled,
         onFocus: () => _handleFocusBlock(block.id),
         onDismissFocus: () => _handleDismissFocus(block.id),
         onImageChanged: ({String? src, String? alt, String? caption}) =>
             _handleImageChanged(block.id, src: src, alt: alt, caption: caption),
+        onCopy: () => unawaited(_handleCopyBlock(block.id)),
+        onCut: () => unawaited(_handleCutBlock(block.id)),
+        onDuplicate: () => _handleDuplicateBlock(block.id),
+        onPasteAfter: ({required bool plainTextOnly}) => unawaited(
+          _handlePasteAtTarget(
+            BlockPasteTarget(blockId: block.id),
+            plainTextOnly: plainTextOnly,
+          ),
+        ),
       );
     }
 
@@ -1165,6 +1823,26 @@ class _DEditorViewState extends State<DEditorView> {
       onTextChanged: _handleTextChanged,
       onVariantChanged: _handleVariantChanged,
       onEnterPressed: () => _handleInsertTextAfterBlock(textBlock.id),
+      onCopy: () => unawaited(_handleCopyBlock(textBlock.id)),
+      onCut: () => unawaited(_handleCutBlock(textBlock.id)),
+      onDuplicate: () => _handleDuplicateBlock(textBlock.id),
+      onInsertKeyboardContent: (content) =>
+          _handleInsertedKeyboardContent(textBlock.id, content),
+      onPasteAtSelection:
+          ({
+            required int selectionStart,
+            required int selectionEnd,
+            required bool plainTextOnly,
+          }) => unawaited(
+            _handlePasteAtTarget(
+              TextPasteTarget(
+                blockId: textBlock.id,
+                selectionStart: selectionStart,
+                selectionEnd: selectionEnd,
+              ),
+              plainTextOnly: plainTextOnly,
+            ),
+          ),
     );
   }
 }
@@ -1551,6 +2229,51 @@ class _RenderZeroHeightFloatingSlot extends RenderProxyBox {
   }
 }
 
+class _ImmediateHandleDragState extends MultiDragPointerState {
+  _ImmediateHandleDragState(
+    super.initialPosition,
+    super.kind,
+    super.gestureSettings,
+  );
+
+  void acceptImmediately() {
+    resolve(GestureDisposition.accepted);
+  }
+
+  @override
+  void accepted(GestureMultiDragStartCallback starter) {
+    starter(initialPosition);
+  }
+}
+
+class _ImmediateHandleDragGestureRecognizer extends MultiDragGestureRecognizer {
+  _ImmediateHandleDragGestureRecognizer({super.debugOwner});
+
+  _ImmediateHandleDragState? _pendingState;
+
+  @override
+  MultiDragPointerState createNewPointerState(PointerDownEvent event) {
+    final state = _ImmediateHandleDragState(
+      event.position,
+      event.kind,
+      gestureSettings,
+    );
+    _pendingState = state;
+    return state;
+  }
+
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    super.addAllowedPointer(event);
+    final state = _pendingState;
+    _pendingState = null;
+    state?.acceptImmediately();
+  }
+
+  @override
+  String get debugDescription => 'immediate handle drag';
+}
+
 class _BlockHandleDrag extends Drag {
   _BlockHandleDrag({
     required this.onUpdate,
@@ -1641,11 +2364,11 @@ class _BlockDragHandleState extends State<_BlockDragHandle> {
       handleVisual = RawGestureDetector(
         behavior: HitTestBehavior.opaque,
         gestures: <Type, GestureRecognizerFactory>{
-          ImmediateMultiDragGestureRecognizer:
+          _ImmediateHandleDragGestureRecognizer:
               GestureRecognizerFactoryWithHandlers<
-                ImmediateMultiDragGestureRecognizer
-              >(ImmediateMultiDragGestureRecognizer.new, (
-                ImmediateMultiDragGestureRecognizer instance,
+                _ImmediateHandleDragGestureRecognizer
+              >(_ImmediateHandleDragGestureRecognizer.new, (
+                _ImmediateHandleDragGestureRecognizer instance,
               ) {
                 instance.onStart = widget.onDragStart;
               }),
@@ -1830,6 +2553,7 @@ class _EditorOverlayChild extends ParentDataWidget<_EditorStackParentData> {
     required super.child,
     this.paintOrder = 1,
     this.verticalOffset = 0.0,
+    super.key,
   });
 
   final int paintOrder;
@@ -2029,6 +2753,11 @@ class _EditableTextBlockItem extends StatefulWidget {
     required this.onTextChanged,
     required this.onVariantChanged,
     required this.onEnterPressed,
+    required this.onCopy,
+    required this.onCut,
+    required this.onDuplicate,
+    required this.onInsertKeyboardContent,
+    required this.onPasteAtSelection,
     super.key,
   });
 
@@ -2042,6 +2771,16 @@ class _EditableTextBlockItem extends StatefulWidget {
   final void Function(String blockId, TextBlockVariant nextVariant)
   onVariantChanged;
   final VoidCallback onEnterPressed;
+  final VoidCallback onCopy;
+  final VoidCallback onCut;
+  final VoidCallback onDuplicate;
+  final ValueChanged<KeyboardInsertedContent> onInsertKeyboardContent;
+  final void Function({
+    required int selectionStart,
+    required int selectionEnd,
+    required bool plainTextOnly,
+  })
+  onPasteAtSelection;
 
   @override
   State<_EditableTextBlockItem> createState() => _EditableTextBlockItemState();
@@ -2050,7 +2789,7 @@ class _EditableTextBlockItem extends StatefulWidget {
 class _EditableTextBlockItemState extends State<_EditableTextBlockItem> {
   final LayerLink _layerLink = LayerLink();
   final OverlayPortalController _overlayController = OverlayPortalController();
-  bool _isTypeMenuOpen = false;
+  bool _isMenuOpen = false;
 
   Object get _tapGroupId => 'd-editor-block-group-${widget.block.id}';
 
@@ -2081,6 +2820,58 @@ class _EditableTextBlockItemState extends State<_EditableTextBlockItem> {
     });
   }
 
+  void _triggerPaste({required bool plainTextOnly}) {
+    if (!widget.enabled) {
+      return;
+    }
+    final selection = widget.controller.selection;
+    final textLen = widget.controller.text.length;
+    final start = selection.isValid
+        ? selection.start.clamp(0, textLen)
+        : textLen;
+    final end = selection.isValid
+        ? selection.end.clamp(start, textLen)
+        : textLen;
+    widget.onPasteAtSelection(
+      selectionStart: start,
+      selectionEnd: end,
+      plainTextOnly: plainTextOnly,
+    );
+  }
+
+  void _handleSelectionCopyOrCut({required bool isCut}) {
+    final selection = widget.controller.selection;
+    final text = widget.controller.text;
+    if (!selection.isValid || selection.isCollapsed) {
+      return;
+    }
+    final start = selection.start.clamp(0, text.length);
+    final end = selection.end.clamp(start, text.length);
+    if (start == end) {
+      return;
+    }
+    if (start == 0 && end == text.length && text.isNotEmpty) {
+      widget.onCopy();
+      if (isCut && widget.enabled) {
+        widget.onTextChanged(widget.block.id, '');
+      }
+      return;
+    }
+
+    final selected = text.substring(start, end);
+    resetFlutterClipboardCache();
+    unawaited(Clipboard.setData(ClipboardData(text: selected)));
+    if (isCut && widget.enabled) {
+      final nextText = '${text.substring(0, start)}${text.substring(end)}';
+      widget.onTextChanged(widget.block.id, nextText);
+      widget.controller.value = widget.controller.value.copyWith(
+        text: nextText,
+        selection: TextSelection.collapsed(offset: start),
+        composing: TextRange.empty,
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final variant = getTextBlockVariant(widget.block);
@@ -2105,12 +2896,15 @@ class _EditableTextBlockItemState extends State<_EditableTextBlockItem> {
                 label: meta.label,
                 enabled: widget.enabled,
                 onMenuOpenChanged: (isOpen) {
-                  _isTypeMenuOpen = isOpen;
+                  _isMenuOpen = isOpen;
                 },
                 onVariantChanged: (nextVariant) {
-                  _isTypeMenuOpen = false;
+                  _isMenuOpen = false;
                   widget.onVariantChanged(widget.block.id, nextVariant);
                 },
+                onCopy: widget.onCopy,
+                onCut: widget.onCut,
+                onDuplicate: widget.onDuplicate,
               ),
             ),
           ),
@@ -2121,31 +2915,92 @@ class _EditableTextBlockItemState extends State<_EditableTextBlockItem> {
         child: TapRegion(
           groupId: _tapGroupId,
           onTapOutside: (_) {
-            if (!_isTypeMenuOpen && widget.isFocused) {
+            if (!_isMenuOpen && widget.isFocused) {
               widget.onDismissFocus();
             }
           },
-          child: TextField(
-            key: ValueKey<String>('d-editor-input-${widget.block.id}'),
-            controller: widget.controller,
-            focusNode: widget.focusNode,
-            enabled: widget.enabled,
-            keyboardType: TextInputType.text,
-            textInputAction: TextInputAction.next,
-            minLines: 1,
-            maxLines: null,
-            style: meta.textStyle,
-            decoration: InputDecoration(
-              hintText: meta.placeholder,
-              border: InputBorder.none,
-              isDense: true,
-              isCollapsed: true,
-              contentPadding: EdgeInsets.zero,
+          child: Shortcuts(
+            shortcuts: const <ShortcutActivator, Intent>{
+              SingleActivator(LogicalKeyboardKey.keyD, meta: true):
+                  _DuplicateBlockIntent(),
+              SingleActivator(LogicalKeyboardKey.keyD, control: true):
+                  _DuplicateBlockIntent(),
+              SingleActivator(LogicalKeyboardKey.keyV, meta: true, shift: true):
+                  _PastePlainTextIntent(),
+              SingleActivator(
+                LogicalKeyboardKey.keyV,
+                control: true,
+                shift: true,
+              ): _PastePlainTextIntent(),
+            },
+            child: Actions(
+              actions: <Type, Action<Intent>>{
+                _DuplicateBlockIntent: CallbackAction<_DuplicateBlockIntent>(
+                  onInvoke: (_) {
+                    if (widget.enabled) {
+                      widget.onDuplicate();
+                    }
+                    return null;
+                  },
+                ),
+                _PastePlainTextIntent: CallbackAction<_PastePlainTextIntent>(
+                  onInvoke: (_) {
+                    _triggerPaste(plainTextOnly: true);
+                    return null;
+                  },
+                ),
+                PasteTextIntent: CallbackAction<PasteTextIntent>(
+                  onInvoke: (_) {
+                    _triggerPaste(plainTextOnly: false);
+                    return null;
+                  },
+                ),
+                CopySelectionTextIntent:
+                    CallbackAction<CopySelectionTextIntent>(
+                      onInvoke: (intent) {
+                        _handleSelectionCopyOrCut(
+                          isCut: intent.collapseSelection,
+                        );
+                        return null;
+                      },
+                    ),
+              },
+              child: TextField(
+                key: ValueKey<String>('d-editor-input-${widget.block.id}'),
+                controller: widget.controller,
+                focusNode: widget.focusNode,
+                enabled: widget.enabled,
+                keyboardType: TextInputType.text,
+                textInputAction: TextInputAction.next,
+                minLines: 1,
+                maxLines: null,
+                contentInsertionConfiguration: widget.enabled
+                    ? ContentInsertionConfiguration(
+                        allowedMimeTypes: const <String>[
+                          'image/png',
+                          'image/jpeg',
+                          'image/gif',
+                          'image/webp',
+                          'image/heic',
+                          'image/heif',
+                        ],
+                        onContentInserted: widget.onInsertKeyboardContent,
+                      )
+                    : null,
+                style: meta.textStyle,
+                decoration: InputDecoration(
+                  hintText: meta.placeholder,
+                  border: InputBorder.none,
+                  isDense: true,
+                  isCollapsed: true,
+                  contentPadding: EdgeInsets.zero,
+                ),
+                onEditingComplete: () {},
+                onSubmitted: (_) => widget.onEnterPressed(),
+                onChanged: (nextText) =>
+                    widget.onTextChanged(widget.block.id, nextText),
+              ),
             ),
-            onEditingComplete: () {},
-            onSubmitted: (_) => widget.onEnterPressed(),
-            onChanged: (nextText) =>
-                widget.onTextChanged(widget.block.id, nextText),
           ),
         ),
       ),
@@ -2162,9 +3017,16 @@ class _EditableImageBlockItem extends StatefulWidget {
     required this.isFocused,
     required this.enabled,
     required this.imageConfig,
+    required this.onImportImageUrl,
+    required this.pendingUploadTask,
+    required this.onPendingUploadSettled,
     required this.onFocus,
     required this.onDismissFocus,
     required this.onImageChanged,
+    required this.onCopy,
+    required this.onCut,
+    required this.onDuplicate,
+    required this.onPasteAfter,
     super.key,
   });
 
@@ -2175,10 +3037,17 @@ class _EditableImageBlockItem extends StatefulWidget {
   final bool isFocused;
   final bool enabled;
   final DEditorImageConfig? imageConfig;
+  final DEditorImageUrlImportCallback? onImportImageUrl;
+  final _PendingImageUploadTask? pendingUploadTask;
+  final void Function(String blockId, int taskId) onPendingUploadSettled;
   final VoidCallback onFocus;
   final VoidCallback onDismissFocus;
   final void Function({String? src, String? alt, String? caption})
   onImageChanged;
+  final VoidCallback onCopy;
+  final VoidCallback onCut;
+  final VoidCallback onDuplicate;
+  final void Function({required bool plainTextOnly}) onPasteAfter;
 
   @override
   State<_EditableImageBlockItem> createState() =>
@@ -2190,12 +3059,16 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
   final OverlayPortalController _overlayController = OverlayPortalController();
   final FocusNode _captionFocusNode = FocusNode();
 
+  bool _isMenuOpen = false;
   int _uploadCounter = 0;
   bool _isUploading = false;
   double? _uploadProgress;
   Uint8List? _previewBytes;
   String? _errorMessage;
   DEditorPickedImage? _lastPickedImage;
+  String? _lastRemoteUrl;
+  int? _activeTaskId;
+  int? _lastStartedTaskId;
 
   Object get _tapGroupId => 'd-editor-block-group-${widget.block.id}';
 
@@ -2204,10 +3077,18 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
     super.initState();
     _captionFocusNode.addListener(_handleCaptionFocusChanged);
     _scheduleOverlaySync();
+    _maybeStartPendingTask();
   }
 
   @override
   void dispose() {
+    final pendingTaskId = _activeTaskId;
+    _activeTaskId = null;
+    if (pendingTaskId != null) {
+      final blockId = widget.block.id;
+      final onSettled = widget.onPendingUploadSettled;
+      scheduleMicrotask(() => onSettled(blockId, pendingTaskId));
+    }
     _captionFocusNode.removeListener(_handleCaptionFocusChanged);
     _captionFocusNode.dispose();
     super.dispose();
@@ -2225,6 +3106,39 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
     if (oldWidget.isFocused != widget.isFocused) {
       _scheduleOverlaySync();
     }
+    if (oldWidget.pendingUploadTask?.id != widget.pendingUploadTask?.id) {
+      _maybeStartPendingTask();
+    }
+  }
+
+  void _maybeStartPendingTask() {
+    final task = widget.pendingUploadTask;
+    if (task == null || _lastStartedTaskId == task.id) {
+      return;
+    }
+    _lastStartedTaskId = task.id;
+    scheduleMicrotask(() {
+      if (!mounted) {
+        widget.onPendingUploadSettled(widget.block.id, task.id);
+        return;
+      }
+      switch (task) {
+        case _PendingPickedImageTask(:final image):
+          unawaited(_uploadPickedImage(image, taskId: task.id));
+        case _PendingRemoteUrlImageTask(:final url):
+          unawaited(_importRemoteImageUrl(url, taskId: task.id));
+      }
+    });
+  }
+
+  void _settleTaskIfActive(int? taskId) {
+    if (taskId == null) {
+      return;
+    }
+    if (_activeTaskId == taskId) {
+      _activeTaskId = null;
+    }
+    widget.onPendingUploadSettled(widget.block.id, taskId);
   }
 
   void _scheduleOverlaySync() {
@@ -2241,12 +3155,17 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
   }
 
   void _cancelUpload() {
+    final pendingTaskId = _activeTaskId;
+    _activeTaskId = null;
     _uploadCounter += 1;
     setState(() {
       _isUploading = false;
       _uploadProgress = null;
       _previewBytes = null;
     });
+    if (pendingTaskId != null) {
+      widget.onPendingUploadSettled(widget.block.id, pendingTaskId);
+    }
   }
 
   Future<void> _pickAndUpload() async {
@@ -2262,19 +3181,27 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
     await _uploadPickedImage(picked);
   }
 
-  Future<void> _uploadPickedImage(DEditorPickedImage picked) async {
+  Future<void> _uploadPickedImage(
+    DEditorPickedImage picked, {
+    int? taskId,
+  }) async {
     final config = widget.imageConfig;
     if (config == null || !widget.enabled) {
+      _settleTaskIfActive(taskId);
       return;
     }
 
     final runId = ++_uploadCounter;
+    if (taskId != null) {
+      _activeTaskId = taskId;
+    }
     setState(() {
       _isUploading = true;
       _uploadProgress = null;
       _previewBytes = null;
       _errorMessage = null;
       _lastPickedImage = picked;
+      _lastRemoteUrl = null;
     });
 
     try {
@@ -2345,6 +3272,76 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
         _previewBytes = null;
         _errorMessage = error.toString();
       });
+    } finally {
+      _settleTaskIfActive(taskId);
+    }
+  }
+
+  Future<void> _importRemoteImageUrl(String url, {int? taskId}) async {
+    final importer = widget.onImportImageUrl;
+    if (importer == null || !widget.enabled) {
+      _settleTaskIfActive(taskId);
+      return;
+    }
+
+    final runId = ++_uploadCounter;
+    if (taskId != null) {
+      _activeTaskId = taskId;
+    }
+    setState(() {
+      _isUploading = true;
+      _uploadProgress = null;
+      _previewBytes = null;
+      _errorMessage = null;
+      _lastPickedImage = null;
+      _lastRemoteUrl = url;
+    });
+
+    try {
+      final result = await importer(
+        url,
+        blockId: widget.block.id,
+        onProgress: (progress) {
+          if (!mounted || runId != _uploadCounter) {
+            return;
+          }
+          setState(() {
+            _uploadProgress = progress.clamp(0.0, 1.0);
+          });
+        },
+      );
+
+      if (!mounted || runId != _uploadCounter) {
+        return;
+      }
+
+      if (!isSafeImageSrc(result.src)) {
+        throw const FormatException(
+          'Image import callback must return a valid http(s), relative, or data:image URL.',
+        );
+      }
+
+      final nextAlt = widget.block.alt.isEmpty ? result.alt : null;
+      setState(() {
+        _isUploading = false;
+        _uploadProgress = null;
+        _previewBytes = null;
+        _errorMessage = null;
+        _lastRemoteUrl = null;
+      });
+      widget.onImageChanged(src: result.src, alt: nextAlt);
+    } on Object catch (error) {
+      if (!mounted || runId != _uploadCounter) {
+        return;
+      }
+      setState(() {
+        _isUploading = false;
+        _uploadProgress = null;
+        _previewBytes = null;
+        _errorMessage = error.toString();
+      });
+    } finally {
+      _settleTaskIfActive(taskId);
     }
   }
 
@@ -2378,8 +3375,17 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
                 canUpload: widget.enabled && hasUploadConfig && !_isUploading,
                 hasUploadConfig: hasUploadConfig,
                 enabled: widget.enabled,
+                onMenuOpenChanged: (isOpen) {
+                  _isMenuOpen = isOpen;
+                },
                 onUploadPressed: _pickAndUpload,
                 onAltChanged: (nextAlt) => widget.onImageChanged(alt: nextAlt),
+                onCopy: widget.onCopy,
+                onCut: () {
+                  _cancelUpload();
+                  widget.onCut();
+                },
+                onDuplicate: widget.onDuplicate,
               ),
             ),
           ),
@@ -2390,177 +3396,262 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
         child: TapRegion(
           groupId: _tapGroupId,
           onTapOutside: (_) {
-            if (widget.isFocused) {
+            if (!_isMenuOpen && widget.isFocused) {
               widget.onDismissFocus();
             }
           },
-          child: Focus(
-            focusNode: widget.focusNode,
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: widget.onFocus,
-              child: Stack(
-                clipBehavior: Clip.none,
-                children: <Widget>[
-                  if (widget.isFocused)
-                    Positioned(
-                      left: -6,
-                      right: -6,
-                      top: -4,
-                      bottom: -4,
-                      child: IgnorePointer(
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(8),
-                            color: theme.colorScheme.surfaceContainerLowest,
-                            border: Border.all(
-                              color: theme.colorScheme.outline,
+          child: Shortcuts(
+            shortcuts: const <ShortcutActivator, Intent>{
+              SingleActivator(LogicalKeyboardKey.keyC, meta: true):
+                  _CopyBlockIntent(),
+              SingleActivator(LogicalKeyboardKey.keyC, control: true):
+                  _CopyBlockIntent(),
+              SingleActivator(LogicalKeyboardKey.keyX, meta: true):
+                  _CutBlockIntent(),
+              SingleActivator(LogicalKeyboardKey.keyX, control: true):
+                  _CutBlockIntent(),
+              SingleActivator(LogicalKeyboardKey.keyD, meta: true):
+                  _DuplicateBlockIntent(),
+              SingleActivator(LogicalKeyboardKey.keyD, control: true):
+                  _DuplicateBlockIntent(),
+              SingleActivator(LogicalKeyboardKey.keyV, meta: true):
+                  _PasteBlockIntent(),
+              SingleActivator(LogicalKeyboardKey.keyV, control: true):
+                  _PasteBlockIntent(),
+              SingleActivator(LogicalKeyboardKey.keyV, meta: true, shift: true):
+                  _PastePlainTextIntent(),
+              SingleActivator(
+                LogicalKeyboardKey.keyV,
+                control: true,
+                shift: true,
+              ): _PastePlainTextIntent(),
+            },
+            child: Actions(
+              actions: <Type, Action<Intent>>{
+                _CopyBlockIntent: CallbackAction<_CopyBlockIntent>(
+                  onInvoke: (_) {
+                    if (widget.focusNode.hasPrimaryFocus) {
+                      widget.onCopy();
+                    }
+                    return null;
+                  },
+                ),
+                _CutBlockIntent: CallbackAction<_CutBlockIntent>(
+                  onInvoke: (_) {
+                    if (widget.enabled && widget.focusNode.hasPrimaryFocus) {
+                      _cancelUpload();
+                      widget.onCut();
+                    }
+                    return null;
+                  },
+                ),
+                _DuplicateBlockIntent: CallbackAction<_DuplicateBlockIntent>(
+                  onInvoke: (_) {
+                    if (widget.enabled && widget.focusNode.hasPrimaryFocus) {
+                      widget.onDuplicate();
+                    }
+                    return null;
+                  },
+                ),
+                _PasteBlockIntent: CallbackAction<_PasteBlockIntent>(
+                  onInvoke: (_) {
+                    if (widget.enabled && widget.focusNode.hasPrimaryFocus) {
+                      widget.onPasteAfter(plainTextOnly: false);
+                    }
+                    return null;
+                  },
+                ),
+                _PastePlainTextIntent: CallbackAction<_PastePlainTextIntent>(
+                  onInvoke: (_) {
+                    if (widget.enabled && widget.focusNode.hasPrimaryFocus) {
+                      widget.onPasteAfter(plainTextOnly: true);
+                    }
+                    return null;
+                  },
+                ),
+              },
+              child: Focus(
+                focusNode: widget.focusNode,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: widget.onFocus,
+                  child: Stack(
+                    clipBehavior: Clip.none,
+                    children: <Widget>[
+                      if (widget.isFocused)
+                        Positioned(
+                          left: -6,
+                          right: -6,
+                          top: -4,
+                          bottom: -4,
+                          child: IgnorePointer(
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(8),
+                                color: theme.colorScheme.surfaceContainerLowest,
+                                border: Border.all(
+                                  color: theme.colorScheme.outline,
+                                ),
+                              ),
                             ),
                           ),
                         ),
-                      ),
-                    ),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: <Widget>[
-                      if (_previewBytes != null)
-                        _buildImageFrame(
-                          theme: theme,
-                          child: Opacity(
-                            opacity: _isUploading ? 0.6 : 1,
-                            child: Image.memory(
-                              _previewBytes!,
-                              key: ValueKey<String>(
-                                'd-editor-image-preview-${widget.block.id}',
-                              ),
-                              fit: BoxFit.contain,
-                              errorBuilder: (context, _, _) =>
-                                  _buildPlaceholder(
-                                    theme: theme,
-                                    message: 'Uploading image…',
-                                    showChooseButton: false,
-                                  ),
-                            ),
-                          ),
-                        )
-                      else if (hasSafePersistedSrc)
-                        _buildImageFrame(
-                          theme: theme,
-                          child: buildSafeEditorImage(
-                            src: widget.block.src,
-                            alt: widget.block.alt,
-                            imageKey: ValueKey<String>(
-                              'd-editor-image-preview-${widget.block.id}',
-                            ),
-                            fallbackBuilder: (context) => _buildPlaceholder(
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: <Widget>[
+                          if (_previewBytes != null)
+                            _buildImageFrame(
                               theme: theme,
-                              message: isLikelyHeicSrc(widget.block.src)
-                                  ? 'HEIC/HEIF image could not be decoded on this platform.'
-                                  : 'Image could not be loaded.',
+                              child: Opacity(
+                                opacity: _isUploading ? 0.6 : 1,
+                                child: Image.memory(
+                                  _previewBytes!,
+                                  key: ValueKey<String>(
+                                    'd-editor-image-preview-${widget.block.id}',
+                                  ),
+                                  fit: BoxFit.contain,
+                                  errorBuilder: (context, _, _) =>
+                                      _buildPlaceholder(
+                                        theme: theme,
+                                        message: 'Uploading image…',
+                                        showChooseButton: false,
+                                      ),
+                                ),
+                              ),
+                            )
+                          else if (hasSafePersistedSrc)
+                            _buildImageFrame(
+                              theme: theme,
+                              child: buildSafeEditorImage(
+                                src: widget.block.src,
+                                alt: widget.block.alt,
+                                imageKey: ValueKey<String>(
+                                  'd-editor-image-preview-${widget.block.id}',
+                                ),
+                                fallbackBuilder: (context) => _buildPlaceholder(
+                                  theme: theme,
+                                  message: isLikelyHeicSrc(widget.block.src)
+                                      ? 'HEIC/HEIF image could not be decoded on this platform.'
+                                      : 'Image could not be loaded.',
+                                  showChooseButton:
+                                      hasUploadConfig && widget.enabled,
+                                ),
+                              ),
+                            )
+                          else
+                            _buildPlaceholder(
+                              theme: theme,
+                              message: hasInvalidPersistedSrc
+                                  ? 'Unsupported image URL.'
+                                  : hasUploadConfig
+                                  ? 'Choose an image to upload.'
+                                  : 'Image upload is not configured.',
                               showChooseButton:
                                   hasUploadConfig && widget.enabled,
                             ),
-                          ),
-                        )
-                      else
-                        _buildPlaceholder(
-                          theme: theme,
-                          message: hasInvalidPersistedSrc
-                              ? 'Unsupported image URL.'
-                              : hasUploadConfig
-                              ? 'Choose an image to upload.'
-                              : 'Image upload is not configured.',
-                          showChooseButton: hasUploadConfig && widget.enabled,
-                        ),
-                      if (widget.isFocused) ...<Widget>[
-                        const SizedBox(height: 6),
-                        TextField(
-                          key: ValueKey<String>(
-                            'd-editor-image-caption-${widget.block.id}',
-                          ),
-                          controller: widget.captionController,
-                          focusNode: _captionFocusNode,
-                          enabled: widget.enabled,
-                          minLines: 1,
-                          maxLines: null,
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            fontSize: 14,
-                            height: 1.45,
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
-                          decoration: const InputDecoration(
-                            hintText: 'Add a caption…',
-                            border: InputBorder.none,
-                            isDense: true,
-                            isCollapsed: true,
-                            contentPadding: EdgeInsets.zero,
-                          ),
-                          onChanged: (nextCaption) =>
-                              widget.onImageChanged(caption: nextCaption),
-                        ),
-                      ] else if (widget.block.caption != null &&
-                          widget.block.caption!.isNotEmpty) ...<Widget>[
-                        const SizedBox(height: 6),
-                        Text(
-                          widget.block.caption!,
-                          key: ValueKey<String>(
-                            'd-editor-image-caption-text-${widget.block.id}',
-                          ),
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            fontSize: 14,
-                            height: 1.45,
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
-                      if (_errorMessage != null) ...<Widget>[
-                        const SizedBox(height: 8),
-                        Container(
-                          key: ValueKey<String>(
-                            'd-editor-image-error-${widget.block.id}',
-                          ),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 8,
-                          ),
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(6),
-                            color: theme.colorScheme.errorContainer,
-                          ),
-                          child: Row(
-                            children: <Widget>[
-                              Expanded(
-                                child: Text(
-                                  _errorMessage!,
-                                  style: theme.textTheme.bodySmall?.copyWith(
-                                    color: theme.colorScheme.onErrorContainer,
-                                  ),
-                                ),
+                          if (widget.isFocused) ...<Widget>[
+                            const SizedBox(height: 6),
+                            TextField(
+                              key: ValueKey<String>(
+                                'd-editor-image-caption-${widget.block.id}',
                               ),
-                              if (_lastPickedImage != null &&
-                                  widget.enabled &&
-                                  hasUploadConfig)
-                                TextButton(
-                                  key: ValueKey<String>(
-                                    'd-editor-image-retry-${widget.block.id}',
+                              controller: widget.captionController,
+                              focusNode: _captionFocusNode,
+                              enabled: widget.enabled,
+                              minLines: 1,
+                              maxLines: null,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 14,
+                                height: 1.45,
+                                color: theme.colorScheme.onSurfaceVariant,
+                              ),
+                              decoration: const InputDecoration(
+                                hintText: 'Add a caption…',
+                                border: InputBorder.none,
+                                isDense: true,
+                                isCollapsed: true,
+                                contentPadding: EdgeInsets.zero,
+                              ),
+                              onChanged: (nextCaption) =>
+                                  widget.onImageChanged(caption: nextCaption),
+                            ),
+                          ] else if (widget.block.caption != null &&
+                              widget.block.caption!.isNotEmpty) ...<Widget>[
+                            const SizedBox(height: 6),
+                            Text(
+                              widget.block.caption!,
+                              key: ValueKey<String>(
+                                'd-editor-image-caption-text-${widget.block.id}',
+                              ),
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 14,
+                                height: 1.45,
+                                color: theme.colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                          if (_errorMessage != null) ...<Widget>[
+                            const SizedBox(height: 8),
+                            Container(
+                              key: ValueKey<String>(
+                                'd-editor-image-error-${widget.block.id}',
+                              ),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 8,
+                              ),
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(6),
+                                color: theme.colorScheme.errorContainer,
+                              ),
+                              child: Row(
+                                children: <Widget>[
+                                  Expanded(
+                                    child: Text(
+                                      _errorMessage!,
+                                      style: theme.textTheme.bodySmall
+                                          ?.copyWith(
+                                            color: theme
+                                                .colorScheme
+                                                .onErrorContainer,
+                                          ),
+                                    ),
                                   ),
-                                  onPressed: () {
-                                    final last = _lastPickedImage;
-                                    if (last != null) {
-                                      _uploadPickedImage(last);
-                                    }
-                                  },
-                                  child: const Text('Retry'),
-                                ),
-                            ],
-                          ),
-                        ),
-                      ],
+                                  if (widget.enabled &&
+                                      ((_lastPickedImage != null &&
+                                              hasUploadConfig) ||
+                                          (_lastRemoteUrl != null &&
+                                              widget.onImportImageUrl != null)))
+                                    TextButton(
+                                      key: ValueKey<String>(
+                                        'd-editor-image-retry-${widget.block.id}',
+                                      ),
+                                      onPressed: () {
+                                        final last = _lastPickedImage;
+                                        if (last != null) {
+                                          unawaited(_uploadPickedImage(last));
+                                          return;
+                                        }
+                                        final lastUrl = _lastRemoteUrl;
+                                        if (lastUrl != null) {
+                                          unawaited(
+                                            _importRemoteImageUrl(lastUrl),
+                                          );
+                                        }
+                                      },
+                                      child: const Text('Retry'),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
                     ],
                   ),
-                ],
+                ),
               ),
             ),
           ),
@@ -2662,6 +3753,9 @@ class _FloatingTextMenuBar extends StatelessWidget {
     required this.enabled,
     required this.onMenuOpenChanged,
     required this.onVariantChanged,
+    required this.onCopy,
+    required this.onCut,
+    required this.onDuplicate,
   });
 
   final String blockId;
@@ -2670,6 +3764,9 @@ class _FloatingTextMenuBar extends StatelessWidget {
   final bool enabled;
   final ValueChanged<bool> onMenuOpenChanged;
   final ValueChanged<TextBlockVariant> onVariantChanged;
+  final VoidCallback onCopy;
+  final VoidCallback onCut;
+  final VoidCallback onDuplicate;
 
   @override
   Widget build(BuildContext context) {
@@ -2685,38 +3782,58 @@ class _FloatingTextMenuBar extends StatelessWidget {
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-        child: PopupMenuButton<TextBlockVariant>(
-          key: ValueKey<String>('d-editor-type-$blockId'),
-          enabled: enabled,
-          initialValue: variant,
-          tooltip: 'Change component type',
-          onOpened: () => onMenuOpenChanged(true),
-          onCanceled: () => onMenuOpenChanged(false),
-          onSelected: onVariantChanged,
-          itemBuilder: (context) => TextBlockVariant.values
-              .map(
-                (option) => PopupMenuItem<TextBlockVariant>(
-                  value: option,
-                  child: Text(metaForTextVariant(option).label),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            PopupMenuButton<TextBlockVariant>(
+              key: ValueKey<String>('d-editor-type-$blockId'),
+              enabled: enabled,
+              initialValue: variant,
+              tooltip: 'Change component type',
+              onOpened: () => onMenuOpenChanged(true),
+              onCanceled: () => onMenuOpenChanged(false),
+              onSelected: onVariantChanged,
+              itemBuilder: (context) => TextBlockVariant.values
+                  .map(
+                    (option) => PopupMenuItem<TextBlockVariant>(
+                      value: option,
+                      child: Text(metaForTextVariant(option).label),
+                    ),
+                  )
+                  .toList(growable: false),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Text(
+                      label,
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(width: 2),
+                    const Icon(Icons.arrow_drop_down, size: 18),
+                  ],
                 ),
-              )
-              .toList(growable: false),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Text(
-                  label,
-                  style: theme.textTheme.labelMedium?.copyWith(
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                const SizedBox(width: 2),
-                const Icon(Icons.arrow_drop_down, size: 18),
-              ],
+              ),
             ),
-          ),
+            SizedBox(
+              height: 18,
+              child: VerticalDivider(
+                width: 8,
+                color: theme.colorScheme.outlineVariant,
+              ),
+            ),
+            _BlockOverflowMenuButton(
+              blockId: blockId,
+              enabled: enabled,
+              onMenuOpenChanged: onMenuOpenChanged,
+              onCopy: onCopy,
+              onCut: onCut,
+              onDuplicate: onDuplicate,
+            ),
+          ],
         ),
       ),
     );
@@ -2732,8 +3849,12 @@ class _FloatingImageMenuBar extends StatelessWidget {
     required this.canUpload,
     required this.hasUploadConfig,
     required this.enabled,
+    required this.onMenuOpenChanged,
     required this.onUploadPressed,
     required this.onAltChanged,
+    required this.onCopy,
+    required this.onCut,
+    required this.onDuplicate,
   });
 
   final String blockId;
@@ -2743,8 +3864,12 @@ class _FloatingImageMenuBar extends StatelessWidget {
   final bool canUpload;
   final bool hasUploadConfig;
   final bool enabled;
+  final ValueChanged<bool> onMenuOpenChanged;
   final VoidCallback onUploadPressed;
   final ValueChanged<String> onAltChanged;
+  final VoidCallback onCopy;
+  final VoidCallback onCut;
+  final VoidCallback onDuplicate;
 
   @override
   Widget build(BuildContext context) {
@@ -2814,9 +3939,89 @@ class _FloatingImageMenuBar extends StatelessWidget {
                 onChanged: onAltChanged,
               ),
             ),
+            SizedBox(
+              height: 18,
+              child: VerticalDivider(
+                width: 10,
+                color: theme.colorScheme.outlineVariant,
+              ),
+            ),
+            _BlockOverflowMenuButton(
+              blockId: blockId,
+              enabled: enabled,
+              onMenuOpenChanged: onMenuOpenChanged,
+              onCopy: onCopy,
+              onCut: onCut,
+              onDuplicate: onDuplicate,
+            ),
           ],
         ),
       ),
+    );
+  }
+}
+
+class _BlockOverflowMenuButton extends StatelessWidget {
+  const _BlockOverflowMenuButton({
+    required this.blockId,
+    required this.enabled,
+    required this.onMenuOpenChanged,
+    required this.onCopy,
+    required this.onCut,
+    required this.onDuplicate,
+  });
+
+  final String blockId;
+  final bool enabled;
+  final ValueChanged<bool> onMenuOpenChanged;
+  final VoidCallback onCopy;
+  final VoidCallback onCut;
+  final VoidCallback onDuplicate;
+
+  @override
+  Widget build(BuildContext context) {
+    return PopupMenuButton<_BlockOverflowAction>(
+      key: ValueKey<String>('d-editor-overflow-$blockId'),
+      tooltip: 'More actions',
+      padding: EdgeInsets.zero,
+      iconSize: 16,
+      icon: const Icon(Icons.more_horiz, size: 16),
+      onOpened: () => onMenuOpenChanged(true),
+      onCanceled: () => onMenuOpenChanged(false),
+      onSelected: (action) {
+        onMenuOpenChanged(false);
+        switch (action) {
+          case _BlockOverflowAction.copy:
+            onCopy();
+          case _BlockOverflowAction.cut:
+            if (enabled) {
+              onCut();
+            }
+          case _BlockOverflowAction.duplicate:
+            if (enabled) {
+              onDuplicate();
+            }
+        }
+      },
+      itemBuilder: (context) => <PopupMenuEntry<_BlockOverflowAction>>[
+        PopupMenuItem<_BlockOverflowAction>(
+          key: ValueKey<String>('d-editor-action-copy-$blockId'),
+          value: _BlockOverflowAction.copy,
+          child: const Text('Copy'),
+        ),
+        PopupMenuItem<_BlockOverflowAction>(
+          key: ValueKey<String>('d-editor-action-cut-$blockId'),
+          value: _BlockOverflowAction.cut,
+          enabled: enabled,
+          child: const Text('Cut'),
+        ),
+        PopupMenuItem<_BlockOverflowAction>(
+          key: ValueKey<String>('d-editor-action-duplicate-$blockId'),
+          value: _BlockOverflowAction.duplicate,
+          enabled: enabled,
+          child: const Text('Duplicate'),
+        ),
+      ],
     );
   }
 }

@@ -4,7 +4,8 @@
   "blocks": [
     {
       "id": "blk_001",
-      "type": "title",
+      "type": "heading",
+      "level": 1,
       "text": "Visual Field Notes"
     },
     {

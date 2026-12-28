@@ -8,15 +8,17 @@ import {
   createHeadingBlock,
   createImageBlock,
   createTextBlock,
-  createTitleBlock,
   deserializeDocument,
+  duplicateBlock,
   generateNextBlockId,
   getTextBlockVariant,
   insertBlock,
+  insertBlocks,
   isImageBlock,
   isTextBlock,
   moveBlock,
   parseDocument,
+  pasteBlocksAtSelection,
   removeBlock,
   serializeDocument,
   updateImageBlock,
@@ -40,7 +42,7 @@ describe('d-editor-web core document serialization and stack operations', () => 
   it('round-trips text-type blocks with canonical key ordering', () => {
     const input = JSON.stringify({
       blocks: [
-        { text: 'Hello Title', type: 'title', id: 'blk_1' },
+        { text: 'Hello Heading', level: 1, type: 'heading', id: 'blk_1' },
         { text: 'Section', level: 2, type: 'heading', id: 'blk_2' },
         { text: 'Body\nLine 2', type: 'text', id: 'blk_3' },
       ],
@@ -52,7 +54,7 @@ describe('d-editor-web core document serialization and stack operations', () => 
     const serialized = serializeDocument(doc);
 
     expect(serialized).toBe(
-      '{"schemaVersion":1,"id":"doc_order","blocks":[{"id":"blk_1","type":"title","text":"Hello Title"},{"id":"blk_2","type":"heading","level":2,"text":"Section"},{"id":"blk_3","type":"text","text":"Body\\nLine 2"}]}',
+      '{"schemaVersion":1,"id":"doc_order","blocks":[{"id":"blk_1","type":"heading","level":1,"text":"Hello Heading"},{"id":"blk_2","type":"heading","level":2,"text":"Section"},{"id":"blk_3","type":"text","text":"Body\\nLine 2"}]}',
     );
     expect(deserializeDocument(serialized)).toEqual(doc);
   });
@@ -60,7 +62,7 @@ describe('d-editor-web core document serialization and stack operations', () => 
   it('inserts blocks at top, bottom, and between existing items', () => {
     let doc = createEmptyDocument('doc_stack');
     doc = insertBlock(doc, createTextBlock('blk_002', 'Middle'));
-    doc = insertBlock(doc, createTitleBlock('blk_001', 'Top'), 0);
+    doc = insertBlock(doc, createHeadingBlock('blk_001', 1, 'Top'), 0);
     doc = insertBlock(doc, createHeadingBlock('blk_003', 2, 'Between'), 1);
     doc = insertBlock(doc, createTextBlock('blk_004', 'Bottom'), doc.blocks.length);
 
@@ -73,21 +75,21 @@ describe('d-editor-web core document serialization and stack operations', () => 
     expect(generateNextBlockId(doc)).toBe('blk_005');
   });
 
-  it('converts freely between Title, Heading (1,2,3), and Plain text while preserving text', () => {
+  it('converts freely between Heading (1,2,3) and Plain text while preserving text', () => {
     let doc = createEmptyDocument('doc_convert');
-    doc = insertBlock(doc, createTitleBlock('blk_001', 'Editable copy'));
+    doc = insertBlock(doc, createHeadingBlock('blk_001', 1, 'Editable copy'));
 
-    doc = convertTextBlock(doc, 'blk_001', 'heading1');
+    doc = convertTextBlock(doc, 'blk_001', 'heading2');
     expect(doc.blocks[0]).toEqual({
       id: 'blk_001',
       type: 'heading',
-      level: 1,
+      level: 2,
       text: 'Editable copy',
     });
     const firstBlock = doc.blocks[0]!;
     expect(isTextBlock(firstBlock)).toBe(true);
     if (isTextBlock(firstBlock)) {
-      expect(getTextBlockVariant(firstBlock)).toBe('heading1');
+      expect(getTextBlockVariant(firstBlock)).toBe('heading2');
     }
 
     doc = convertTextBlock(doc, 'blk_001', 'heading3');
@@ -105,17 +107,18 @@ describe('d-editor-web core document serialization and stack operations', () => 
       text: 'Editable copy',
     });
 
-    doc = convertTextBlock(doc, 'blk_001', 'title');
+    doc = convertTextBlock(doc, 'blk_001', 'heading1');
     expect(doc.blocks[0]).toEqual({
       id: 'blk_001',
-      type: 'title',
+      type: 'heading',
+      level: 1,
       text: 'Editable copy',
     });
   });
 
-  it('updates text content, moves blocks, and removes blocks', () => {
+  it('updates text content, moves blocks, duplicates blocks, and removes blocks', () => {
     let doc = createEmptyDocument('doc_ops');
-    doc = insertBlock(doc, createBlockFromVariant('blk_001', 'title', 'One'));
+    doc = insertBlock(doc, createBlockFromVariant('blk_001', 'heading1', 'One'));
     doc = insertBlock(doc, createBlockFromVariant('blk_002', 'heading2', 'Two'));
     doc = insertBlock(doc, createBlockFromVariant('blk_003', 'text', 'Three'));
 
@@ -126,6 +129,16 @@ describe('d-editor-web core document serialization and stack operations', () => 
       level: 2,
       text: 'Updated Two',
     });
+
+    const dup = duplicateBlock(doc, 'blk_002');
+    expect(dup.duplicatedBlockId).toBe('blk_004');
+    expect(dup.document.blocks[2]).toEqual({
+      id: 'blk_004',
+      type: 'heading',
+      level: 2,
+      text: 'Updated Two',
+    });
+    doc = removeBlock(dup.document, 'blk_004');
 
     doc = moveBlock(doc, 2, 0);
     expect(doc.blocks.map((block) => block.id)).toEqual(['blk_003', 'blk_001', 'blk_002']);
@@ -166,9 +179,17 @@ describe('d-editor-web core document serialization and stack operations', () => 
     ).toThrow(DocumentValidationError);
 
     const doc = insertBlock(createEmptyDocument('doc_dup'), createTextBlock('blk_1', 'a'));
-    expect(() => insertBlock(doc, createTitleBlock('blk_1', 'b'))).toThrow(
+    expect(() => insertBlock(doc, createHeadingBlock('blk_1', 1, 'b'))).toThrow(
       DocumentValidationError,
     );
+
+    expect(() =>
+      parseDocument({
+        schemaVersion: 1,
+        id: 'doc_legacy_title',
+        blocks: [{ id: 'blk_1', type: 'title', text: 'removed' }],
+      }),
+    ).toThrow(DocumentValidationError);
   });
 
   it('creates, updates, round-trips, and guards image blocks with canonical key ordering', () => {
@@ -244,7 +265,7 @@ describe('d-editor-web core document serialization and stack operations', () => 
     expect(() => updateTextBlockContent(doc, 'blk_001', 'nope')).toThrow(
       DocumentValidationError,
     );
-    expect(() => convertTextBlock(doc, 'blk_001', 'title')).toThrow(
+    expect(() => convertTextBlock(doc, 'blk_001', 'heading1')).toThrow(
       DocumentValidationError,
     );
 
@@ -252,5 +273,68 @@ describe('d-editor-web core document serialization and stack operations', () => 
     expect(() => updateImageBlock(textDoc, 'blk_t', { src: 'https://a.com/x.png' })).toThrow(
       DocumentValidationError,
     );
+  });
+
+  it('batch-inserts blocks with fresh IDs and splices pasted blocks cleanly across targets', () => {
+    const batch = insertBlocks(
+      createEmptyDocument('doc_batch'),
+      [
+        createHeadingBlock('blk_001', 1, 'Intro'),
+        createTextBlock('blk_001', 'Body'),
+      ],
+      0,
+    );
+    expect(batch.insertedBlockIds).toEqual(['blk_001', 'blk_002']);
+    expect(batch.document.blocks.map((b) => b.id)).toEqual(['blk_001', 'blk_002']);
+
+    // Mid-paragraph multi-paragraph splice
+    let doc = insertBlock(createEmptyDocument('doc_splice'), createTextBlock('blk_001', 'Hello world'));
+    const mid = pasteBlocksAtSelection(
+      doc,
+      { kind: 'text', blockId: 'blk_001', selectionStart: 6, selectionEnd: 6 },
+      [createTextBlock('p1', 'beautiful'), createTextBlock('p2', 'next ')],
+    );
+    expect(mid.document.blocks).toEqual([
+      { id: 'blk_001', type: 'text', text: 'Hello beautiful' },
+      { id: 'blk_002', type: 'text', text: 'next world' },
+    ]);
+    expect(mid.focusBlockId).toBe('blk_002');
+    expect(mid.caretOffset).toBe(5);
+
+    // Heading newline guard splits trailing lines into a text block
+    doc = insertBlock(createEmptyDocument('doc_heading_nl'), createHeadingBlock('blk_001', 1, 'Head'));
+    const headingNl = pasteBlocksAtSelection(
+      doc,
+      { kind: 'text', blockId: 'blk_001', selectionStart: 4, selectionEnd: 4 },
+      [createTextBlock('p1', 'ing\nBody line')],
+    );
+    expect(headingNl.document.blocks).toEqual([
+      { id: 'blk_001', type: 'heading', level: 1, text: 'Heading' },
+      { id: 'blk_002', type: 'text', text: 'Body line' },
+    ]);
+    expect(headingNl.focusBlockId).toBe('blk_002');
+    expect(headingNl.caretOffset).toBe(9);
+
+    // Pasting structural heading into an empty text block replaces it in place
+    doc = insertBlock(createEmptyDocument('doc_replace_empty'), createTextBlock('blk_001', ''));
+    const replaced = pasteBlocksAtSelection(
+      doc,
+      { kind: 'text', blockId: 'blk_001', selectionStart: 0, selectionEnd: 0 },
+      [createHeadingBlock('old', 2, 'Section')],
+      { preserveSingleBlockType: true },
+    );
+    expect(replaced.document.blocks).toEqual([
+      { id: 'blk_001', type: 'heading', level: 2, text: 'Section' },
+    ]);
+
+    // Pasting after focused image block inserts immediately after it
+    doc = insertBlock(createEmptyDocument('doc_after_img'), createImageBlock('blk_001', 'https://cdn.example.com/a.jpg', 'A'));
+    const afterImg = pasteBlocksAtSelection(
+      doc,
+      { kind: 'block', blockId: 'blk_001' },
+      [createTextBlock('p1', 'Caption note')],
+    );
+    expect(afterImg.document.blocks.map((b) => b.type)).toEqual(['image', 'text']);
+    expect(afterImg.focusBlockId).toBe('blk_002');
   });
 });

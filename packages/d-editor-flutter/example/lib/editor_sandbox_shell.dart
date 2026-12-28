@@ -39,6 +39,19 @@ class _EditorSandboxShellState extends State<EditorSandboxShell> {
   DocumentEnvelopeV1? _document;
   String? _loadError;
   String? _validationError;
+  String? _clipboardFeedback;
+
+  late final DEditorClipboardConfig _sandboxClipboardConfig =
+      DEditorClipboardConfig(
+        onPasteFeedback: (message) {
+          if (!mounted) {
+            return;
+          }
+          setState(() {
+            _clipboardFeedback = message;
+          });
+        },
+      );
 
   late final DEditorImageConfig _sandboxImageConfig = DEditorImageConfig(
     maxSizeBytes: 15 * 1024 * 1024,
@@ -286,6 +299,11 @@ class _EditorSandboxShellState extends State<EditorSandboxShell> {
                     Text('schemaVersion: ${doc.schemaVersion}'),
                     Text('id: ${doc.id}'),
                     Text('blocks: ${doc.blocks.length}'),
+                    if (_clipboardFeedback != null)
+                      Text(
+                        'clipboard: $_clipboardFeedback',
+                        style: TextStyle(color: theme.colorScheme.primary),
+                      ),
                   ],
                 ),
                 const SizedBox(height: 16),
@@ -296,6 +314,7 @@ class _EditorSandboxShellState extends State<EditorSandboxShell> {
                         ? DEditorView(
                             document: doc,
                             imageConfig: _sandboxImageConfig,
+                            clipboardConfig: _sandboxClipboardConfig,
                             onChanged: _handleDocumentChanged,
                           )
                         : DEditorViewer(

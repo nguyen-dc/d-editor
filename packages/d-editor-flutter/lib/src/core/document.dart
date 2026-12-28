@@ -7,15 +7,13 @@ const int documentSchemaVersion = 1;
 const List<int> headingLevels = <int>[1, 2, 3];
 
 /// Interchangeable text-type component variants supported in v1.
-enum TextBlockVariant { title, heading1, heading2, heading3, text }
+enum TextBlockVariant { heading1, heading2, heading3, text }
 
 const Set<String> _envelopeAllowedKeys = <String>{
   'schemaVersion',
   'id',
   'blocks',
 };
-
-const Set<String> _titleAllowedKeys = <String>{'id', 'type', 'text'};
 
 const Set<String> _headingAllowedKeys = <String>{'id', 'type', 'level', 'text'};
 
@@ -69,10 +67,6 @@ sealed class EditorBlock {
     final id = _assertNonEmptyString(input['id'], '$context.id');
 
     switch (rawType) {
-      case 'title':
-        _assertAllowedKeys(input, _titleAllowedKeys, context);
-        final text = _assertString(input['text'], '$context.text');
-        return TitleBlock(id: id, text: text);
       case 'heading':
         _assertAllowedKeys(input, _headingAllowedKeys, context);
         final level = _assertHeadingLevel(input['level'], '$context.level');
@@ -98,41 +92,11 @@ sealed class EditorBlock {
   }
 }
 
-/// Shared base for interchangeable text-type blocks (`title`, `heading`, `text`).
+/// Shared base for interchangeable text-type blocks (`heading`, `text`).
 sealed class TextLikeBlock extends EditorBlock {
   const TextLikeBlock({required super.id, required this.text});
 
   final String text;
-}
-
-/// Document or section title block.
-final class TitleBlock extends TextLikeBlock {
-  TitleBlock({required super.id, super.text = ''}) {
-    _assertNonEmptyString(id, 'block.id');
-  }
-
-  @override
-  String get type => 'title';
-
-  @override
-  Map<String, Object?> toJson() {
-    _assertNonEmptyString(id, 'block.id');
-    return <String, Object?>{'id': id, 'type': type, 'text': text};
-  }
-
-  @override
-  bool operator ==(Object other) {
-    if (identical(this, other)) {
-      return true;
-    }
-    return other is TitleBlock && other.id == id && other.text == text;
-  }
-
-  @override
-  int get hashCode => Object.hash(type, id, text);
-
-  @override
-  String toString() => 'TitleBlock(id: $id, text: $text)';
 }
 
 /// Section heading block supporting levels 1, 2, and 3.
@@ -357,7 +321,6 @@ bool isImageBlock(EditorBlock block) => block is ImageBlock;
 /// Maps a [TextLikeBlock] to its [TextBlockVariant].
 TextBlockVariant getTextBlockVariant(TextLikeBlock block) {
   return switch (block) {
-    TitleBlock() => TextBlockVariant.title,
     HeadingBlock(level: 1) => TextBlockVariant.heading1,
     HeadingBlock(level: 2) => TextBlockVariant.heading2,
     HeadingBlock(level: 3) => TextBlockVariant.heading3,
@@ -366,11 +329,6 @@ TextBlockVariant getTextBlockVariant(TextLikeBlock block) {
     ),
     TextBlock() => TextBlockVariant.text,
   };
-}
-
-/// Creates a [TitleBlock].
-TitleBlock createTitleBlock(String id, [String text = '']) {
-  return TitleBlock(id: id, text: text);
 }
 
 /// Creates a [HeadingBlock] with [level] 1, 2, or 3.
@@ -400,7 +358,6 @@ TextLikeBlock createBlockFromVariant(
   String text = '',
 ]) {
   return switch (variant) {
-    TextBlockVariant.title => createTitleBlock(id, text),
     TextBlockVariant.heading1 => createHeadingBlock(id, 1, text),
     TextBlockVariant.heading2 => createHeadingBlock(id, 2, text),
     TextBlockVariant.heading3 => createHeadingBlock(id, 3, text),
@@ -436,6 +393,491 @@ String generateNextBlockId(DocumentEnvelopeV1 doc) {
       return candidate;
     }
     counter += 1;
+  }
+}
+
+/// Result returned by [insertBlocks].
+final class InsertBlocksResult {
+  const InsertBlocksResult({
+    required this.document,
+    required this.insertedBlockIds,
+  });
+
+  final DocumentEnvelopeV1 document;
+  final List<String> insertedBlockIds;
+}
+
+/// Result returned by [duplicateBlock].
+final class DuplicateBlockResult {
+  const DuplicateBlockResult({
+    required this.document,
+    required this.duplicatedBlockId,
+  });
+
+  final DocumentEnvelopeV1 document;
+  final String duplicatedBlockId;
+}
+
+/// Target location inside a document for [pasteBlocksAtSelection].
+sealed class PasteTarget {
+  const PasteTarget();
+}
+
+/// Paste into an empty document or at an explicit stack [index].
+final class EmptyPasteTarget extends PasteTarget {
+  const EmptyPasteTarget({this.index});
+
+  final int? index;
+}
+
+/// Paste immediately after the non-text block matching [blockId].
+final class BlockPasteTarget extends PasteTarget {
+  const BlockPasteTarget({required this.blockId});
+
+  final String blockId;
+}
+
+/// Paste into the text-type block matching [blockId] at `[selectionStart, selectionEnd]`.
+final class TextPasteTarget extends PasteTarget {
+  const TextPasteTarget({
+    required this.blockId,
+    required this.selectionStart,
+    required this.selectionEnd,
+  });
+
+  final String blockId;
+  final int selectionStart;
+  final int selectionEnd;
+}
+
+/// Result returned by [pasteBlocksAtSelection].
+final class PasteBlocksResult {
+  const PasteBlocksResult({
+    required this.document,
+    required this.focusBlockId,
+    required this.caretOffset,
+    required this.insertedBlockIds,
+    required this.pastedBlockIds,
+  });
+
+  final DocumentEnvelopeV1 document;
+  final String? focusBlockId;
+  final int? caretOffset;
+  final List<String> insertedBlockIds;
+
+  /// One entry per block in the input `pastedBlocks` list, mapping each
+  /// pasted block to its resulting block ID in [document] (either freshly
+  /// allocated or the existing block it merged into).
+  final List<String?> pastedBlockIds;
+}
+
+/// Clones [block] with a new [nextId].
+EditorBlock cloneBlockWithId(EditorBlock block, String nextId) {
+  final validId = _assertNonEmptyString(nextId, 'block.id');
+  return switch (block) {
+    HeadingBlock() => createHeadingBlock(validId, block.level, block.text),
+    TextBlock() => createTextBlock(validId, block.text),
+    ImageBlock() => createImageBlock(
+      validId,
+      src: block.src,
+      alt: block.alt,
+      caption: block.caption,
+    ),
+  };
+}
+
+String _allocateNextBlockId(Set<String> existingIds) {
+  var counter = existingIds.length + 1;
+  while (true) {
+    final candidate = 'blk_${counter.toString().padLeft(3, '0')}';
+    if (existingIds.add(candidate)) {
+      return candidate;
+    }
+    counter += 1;
+  }
+}
+
+/// Inserts [blocks] into [doc] starting at [index] (defaults to bottom),
+/// assigning fresh unique IDs to every inserted block.
+InsertBlocksResult insertBlocks(
+  DocumentEnvelopeV1 doc,
+  List<EditorBlock> blocks, {
+  int? index,
+}) {
+  final targetIndex = index ?? doc.blocks.length;
+  _assertIndexInRange(targetIndex, 0, doc.blocks.length, 'index');
+
+  if (blocks.isEmpty) {
+    return InsertBlocksResult(
+      document: doc,
+      insertedBlockIds: const <String>[],
+    );
+  }
+
+  final existingIds = doc.blocks.map((item) => item.id).toSet();
+  final assignedBlocks = <EditorBlock>[];
+  final insertedBlockIds = <String>[];
+
+  for (final block in blocks) {
+    final freshId = _allocateNextBlockId(existingIds);
+    assignedBlocks.add(cloneBlockWithId(block, freshId));
+    insertedBlockIds.add(freshId);
+  }
+
+  final nextBlocks = <EditorBlock>[
+    ...doc.blocks.sublist(0, targetIndex),
+    ...assignedBlocks,
+    ...doc.blocks.sublist(targetIndex),
+  ];
+
+  return InsertBlocksResult(
+    document: DocumentEnvelopeV1(
+      schemaVersion: doc.schemaVersion,
+      id: doc.id,
+      blocks: nextBlocks,
+    ),
+    insertedBlockIds: List<String>.unmodifiable(insertedBlockIds),
+  );
+}
+
+/// Clones the block matching [blockId] immediately below it with a fresh ID.
+DuplicateBlockResult duplicateBlock(DocumentEnvelopeV1 doc, String blockId) {
+  final targetIndex = doc.blocks.indexWhere((item) => item.id == blockId);
+  if (targetIndex == -1) {
+    throw DocumentValidationException('Block "$blockId" not found.');
+  }
+  final source = doc.blocks[targetIndex];
+  final inserted = insertBlocks(doc, <EditorBlock>[
+    source,
+  ], index: targetIndex + 1);
+  return DuplicateBlockResult(
+    document: inserted.document,
+    duplicatedBlockId: inserted.insertedBlockIds.first,
+  );
+}
+
+/// Atomically splices [pastedBlocks] into [doc] at [target], returning the
+/// next document plus focus and caret placement metadata.
+PasteBlocksResult pasteBlocksAtSelection(
+  DocumentEnvelopeV1 doc,
+  PasteTarget target,
+  List<EditorBlock> pastedBlocks, {
+  bool preserveSingleBlockType = false,
+}) {
+  if (pastedBlocks.isEmpty) {
+    return PasteBlocksResult(
+      document: doc,
+      focusBlockId: switch (target) {
+        EmptyPasteTarget() => null,
+        BlockPasteTarget(:final blockId) => blockId,
+        TextPasteTarget(:final blockId) => blockId,
+      },
+      caretOffset: switch (target) {
+        TextPasteTarget(:final selectionStart) => selectionStart,
+        _ => null,
+      },
+      insertedBlockIds: const <String>[],
+      pastedBlockIds: const <String?>[],
+    );
+  }
+
+  int? endCaretFor(DocumentEnvelopeV1 targetDoc, String? blockId) {
+    if (blockId == null) {
+      return null;
+    }
+    for (final item in targetDoc.blocks) {
+      if (item.id == blockId) {
+        return item is TextLikeBlock ? item.text.length : null;
+      }
+    }
+    return null;
+  }
+
+  switch (target) {
+    case EmptyPasteTarget(:final index):
+      final targetIndex = index ?? (doc.blocks.isEmpty ? 0 : doc.blocks.length);
+      final inserted = insertBlocks(doc, pastedBlocks, index: targetIndex);
+      final focusBlockId = inserted.insertedBlockIds.last;
+      return PasteBlocksResult(
+        document: inserted.document,
+        focusBlockId: focusBlockId,
+        caretOffset: endCaretFor(inserted.document, focusBlockId),
+        insertedBlockIds: inserted.insertedBlockIds,
+        pastedBlockIds: List<String?>.unmodifiable(inserted.insertedBlockIds),
+      );
+
+    case BlockPasteTarget(:final blockId):
+      final targetIndex = doc.blocks.indexWhere((item) => item.id == blockId);
+      if (targetIndex == -1) {
+        throw DocumentValidationException('Block "$blockId" not found.');
+      }
+      final inserted = insertBlocks(doc, pastedBlocks, index: targetIndex + 1);
+      final focusBlockId = inserted.insertedBlockIds.last;
+      return PasteBlocksResult(
+        document: inserted.document,
+        focusBlockId: focusBlockId,
+        caretOffset: endCaretFor(inserted.document, focusBlockId),
+        insertedBlockIds: inserted.insertedBlockIds,
+        pastedBlockIds: List<String?>.unmodifiable(inserted.insertedBlockIds),
+      );
+
+    case TextPasteTarget(
+      :final blockId,
+      :final selectionStart,
+      :final selectionEnd,
+    ):
+      final targetIndex = doc.blocks.indexWhere((item) => item.id == blockId);
+      if (targetIndex == -1) {
+        throw DocumentValidationException('Block "$blockId" not found.');
+      }
+      final existing = doc.blocks[targetIndex];
+      if (existing is! TextLikeBlock) {
+        throw DocumentValidationException(
+          'Block "$blockId" is not a text-type block.',
+        );
+      }
+
+      final textLen = existing.text.length;
+      final start = selectionStart.clamp(0, textLen);
+      final end = selectionEnd.clamp(start, textLen);
+      final before = existing.text.substring(0, start);
+      final after = existing.text.substring(end);
+      final firstPasted = pastedBlocks.first;
+
+      // Single plain-text block pasted inline
+      if (pastedBlocks.length == 1 &&
+          firstPasted is TextBlock &&
+          !preserveSingleBlockType) {
+        if (existing is HeadingBlock && firstPasted.text.contains('\n')) {
+          final newlineIndex = firstPasted.text.indexOf('\n');
+          final firstLine = firstPasted.text.substring(0, newlineIndex);
+          final rest = firstPasted.text.substring(newlineIndex + 1);
+          final updatedDoc = updateTextBlockContent(
+            doc,
+            existing.id,
+            '$before$firstLine',
+          );
+          final inserted = insertBlocks(updatedDoc, <EditorBlock>[
+            createTextBlock('paste_trailing', '$rest$after'),
+          ], index: targetIndex + 1);
+          return PasteBlocksResult(
+            document: inserted.document,
+            focusBlockId: inserted.insertedBlockIds.first,
+            caretOffset: rest.length,
+            insertedBlockIds: inserted.insertedBlockIds,
+            pastedBlockIds: List<String?>.unmodifiable(<String?>[existing.id]),
+          );
+        }
+
+        final mergedText = '$before${firstPasted.text}$after';
+        final updatedDoc = updateTextBlockContent(doc, existing.id, mergedText);
+        return PasteBlocksResult(
+          document: updatedDoc,
+          focusBlockId: existing.id,
+          caretOffset: before.length + firstPasted.text.length,
+          insertedBlockIds: const <String>[],
+          pastedBlockIds: List<String?>.unmodifiable(<String?>[existing.id]),
+        );
+      }
+
+      // Replacing an empty (or fully selected) text block in place
+      if (before.isEmpty && after.isEmpty) {
+        final withoutTarget = removeBlock(doc, existing.id);
+        final inserted = insertBlocks(
+          withoutTarget,
+          pastedBlocks,
+          index: targetIndex,
+        );
+        final focusBlockId = inserted.insertedBlockIds.last;
+        return PasteBlocksResult(
+          document: inserted.document,
+          focusBlockId: focusBlockId,
+          caretOffset: endCaretFor(inserted.document, focusBlockId),
+          insertedBlockIds: inserted.insertedBlockIds,
+          pastedBlockIds: List<String?>.unmodifiable(inserted.insertedBlockIds),
+        );
+      }
+
+      // Caret at start (before empty, after non-empty)
+      if (before.isEmpty) {
+        final lastPasted = pastedBlocks.last;
+        if (!preserveSingleBlockType &&
+            existing is TextBlock &&
+            lastPasted is TextBlock) {
+          final mergedLast = createTextBlock(
+            lastPasted.id,
+            '${lastPasted.text}$after',
+          );
+          final combined = <EditorBlock>[
+            ...pastedBlocks.sublist(0, pastedBlocks.length - 1),
+            mergedLast,
+          ];
+          final withoutTarget = removeBlock(doc, existing.id);
+          final inserted = insertBlocks(
+            withoutTarget,
+            combined,
+            index: targetIndex,
+          );
+          return PasteBlocksResult(
+            document: inserted.document,
+            focusBlockId: inserted.insertedBlockIds.last,
+            caretOffset: lastPasted.text.length,
+            insertedBlockIds: inserted.insertedBlockIds,
+            pastedBlockIds: List<String?>.unmodifiable(
+              inserted.insertedBlockIds,
+            ),
+          );
+        }
+
+        final updatedDoc = updateTextBlockContent(doc, existing.id, after);
+        final inserted = insertBlocks(
+          updatedDoc,
+          pastedBlocks,
+          index: targetIndex,
+        );
+        final focusBlockId = inserted.insertedBlockIds.last;
+        return PasteBlocksResult(
+          document: inserted.document,
+          focusBlockId: focusBlockId,
+          caretOffset: endCaretFor(inserted.document, focusBlockId),
+          insertedBlockIds: inserted.insertedBlockIds,
+          pastedBlockIds: List<String?>.unmodifiable(inserted.insertedBlockIds),
+        );
+      }
+
+      // Caret at end (before non-empty, after empty)
+      if (after.isEmpty) {
+        if (!preserveSingleBlockType &&
+            existing is TextBlock &&
+            firstPasted is TextBlock) {
+          final updatedDoc = updateTextBlockContent(
+            doc,
+            existing.id,
+            '$before${firstPasted.text}',
+          );
+          final remaining = pastedBlocks.sublist(1);
+          final inserted = insertBlocks(
+            updatedDoc,
+            remaining,
+            index: targetIndex + 1,
+          );
+          final focusBlockId = inserted.insertedBlockIds.isNotEmpty
+              ? inserted.insertedBlockIds.last
+              : existing.id;
+          return PasteBlocksResult(
+            document: inserted.document,
+            focusBlockId: focusBlockId,
+            caretOffset: endCaretFor(inserted.document, focusBlockId),
+            insertedBlockIds: inserted.insertedBlockIds,
+            pastedBlockIds: List<String?>.unmodifiable(<String?>[
+              existing.id,
+              ...inserted.insertedBlockIds,
+            ]),
+          );
+        }
+
+        final updatedDoc = updateTextBlockContent(doc, existing.id, before);
+        final inserted = insertBlocks(
+          updatedDoc,
+          pastedBlocks,
+          index: targetIndex + 1,
+        );
+        final focusBlockId = inserted.insertedBlockIds.last;
+        return PasteBlocksResult(
+          document: inserted.document,
+          focusBlockId: focusBlockId,
+          caretOffset: endCaretFor(inserted.document, focusBlockId),
+          insertedBlockIds: inserted.insertedBlockIds,
+          pastedBlockIds: List<String?>.unmodifiable(inserted.insertedBlockIds),
+        );
+      }
+
+      // Caret strictly in middle (both before and after non-empty)
+      if (!preserveSingleBlockType &&
+          existing is TextBlock &&
+          firstPasted is TextBlock) {
+        final updatedDoc = updateTextBlockContent(
+          doc,
+          existing.id,
+          '$before${firstPasted.text}',
+        );
+        final remaining = pastedBlocks.sublist(1);
+        final lastRemaining = remaining.isNotEmpty ? remaining.last : null;
+        if (lastRemaining is TextBlock) {
+          final mergedLast = createTextBlock(
+            lastRemaining.id,
+            '${lastRemaining.text}$after',
+          );
+          final toInsert = <EditorBlock>[
+            ...remaining.sublist(0, remaining.length - 1),
+            mergedLast,
+          ];
+          final inserted = insertBlocks(
+            updatedDoc,
+            toInsert,
+            index: targetIndex + 1,
+          );
+          final focusBlockId = inserted.insertedBlockIds.isNotEmpty
+              ? inserted.insertedBlockIds.last
+              : existing.id;
+          return PasteBlocksResult(
+            document: inserted.document,
+            focusBlockId: focusBlockId,
+            caretOffset: lastRemaining.text.length,
+            insertedBlockIds: inserted.insertedBlockIds,
+            pastedBlockIds: List<String?>.unmodifiable(<String?>[
+              existing.id,
+              ...inserted.insertedBlockIds,
+            ]),
+          );
+        }
+
+        final toInsert = <EditorBlock>[
+          ...remaining,
+          createTextBlock('paste_trailing', after),
+        ];
+        final inserted = insertBlocks(
+          updatedDoc,
+          toInsert,
+          index: targetIndex + 1,
+        );
+        final lastPastedInsertedIndex = remaining.length - 1;
+        final focusBlockId = lastPastedInsertedIndex >= 0
+            ? inserted.insertedBlockIds[lastPastedInsertedIndex]
+            : existing.id;
+        return PasteBlocksResult(
+          document: inserted.document,
+          focusBlockId: focusBlockId,
+          caretOffset: endCaretFor(inserted.document, focusBlockId),
+          insertedBlockIds: inserted.insertedBlockIds,
+          pastedBlockIds: List<String?>.unmodifiable(<String?>[
+            existing.id,
+            ...inserted.insertedBlockIds.sublist(0, remaining.length),
+          ]),
+        );
+      }
+
+      // Structural split mid-paragraph
+      final updatedDoc = updateTextBlockContent(doc, existing.id, before);
+      final toInsert = <EditorBlock>[
+        ...pastedBlocks,
+        createTextBlock('paste_trailing', after),
+      ];
+      final inserted = insertBlocks(
+        updatedDoc,
+        toInsert,
+        index: targetIndex + 1,
+      );
+      final focusBlockId = inserted.insertedBlockIds[pastedBlocks.length - 1];
+      return PasteBlocksResult(
+        document: inserted.document,
+        focusBlockId: focusBlockId,
+        caretOffset: endCaretFor(inserted.document, focusBlockId),
+        insertedBlockIds: inserted.insertedBlockIds,
+        pastedBlockIds: List<String?>.unmodifiable(
+          inserted.insertedBlockIds.sublist(0, pastedBlocks.length),
+        ),
+      );
   }
 }
 

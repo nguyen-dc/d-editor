@@ -78,6 +78,7 @@ function EditorSandbox({
     serializeDocument(baselineDoc, { pretty: true }),
   );
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [clipboardFeedback, setClipboardFeedback] = useState<string | null>(null);
 
   const compactJson = serializeDocument(doc);
   const prettyJson = serializeDocument(doc, { pretty: true });
@@ -277,13 +278,39 @@ function EditorSandbox({
                 gap: '12px',
               }}
             >
-              <div style={{ fontSize: '12px', fontWeight: 700, color: '#475569' }}>
-                EDIT MODE (DEditor)
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: '8px',
+                }}
+              >
+                <div style={{ fontSize: '12px', fontWeight: 700, color: '#475569' }}>
+                  EDIT MODE (DEditor)
+                </div>
+                {clipboardFeedback ? (
+                  <span
+                    style={{
+                      fontSize: '11px',
+                      fontWeight: 600,
+                      color: '#0369a1',
+                      backgroundColor: '#e0f2fe',
+                      padding: '2px 8px',
+                      borderRadius: '9999px',
+                    }}
+                  >
+                    {clipboardFeedback}
+                  </span>
+                ) : null}
               </div>
               <DEditor
                 document={doc}
                 onChange={applyDocument}
                 image={SANDBOX_IMAGE_CONFIG}
+                clipboard={{
+                  onPasteFeedback: (message) => setClipboardFeedback(message),
+                }}
                 className="d-editor-sandbox-root"
               />
             </div>

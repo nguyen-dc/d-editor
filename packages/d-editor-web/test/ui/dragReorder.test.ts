@@ -4,7 +4,6 @@ import {
   createHeadingBlock,
   createImageBlock,
   createTextBlock,
-  createTitleBlock,
   insertBlock,
   moveBlock,
 } from '../../src/core/index.js';
@@ -36,8 +35,8 @@ describe('drag-and-drop reorder helpers', () => {
 
   it('maps downward and upward drops to exact moveBlock target indices', () => {
     let doc = createEmptyDocument('doc_drag_math');
-    doc = insertBlock(doc, createTitleBlock('blk_001', 'Title'));
-    doc = insertBlock(doc, createHeadingBlock('blk_002', 1, 'Heading'));
+    doc = insertBlock(doc, createHeadingBlock('blk_001', 1, 'Heading 1'));
+    doc = insertBlock(doc, createHeadingBlock('blk_002', 2, 'Heading 2'));
     doc = insertBlock(doc, createTextBlock('blk_003', 'Body'));
     doc = insertBlock(doc, createImageBlock('blk_004', 'https://example.com/a.png', 'Photo'));
 

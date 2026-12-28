@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "id": "doc_removed_title_001",
+  "blocks": [
+    {
+      "id": "blk_001",
+      "type": "title",
+      "text": "Legacy title block should be rejected"
+    }
+  ]
+}

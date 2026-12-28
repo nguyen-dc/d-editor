@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   createEmptyDocument,
+  createHeadingBlock,
   createImageBlock,
   createTextBlock,
-  createTitleBlock,
   insertBlock,
 } from '../../src/core/index.js';
 import { resolvePostDeleteFocusTarget } from '../../src/ui/keyboardDelete.js';
@@ -11,7 +11,7 @@ import { resolvePostDeleteFocusTarget } from '../../src/ui/keyboardDelete.js';
 describe('keyboard delete focus resolution', () => {
   it('focuses previous block (caret end) on Backspace and next block (caret start) on Delete', () => {
     let doc = createEmptyDocument('doc_kbd_delete');
-    doc = insertBlock(doc, createTitleBlock('blk_001', 'Title'));
+    doc = insertBlock(doc, createHeadingBlock('blk_001', 1, 'Heading'));
     doc = insertBlock(doc, createImageBlock('blk_002', 'https://example.com/a.png', 'A'));
     doc = insertBlock(doc, createTextBlock('blk_003', 'Body'));
 

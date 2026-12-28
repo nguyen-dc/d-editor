@@ -11,6 +11,7 @@ const repoRoot = path.resolve(__dirname, '..');
 const fixturesRoot = path.join(repoRoot, 'spec/fixtures');
 const validDir = path.join(fixturesRoot, 'valid');
 const invalidDir = path.join(fixturesRoot, 'invalid');
+const clipboardCasesPath = path.join(fixturesRoot, 'clipboard/cases.v1.json');
 const webEsmCorePath = path.join(repoRoot, 'packages/d-editor-web/dist/core/index.js');
 const webCjsCorePath = path.join(repoRoot, 'packages/d-editor-web/dist/core/index.cjs');
 const flutterPkgDir = path.join(repoRoot, 'packages/d-editor-flutter');
@@ -51,7 +52,69 @@ function runWebFixtures(coreModule, label, validFiles, invalidFiles) {
     rejectedInvalid.push(name);
   }
 
-  return { valid: validOutputs, rejectedInvalid };
+  const clipboardCases = JSON.parse(readFileSync(clipboardCasesPath, 'utf8'));
+  const clipboardOutputs = {};
+
+  for (const item of clipboardCases.fragmentCases) {
+    const fragment = coreModule.createClipboardFragment(item.blocks);
+    const serialized = coreModule.serializeClipboardFragment(fragment);
+    const html = coreModule.blocksToHtml(fragment.blocks);
+    const extracted = coreModule.extractClipboardFragmentFromHtml(html);
+    if (!extracted) {
+      throw new Error(`${label} failed to extract clipboard fragment from HTML for "${item.name}".`);
+    }
+    clipboardOutputs[`fragment:${item.name}`] = JSON.stringify({
+      serialized,
+      extracted: coreModule.serializeClipboardFragment(extracted),
+      html,
+      plainText: coreModule.blocksToPlainText(fragment.blocks),
+    });
+  }
+
+  for (const item of clipboardCases.plainTextCases) {
+    const parsed = coreModule.parsePlainTextToBlocks(item.input, {
+      enableMarkdown: item.enableMarkdown,
+    });
+    const doc = coreModule.createEmptyDocument('doc_clip_parity');
+    const pasted = coreModule.pasteBlocksAtSelection(
+      doc,
+      { kind: 'empty', index: 0 },
+      parsed.blocks,
+    );
+    clipboardOutputs[`plainText:${item.name}`] = JSON.stringify({
+      detectedMarkdown: parsed.detectedMarkdown,
+      truncated: parsed.truncated,
+      doc: coreModule.serializeDocument(pasted.document),
+      focusBlockId: pasted.focusBlockId,
+      caretOffset: pasted.caretOffset,
+    });
+  }
+
+  for (const item of clipboardCases.htmlCases ?? []) {
+    const parsed = coreModule.parseHtmlToBlocks(item.html, {
+      allowDataUriImageUpload: item.allowDataUriImageUpload,
+      allowRemoteImageImport: item.allowRemoteImageImport,
+    });
+    const doc = coreModule.createEmptyDocument('doc_html_parity');
+    const pasted = coreModule.pasteBlocksAtSelection(
+      doc,
+      { kind: 'empty', index: 0 },
+      parsed.blocks,
+    );
+    clipboardOutputs[`html:${item.name}`] = JSON.stringify({
+      fromEditorFragment: parsed.fromEditorFragment,
+      hasStructuredHtml: parsed.hasStructuredHtml,
+      skippedImageCount: parsed.skippedImageCount,
+      truncated: parsed.truncated,
+      pendingImages: parsed.pendingImages,
+      doc: coreModule.serializeDocument(pasted.document),
+      pastedBlockIds: pasted.pastedBlockIds,
+      focusBlockId: pasted.focusBlockId,
+      caretOffset: pasted.caretOffset,
+    });
+  }
+
+  return { valid: validOutputs, rejectedInvalid, clipboard: clipboardOutputs };
 }
 
 function runDartFixtures() {
@@ -113,8 +176,25 @@ async function main() {
     }
   }
 
+  for (const key of Object.keys(esmResult.clipboard).sort()) {
+    const esmOut = esmResult.clipboard[key];
+    const cjsOut = cjsResult.clipboard[key];
+    const dartOut = dartResult.clipboard[key];
+
+    if (esmOut !== cjsOut) {
+      throw new Error(
+        `ESM/CJS clipboard parity mismatch for "${key}":\n  ESM: ${esmOut}\n  CJS: ${cjsOut}`,
+      );
+    }
+    if (esmOut !== dartOut) {
+      throw new Error(
+        `Web/Flutter clipboard parity mismatch for "${key}":\n  Web:     ${esmOut}\n  Flutter: ${dartOut}`,
+      );
+    }
+  }
+
   console.log(
-    `Parity verified: ${validFiles.length} valid fixture(s) matched byte-for-byte across Web (ESM + CJS) and Flutter (Dart); ${invalidFiles.length} invalid fixture(s) rejected by all targets.`,
+    `Parity verified: ${validFiles.length} valid fixture(s) and ${Object.keys(esmResult.clipboard).length} clipboard case(s) matched byte-for-byte across Web (ESM + CJS) and Flutter (Dart); ${invalidFiles.length} invalid fixture(s) rejected by all targets.`,
   );
 }
 
