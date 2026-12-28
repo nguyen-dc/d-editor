@@ -9,9 +9,11 @@ import 'package:material_ui/material_ui.dart';
 import '../core/clipboard.dart';
 import '../core/document.dart';
 import '../core/history.dart';
+import '../core/marks.dart';
 import 'd_editor_clipboard_config.dart';
 import 'd_editor_history_config.dart';
 import 'd_editor_image_config.dart';
+import 'rich_text_editing_controller.dart';
 import 'text_block_meta.dart';
 
 sealed class _PendingImageUploadTask {
@@ -62,6 +64,12 @@ class _UndoDocumentIntent extends Intent {
 
 class _RedoDocumentIntent extends Intent {
   const _RedoDocumentIntent();
+}
+
+class _ToggleInlineStyleIntent extends Intent {
+  const _ToggleInlineStyleIntent(this.style);
+
+  final InlineTextStyle style;
 }
 
 class _EditorHistoryShortcuts extends StatelessWidget {
@@ -142,6 +150,7 @@ enum _DeleteFocusDirection { previous, next }
 const double _kBlockStackGap = 14.0;
 const double _kHalfBlockStackGap = _kBlockStackGap / 2.0;
 const double _kEditorVerticalPadding = 24.0;
+const double _kDragStartThreshold = 6.0;
 const double _kAutoScrollEdgeExtent = 56.0;
 const double _kAutoScrollMaxStep = 12.0;
 
@@ -212,8 +221,9 @@ String _formatMaxSize(int bytes) {
 
 /// Interactive Flutter stack editor for `d-editor`.
 ///
-/// Each component renders content only; all block controls live in a floating
-/// menu bar anchored to the top-left of the component when it is focused.
+/// Each component renders content only; block controls live in a floating
+/// menu bar anchored to the top-left of the component, shown/hidden via the
+/// left 6-dot button (which also handles drag-to-reorder).
 class DEditorView extends StatefulWidget {
   const DEditorView({
     required this.document,
@@ -243,12 +253,12 @@ class _DEditorViewState extends State<DEditorView> {
     debugLabel: 'd-editor-empty-insert-trigger',
   );
   final Map<String, GlobalKey> _blockRowKeys = <String, GlobalKey>{};
-  final Map<String, TextEditingController> _controllers =
-      <String, TextEditingController>{};
+  final Map<String, DRichTextEditingController> _controllers =
+      <String, DRichTextEditingController>{};
   final Map<String, TextEditingController> _altControllers =
       <String, TextEditingController>{};
-  final Map<String, TextEditingController> _captionControllers =
-      <String, TextEditingController>{};
+  final Map<String, DRichTextEditingController> _captionControllers =
+      <String, DRichTextEditingController>{};
   final Map<String, FocusNode> _focusNodes = <String, FocusNode>{};
   final Map<String, VoidCallback> _focusListeners = <String, VoidCallback>{};
   final Map<String, FocusNode> _altFocusNodes = <String, FocusNode>{};
@@ -278,12 +288,17 @@ class _DEditorViewState extends State<DEditorView> {
 
   int? _openSlotIndex;
   String? _focusedBlockId;
+  String? _openMenuBlockId;
   String? _hoveredBlockId;
   ScrollPosition? _scrollPosition;
   double? _lastScrollPixels;
   Timer? _hideScrollSlotsTimer;
   bool _isScrollSlotsVisible = false;
 
+  String? _pressedHandleBlockId;
+  int? _pendingDragFromIndex;
+  Offset _pendingDragStartGlobalPosition = Offset.zero;
+  bool _hasPromotedDrag = false;
   String? _draggingBlockId;
   int? _dragFromIndex;
   double _dragStartLocalY = 0.0;
@@ -438,12 +453,22 @@ class _DEditorViewState extends State<DEditorView> {
         !widget.document.blocks.any((block) => block.id == _focusedBlockId)) {
       _focusedBlockId = null;
     }
+    if (_openMenuBlockId != null &&
+        !widget.document.blocks.any((block) => block.id == _openMenuBlockId)) {
+      _openMenuBlockId = null;
+    }
     if (_hoveredBlockId != null &&
         !widget.document.blocks.any((block) => block.id == _hoveredBlockId)) {
       _hoveredBlockId = null;
     }
-    if (_draggingBlockId != null &&
-        !widget.document.blocks.any((block) => block.id == _draggingBlockId)) {
+    if ((_draggingBlockId != null &&
+            !widget.document.blocks.any(
+              (block) => block.id == _draggingBlockId,
+            )) ||
+        (_pressedHandleBlockId != null &&
+            !widget.document.blocks.any(
+              (block) => block.id == _pressedHandleBlockId,
+            ))) {
       _clearDragState(notify: false);
     }
   }
@@ -698,6 +723,7 @@ class _DEditorViewState extends State<DEditorView> {
       setState(() {
         _openSlotIndex = null;
         _focusedBlockId = null;
+        _openMenuBlockId = null;
       });
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) {
@@ -719,6 +745,7 @@ class _DEditorViewState extends State<DEditorView> {
     setState(() {
       _openSlotIndex = null;
       _focusedBlockId = targetId;
+      _openMenuBlockId = field == HistorySelectionField.alt ? targetId : null;
     });
 
     void focusFieldNode(
@@ -944,6 +971,9 @@ class _DEditorViewState extends State<DEditorView> {
         setState(() {
           _focusedBlockId = blockId;
           _openSlotIndex = null;
+          if (_openMenuBlockId != blockId) {
+            _openMenuBlockId = null;
+          }
         });
       } else if (!node.hasFocus) {
         _historyState = commitHistoryBarrier(_historyState);
@@ -967,6 +997,9 @@ class _DEditorViewState extends State<DEditorView> {
           setState(() {
             _focusedBlockId = blockId;
             _openSlotIndex = null;
+            if (_openMenuBlockId != blockId) {
+              _openMenuBlockId = null;
+            }
           });
         } else if (!altNode.hasFocus) {
           _historyState = commitHistoryBarrier(_historyState);
@@ -991,6 +1024,9 @@ class _DEditorViewState extends State<DEditorView> {
           setState(() {
             _focusedBlockId = blockId;
             _openSlotIndex = null;
+            if (_openMenuBlockId != blockId) {
+              _openMenuBlockId = null;
+            }
           });
         } else if (!captionNode.hasFocus) {
           _historyState = commitHistoryBarrier(_historyState);
@@ -1020,6 +1056,13 @@ class _DEditorViewState extends State<DEditorView> {
     }
 
     final key = event.logicalKey;
+
+    if (key == LogicalKeyboardKey.escape &&
+        event is KeyDownEvent &&
+        _openMenuBlockId != null) {
+      _closeBlockMenu();
+      return KeyEventResult.handled;
+    }
 
     if (key == LogicalKeyboardKey.enter ||
         key == LogicalKeyboardKey.numpadEnter) {
@@ -1114,6 +1157,27 @@ class _DEditorViewState extends State<DEditorView> {
     }
   }
 
+  void _syncRichControllerInMap(
+    Map<String, DRichTextEditingController> map,
+    String blockId,
+    String text,
+    List<TextMark> marks,
+  ) {
+    final existing = map[blockId];
+    if (existing == null) {
+      map[blockId] = DRichTextEditingController(text: text, marks: marks);
+    } else {
+      existing.setMarks(marks);
+      if (existing.text != text) {
+        existing.value = existing.value.copyWith(
+          text: text,
+          selection: TextSelection.collapsed(offset: text.length),
+          composing: TextRange.empty,
+        );
+      }
+    }
+  }
+
   void _syncBlockResources(DocumentEnvelopeV1 doc) {
     final activeTextIds = <String>{};
     final activeImageIds = <String>{};
@@ -1126,12 +1190,22 @@ class _DEditorViewState extends State<DEditorView> {
 
       if (block is TextLikeBlock) {
         activeTextIds.add(block.id);
-        _syncController(_controllers, block.id, block.text);
+        _syncRichControllerInMap(
+          _controllers,
+          block.id,
+          block.text,
+          block is TextBlock ? block.marks : const <TextMark>[],
+        );
       } else if (block is ImageBlock) {
         activeImageIds.add(block.id);
         _ensureImageFieldFocusNodes(block.id);
         _syncController(_altControllers, block.id, block.alt);
-        _syncController(_captionControllers, block.id, block.caption ?? '');
+        _syncRichControllerInMap(
+          _captionControllers,
+          block.id,
+          block.caption ?? '',
+          block.captionMarks,
+        );
       }
     }
 
@@ -1185,7 +1259,30 @@ class _DEditorViewState extends State<DEditorView> {
 
   void _toggleSlot(int index) {
     setState(() {
+      _openMenuBlockId = null;
       _openSlotIndex = _openSlotIndex == index ? null : index;
+    });
+  }
+
+  void _toggleBlockMenu(String blockId) {
+    if (widget.onChanged == null) {
+      return;
+    }
+    setState(() {
+      _openSlotIndex = null;
+      _openMenuBlockId = _openMenuBlockId == blockId ? null : blockId;
+    });
+  }
+
+  void _closeBlockMenu([String? blockId]) {
+    if (_openMenuBlockId == null) {
+      return;
+    }
+    if (blockId != null && _openMenuBlockId != blockId) {
+      return;
+    }
+    setState(() {
+      _openMenuBlockId = null;
     });
   }
 
@@ -1219,6 +1316,7 @@ class _DEditorViewState extends State<DEditorView> {
     final isImage = kind == _InsertableComponent.image;
     setState(() {
       _openSlotIndex = null;
+      _openMenuBlockId = null;
       _focusedBlockId = nextId;
     });
     _commitDocumentChange(
@@ -1243,11 +1341,16 @@ class _DEditorViewState extends State<DEditorView> {
   }
 
   void _handleFocusBlock(String blockId) {
-    if (_focusedBlockId != blockId || _openSlotIndex != null) {
+    if (_focusedBlockId != blockId ||
+        _openSlotIndex != null ||
+        (_openMenuBlockId != null && _openMenuBlockId != blockId)) {
       _historyState = commitHistoryBarrier(_historyState);
       setState(() {
         _focusedBlockId = blockId;
         _openSlotIndex = null;
+        if (_openMenuBlockId != blockId) {
+          _openMenuBlockId = null;
+        }
       });
     }
     _focusNodes[blockId]?.requestFocus();
@@ -1271,6 +1374,7 @@ class _DEditorViewState extends State<DEditorView> {
     String blockId,
     String nextText, {
     bool forceNewEntry = false,
+    List<InlineTextStyle>? activeStyles,
   }) {
     if (widget.onChanged == null) {
       return;
@@ -1287,7 +1391,13 @@ class _DEditorViewState extends State<DEditorView> {
     final nextCaret = controller != null && controller.selection.isValid
         ? controller.selection.baseOffset.clamp(0, nextText.length)
         : nextText.length;
-    final nextDoc = updateTextBlockContent(widget.document, blockId, nextText);
+    final nextDoc = applyTextBlockEdit(
+      widget.document,
+      blockId,
+      nextText,
+      caretAfter: nextCaret,
+      activeStyles: activeStyles,
+    );
     _commitDocumentChange(
       nextDoc,
       coalesceKey: 'text:$blockId',
@@ -1305,6 +1415,47 @@ class _DEditorViewState extends State<DEditorView> {
       ),
       hasSelectionAfter: true,
     );
+  }
+
+  void _handleToggleTextStyle(
+    String blockId,
+    InlineTextStyle style,
+    int selectionStart,
+    int selectionEnd,
+  ) {
+    if (widget.onChanged == null) {
+      return;
+    }
+    final nextDoc = toggleTextBlockStyle(
+      widget.document,
+      blockId,
+      style,
+      selectionStart,
+      selectionEnd,
+    );
+    final sel = HistorySelection(
+      blockId: blockId,
+      field: HistorySelectionField.text,
+      caretOffset: selectionEnd,
+    );
+    _commitDocumentChange(
+      nextDoc,
+      forceNewEntry: true,
+      selectionBefore: sel,
+      hasSelectionBefore: true,
+      selectionAfter: sel,
+      hasSelectionAfter: true,
+    );
+    final controller = _controllers[blockId];
+    if (controller != null) {
+      final len = controller.text.length;
+      final start = selectionStart.clamp(0, len);
+      final end = selectionEnd.clamp(start, len);
+      controller.selection = TextSelection(
+        baseOffset: start,
+        extentOffset: end,
+      );
+    }
   }
 
   void _handleVariantChanged(String blockId, TextBlockVariant nextVariant) {
@@ -1343,6 +1494,7 @@ class _DEditorViewState extends State<DEditorView> {
     String? src,
     String? alt,
     String? caption,
+    List<InlineTextStyle>? captionActiveStyles,
     bool fromUpload = false,
   }) {
     if (widget.onChanged == null) {
@@ -1358,13 +1510,30 @@ class _DEditorViewState extends State<DEditorView> {
     if (existing == null) {
       return;
     }
-    final nextDoc = updateImageBlock(
-      widget.document,
-      blockId,
-      src: src,
-      alt: alt,
-      caption: caption,
-    );
+    final isCaptionOnlyEdit =
+        !fromUpload && caption != null && src == null && alt == null;
+    final captionController = _captionControllers[blockId];
+    final nextCaptionCaret =
+        caption != null &&
+            captionController != null &&
+            captionController.selection.isValid
+        ? captionController.selection.baseOffset.clamp(0, caption.length)
+        : (caption?.length ?? 0);
+    final nextDoc = isCaptionOnlyEdit
+        ? applyImageCaptionEdit(
+            widget.document,
+            blockId,
+            caption,
+            caretAfter: nextCaptionCaret,
+            activeStyles: captionActiveStyles,
+          )
+        : updateImageBlock(
+            widget.document,
+            blockId,
+            src: src,
+            alt: alt,
+            caption: caption,
+          );
 
     if (fromUpload && _pastedUploadBlockIds.remove(blockId)) {
       final pasteKey = 'paste-upload:$blockId';
@@ -1399,12 +1568,8 @@ class _DEditorViewState extends State<DEditorView> {
       return;
     }
 
-    if (!fromUpload && caption != null && src == null && alt == null) {
+    if (isCaptionOnlyEdit) {
       final prevCaption = existing.caption ?? '';
-      final controller = _captionControllers[blockId];
-      final nextCaret = controller != null && controller.selection.isValid
-          ? controller.selection.baseOffset.clamp(0, caption.length)
-          : caption.length;
       _commitDocumentChange(
         nextDoc,
         coalesceKey: 'image-caption:$blockId',
@@ -1417,7 +1582,7 @@ class _DEditorViewState extends State<DEditorView> {
         selectionAfter: HistorySelection(
           blockId: blockId,
           field: HistorySelectionField.caption,
-          caretOffset: nextCaret,
+          caretOffset: nextCaptionCaret,
         ),
         hasSelectionAfter: true,
       );
@@ -1437,6 +1602,47 @@ class _DEditorViewState extends State<DEditorView> {
     );
   }
 
+  void _handleToggleImageCaptionStyle(
+    String blockId,
+    InlineTextStyle style,
+    int selectionStart,
+    int selectionEnd,
+  ) {
+    if (widget.onChanged == null) {
+      return;
+    }
+    final nextDoc = toggleImageCaptionStyle(
+      widget.document,
+      blockId,
+      style,
+      selectionStart,
+      selectionEnd,
+    );
+    final sel = HistorySelection(
+      blockId: blockId,
+      field: HistorySelectionField.caption,
+      caretOffset: selectionEnd,
+    );
+    _commitDocumentChange(
+      nextDoc,
+      forceNewEntry: true,
+      selectionBefore: sel,
+      hasSelectionBefore: true,
+      selectionAfter: sel,
+      hasSelectionAfter: true,
+    );
+    final controller = _captionControllers[blockId];
+    if (controller != null) {
+      final len = controller.text.length;
+      final start = selectionStart.clamp(0, len);
+      final end = selectionEnd.clamp(start, len);
+      controller.selection = TextSelection(
+        baseOffset: start,
+        extentOffset: end,
+      );
+    }
+  }
+
   void _stopAutoScroll() {
     _autoScrollTimer?.cancel();
     _autoScrollTimer = null;
@@ -1446,6 +1652,10 @@ class _DEditorViewState extends State<DEditorView> {
     _stopAutoScroll();
     _activeDragSession = null;
     void reset() {
+      _pressedHandleBlockId = null;
+      _pendingDragFromIndex = null;
+      _pendingDragStartGlobalPosition = Offset.zero;
+      _hasPromotedDrag = false;
       _draggingBlockId = null;
       _dragFromIndex = null;
       _dragStartLocalY = 0.0;
@@ -1461,17 +1671,21 @@ class _DEditorViewState extends State<DEditorView> {
     }
   }
 
-  Drag? _startBlockDrag(int fromIndex, String blockId, Offset globalPosition) {
-    if (widget.onChanged == null || _draggingBlockId != null) {
-      return null;
+  void _promotePendingBlockDrag(Offset currentGlobalPosition) {
+    final fromIndex = _pendingDragFromIndex;
+    final blockId = _pressedHandleBlockId;
+    if (fromIndex == null || blockId == null || _hasPromotedDrag) {
+      return;
     }
     final stackBox =
         _editorStackKey.currentContext?.findRenderObject() as RenderBox?;
     if (stackBox == null || !stackBox.hasSize) {
-      return null;
+      return;
     }
 
-    final startLocalY = stackBox.globalToLocal(globalPosition).dy;
+    final startLocalY = stackBox
+        .globalToLocal(_pendingDragStartGlobalPosition)
+        .dy;
     final midpoints = <double>[];
     for (final block in widget.document.blocks) {
       final rowBox =
@@ -1489,16 +1703,58 @@ class _DEditorViewState extends State<DEditorView> {
 
     FocusManager.instance.primaryFocus?.unfocus();
 
+    setState(() {
+      _hasPromotedDrag = true;
+      _focusedBlockId = null;
+      _openMenuBlockId = null;
+      _openSlotIndex = null;
+      _draggingBlockId = blockId;
+      _dragFromIndex = fromIndex;
+      _dragStartLocalY = startLocalY;
+      _dragCurrentLocalY = startLocalY;
+      _dragLastGlobalPosition = currentGlobalPosition;
+      _dragBlockMidpoints = midpoints;
+      _dropInsertionIndex = null;
+    });
+
+    _updateBlockDrag(currentGlobalPosition);
+  }
+
+  Drag? _startBlockDrag(int fromIndex, String blockId, Offset globalPosition) {
+    if (widget.onChanged == null ||
+        _draggingBlockId != null ||
+        _activeDragSession != null) {
+      return null;
+    }
+    final stackBox =
+        _editorStackKey.currentContext?.findRenderObject() as RenderBox?;
+    if (stackBox == null || !stackBox.hasSize) {
+      return null;
+    }
+
     late final _BlockHandleDrag session;
     session = _BlockHandleDrag(
       onUpdate: (Offset nextGlobalPosition) {
         if (!identical(_activeDragSession, session)) {
           return;
         }
+        if (!_hasPromotedDrag) {
+          if ((nextGlobalPosition - _pendingDragStartGlobalPosition).distance <
+              _kDragStartThreshold) {
+            return;
+          }
+          _promotePendingBlockDrag(nextGlobalPosition);
+          return;
+        }
         _updateBlockDrag(nextGlobalPosition);
       },
       onEnd: () {
         if (!identical(_activeDragSession, session)) {
+          return;
+        }
+        if (!_hasPromotedDrag) {
+          _clearDragState();
+          _toggleBlockMenu(blockId);
           return;
         }
         _finishBlockDrag();
@@ -1513,15 +1769,10 @@ class _DEditorViewState extends State<DEditorView> {
 
     _activeDragSession = session;
     setState(() {
-      _focusedBlockId = null;
-      _openSlotIndex = null;
-      _draggingBlockId = blockId;
-      _dragFromIndex = fromIndex;
-      _dragStartLocalY = startLocalY;
-      _dragCurrentLocalY = startLocalY;
-      _dragLastGlobalPosition = globalPosition;
-      _dragBlockMidpoints = midpoints;
-      _dropInsertionIndex = null;
+      _pressedHandleBlockId = blockId;
+      _pendingDragFromIndex = fromIndex;
+      _pendingDragStartGlobalPosition = globalPosition;
+      _hasPromotedDrag = false;
     });
 
     return session;
@@ -1679,10 +1930,15 @@ class _DEditorViewState extends State<DEditorView> {
     }
     _dropQueuedUploadsForBlock(blockId);
     final nextDoc = removeBlock(widget.document, blockId);
-    if (_focusedBlockId == blockId || _hoveredBlockId == blockId) {
+    if (_focusedBlockId == blockId ||
+        _openMenuBlockId == blockId ||
+        _hoveredBlockId == blockId) {
       setState(() {
         if (_focusedBlockId == blockId) {
           _focusedBlockId = null;
+        }
+        if (_openMenuBlockId == blockId) {
+          _openMenuBlockId = null;
         }
         if (_hoveredBlockId == blockId) {
           _hoveredBlockId = null;
@@ -1745,6 +2001,9 @@ class _DEditorViewState extends State<DEditorView> {
       setState(() {
         _openSlotIndex = null;
         _focusedBlockId = null;
+        if (_openMenuBlockId == blockId) {
+          _openMenuBlockId = null;
+        }
         if (_hoveredBlockId == blockId) {
           _hoveredBlockId = null;
         }
@@ -1779,6 +2038,9 @@ class _DEditorViewState extends State<DEditorView> {
     setState(() {
       _openSlotIndex = null;
       _focusedBlockId = targetBlock.id;
+      if (_openMenuBlockId == blockId) {
+        _openMenuBlockId = null;
+      }
       if (_hoveredBlockId == blockId) {
         _hoveredBlockId = null;
       }
@@ -1862,9 +2124,14 @@ class _DEditorViewState extends State<DEditorView> {
       return;
     }
     _dropQueuedUploadsForBlock(blockId);
-    if (_focusedBlockId == blockId) {
+    if (_focusedBlockId == blockId || _openMenuBlockId == blockId) {
       setState(() {
-        _focusedBlockId = null;
+        if (_focusedBlockId == blockId) {
+          _focusedBlockId = null;
+        }
+        if (_openMenuBlockId == blockId) {
+          _openMenuBlockId = null;
+        }
       });
     }
     _commitDocumentChange(
@@ -1899,6 +2166,7 @@ class _DEditorViewState extends State<DEditorView> {
     final caretOffset = cloned is TextLikeBlock ? cloned.text.length : null;
     setState(() {
       _openSlotIndex = null;
+      _openMenuBlockId = null;
       _focusedBlockId = duplicatedId;
     });
     _commitDocumentChange(
@@ -1988,6 +2256,7 @@ class _DEditorViewState extends State<DEditorView> {
     final focusBlockId = result.focusBlockId;
     setState(() {
       _openSlotIndex = null;
+      _openMenuBlockId = null;
       if (focusBlockId != null) {
         _focusedBlockId = focusBlockId;
       }
@@ -2155,6 +2424,7 @@ class _DEditorViewState extends State<DEditorView> {
     }
     setState(() {
       _openSlotIndex = null;
+      _openMenuBlockId = null;
       if (focusBlockId != null) {
         _focusedBlockId = focusBlockId;
       }
@@ -2472,6 +2742,9 @@ class _DEditorViewState extends State<DEditorView> {
     final theme = Theme.of(context);
     final isDraggingThis = _draggingBlockId == block.id;
     final isHoveredThis = _hoveredBlockId == block.id;
+    final isFocusedThis = _focusedBlockId == block.id;
+    final isMenuOpenThis = _openMenuBlockId == block.id;
+    final isPressedThis = _pressedHandleBlockId == block.id;
     final rowKey = _blockRowKeys.putIfAbsent(block.id, GlobalKey.new);
 
     final Widget row = MouseRegion(
@@ -2505,18 +2778,29 @@ class _DEditorViewState extends State<DEditorView> {
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            _BlockDragHandle(
-              key: ValueKey<String>('d-editor-drag-handle-${block.id}'),
-              blockId: block.id,
-              label: _labelForBlock(block),
-              topPadding: _dragHandleTopOffset(block),
-              enabled: enabled,
-              isVisible: enabled && (isHoveredThis || isDraggingThis),
-              isDragging: isDraggingThis,
-              onDragStart: enabled
-                  ? (Offset globalPosition) =>
-                        _startBlockDrag(index, block.id, globalPosition)
-                  : null,
+            TapRegion(
+              groupId: 'd-editor-menu-group-${block.id}',
+              child: _BlockDragHandle(
+                key: ValueKey<String>('d-editor-drag-handle-${block.id}'),
+                blockId: block.id,
+                label: _labelForBlock(block),
+                topPadding: _dragHandleTopOffset(block),
+                enabled: enabled,
+                isVisible:
+                    enabled &&
+                    (isHoveredThis ||
+                        isFocusedThis ||
+                        isMenuOpenThis ||
+                        isDraggingThis ||
+                        isPressedThis),
+                isMenuOpen: isMenuOpenThis,
+                isPressed: isPressedThis,
+                isDragging: isDraggingThis,
+                onDragStart: enabled
+                    ? (Offset globalPosition) =>
+                          _startBlockDrag(index, block.id, globalPosition)
+                    : null,
+              ),
             ),
             const SizedBox(width: 4),
             Expanded(
@@ -2563,6 +2847,7 @@ class _DEditorViewState extends State<DEditorView> {
         captionFocusNode: _captionFocusNodes[block.id]!,
         focusNode: _focusNodes[block.id]!,
         isFocused: _focusedBlockId == block.id,
+        isMenuOpen: _openMenuBlockId == block.id,
         enabled: enabled,
         historyShortcutsEnabled: enabled && _historyEnabled,
         onUndo: _performShortcutUndo,
@@ -2573,19 +2858,23 @@ class _DEditorViewState extends State<DEditorView> {
         onPendingUploadSettled: _handlePendingUploadSettled,
         onFocus: () => _handleFocusBlock(block.id),
         onDismissFocus: () => _handleDismissFocus(block.id),
+        onCloseMenu: () => _closeBlockMenu(block.id),
         onImageChanged:
             ({
               String? src,
               String? alt,
               String? caption,
+              List<InlineTextStyle>? captionActiveStyles,
               bool fromUpload = false,
             }) => _handleImageChanged(
               block.id,
               src: src,
               alt: alt,
               caption: caption,
+              captionActiveStyles: captionActiveStyles,
               fromUpload: fromUpload,
             ),
+        onToggleCaptionStyle: _handleToggleImageCaptionStyle,
         onCopy: () => unawaited(_handleCopyBlock(block.id)),
         onCut: () => unawaited(_handleCutBlock(block.id)),
         onDuplicate: () => _handleDuplicateBlock(block.id),
@@ -2605,13 +2894,17 @@ class _DEditorViewState extends State<DEditorView> {
       controller: _controllers[textBlock.id]!,
       focusNode: _focusNodes[textBlock.id]!,
       isFocused: _focusedBlockId == textBlock.id,
+      isMenuOpen: _openMenuBlockId == textBlock.id,
       enabled: enabled,
       historyShortcutsEnabled: enabled && _historyEnabled,
       onUndo: _performShortcutUndo,
       onRedo: _performShortcutRedo,
       onDismissFocus: () => _handleDismissFocus(textBlock.id),
+      onCloseMenu: () => _closeBlockMenu(textBlock.id),
       onTextChanged: _handleTextChanged,
+      onToggleTextStyle: _handleToggleTextStyle,
       onVariantChanged: _handleVariantChanged,
+      clipboardConfig: widget.clipboardConfig,
       onEnterPressed: () => _handleInsertTextAfterBlock(textBlock.id),
       onCopy: () => unawaited(_handleCopyBlock(textBlock.id)),
       onCut: () => unawaited(_handleCutBlock(textBlock.id)),
@@ -3098,6 +3391,8 @@ class _BlockDragHandle extends StatefulWidget {
     required this.topPadding,
     required this.enabled,
     required this.isVisible,
+    required this.isMenuOpen,
+    required this.isPressed,
     required this.isDragging,
     required this.onDragStart,
     super.key,
@@ -3108,6 +3403,8 @@ class _BlockDragHandle extends StatefulWidget {
   final double topPadding;
   final bool enabled;
   final bool isVisible;
+  final bool isMenuOpen;
+  final bool isPressed;
   final bool isDragging;
   final GestureMultiDragStartCallback? onDragStart;
 
@@ -3121,13 +3418,18 @@ class _BlockDragHandleState extends State<_BlockDragHandle> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isHighlighted = widget.enabled && (_isHovered || widget.isDragging);
+    final isHighlighted =
+        widget.enabled &&
+        (_isHovered ||
+            widget.isDragging ||
+            widget.isMenuOpen ||
+            widget.isPressed);
 
     final iconColor = isHighlighted
         ? theme.colorScheme.onSurface
         : theme.colorScheme.onSurfaceVariant;
 
-    final backgroundColor = widget.isDragging
+    final backgroundColor = widget.isDragging || widget.isMenuOpen
         ? theme.colorScheme.surfaceContainerHighest
         : isHighlighted
         ? theme.colorScheme.surfaceContainerHigh
@@ -3172,13 +3474,14 @@ class _BlockDragHandleState extends State<_BlockDragHandle> {
       child: Semantics(
         button: true,
         enabled: widget.enabled,
-        label: 'Drag to reorder ${widget.label}',
+        toggled: widget.isMenuOpen,
+        label: 'Toggle ${widget.label} menu or drag to reorder',
         child: Tooltip(
-          message: 'Drag to reorder',
+          message: 'Click to show or hide menu, or drag to reorder',
           child: MouseRegion(
             cursor: !widget.enabled
                 ? SystemMouseCursors.forbidden
-                : widget.isDragging
+                : widget.isDragging || widget.isPressed
                 ? SystemMouseCursors.grabbing
                 : SystemMouseCursors.grab,
             onEnter: (_) {
@@ -3538,12 +3841,15 @@ class _EditableTextBlockItem extends StatefulWidget {
     required this.controller,
     required this.focusNode,
     required this.isFocused,
+    required this.isMenuOpen,
     required this.enabled,
     required this.historyShortcutsEnabled,
     required this.onUndo,
     required this.onRedo,
     required this.onDismissFocus,
+    required this.onCloseMenu,
     required this.onTextChanged,
+    required this.onToggleTextStyle,
     required this.onVariantChanged,
     required this.onEnterPressed,
     required this.onCopy,
@@ -3551,20 +3857,35 @@ class _EditableTextBlockItem extends StatefulWidget {
     required this.onDuplicate,
     required this.onInsertKeyboardContent,
     required this.onPasteAtSelection,
+    this.clipboardConfig,
     super.key,
   });
 
   final TextLikeBlock block;
-  final TextEditingController controller;
+  final DRichTextEditingController controller;
   final FocusNode focusNode;
   final bool isFocused;
+  final bool isMenuOpen;
   final bool enabled;
   final bool historyShortcutsEnabled;
   final VoidCallback onUndo;
   final VoidCallback onRedo;
   final VoidCallback onDismissFocus;
-  final void Function(String blockId, String nextText, {bool forceNewEntry})
+  final VoidCallback onCloseMenu;
+  final void Function(
+    String blockId,
+    String nextText, {
+    bool forceNewEntry,
+    List<InlineTextStyle>? activeStyles,
+  })
   onTextChanged;
+  final void Function(
+    String blockId,
+    InlineTextStyle style,
+    int selectionStart,
+    int selectionEnd,
+  )
+  onToggleTextStyle;
   final void Function(String blockId, TextBlockVariant nextVariant)
   onVariantChanged;
   final VoidCallback onEnterPressed;
@@ -3578,6 +3899,7 @@ class _EditableTextBlockItem extends StatefulWidget {
     required bool plainTextOnly,
   })
   onPasteAtSelection;
+  final DEditorClipboardConfig? clipboardConfig;
 
   @override
   State<_EditableTextBlockItem> createState() => _EditableTextBlockItemState();
@@ -3585,23 +3907,109 @@ class _EditableTextBlockItem extends StatefulWidget {
 
 class _EditableTextBlockItemState extends State<_EditableTextBlockItem> {
   final LayerLink _layerLink = LayerLink();
-  final OverlayPortalController _overlayController = OverlayPortalController();
+  final OverlayPortalController _menuOverlayController =
+      OverlayPortalController();
+  final OverlayPortalController _selectionOverlayController =
+      OverlayPortalController();
+  final ValueNotifier<List<InlineTextStyle>?> _pendingTypingStyles =
+      ValueNotifier<List<InlineTextStyle>?>(null);
   bool _isMenuOpen = false;
+  double _textFieldMaxWidth = 0.0;
+  late String _lastObservedText;
+  late TextSelection _lastObservedSelection;
 
   Object get _tapGroupId => 'd-editor-block-group-${widget.block.id}';
+  Object get _menuTapGroupId => 'd-editor-menu-group-${widget.block.id}';
 
   @override
   void initState() {
     super.initState();
+    _lastObservedText = widget.controller.text;
+    _lastObservedSelection = widget.controller.selection;
+    widget.controller.addListener(_handleControllerChanged);
     _scheduleOverlaySync();
   }
 
   @override
   void didUpdateWidget(covariant _EditableTextBlockItem oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.isFocused != widget.isFocused) {
+    if (!identical(oldWidget.controller, widget.controller)) {
+      oldWidget.controller.removeListener(_handleControllerChanged);
+      _lastObservedText = widget.controller.text;
+      _lastObservedSelection = widget.controller.selection;
+      widget.controller.addListener(_handleControllerChanged);
+    }
+    if (oldWidget.isFocused != widget.isFocused ||
+        oldWidget.isMenuOpen != widget.isMenuOpen ||
+        oldWidget.block.type != widget.block.type) {
+      if (!widget.isFocused || oldWidget.block.type != widget.block.type) {
+        _pendingTypingStyles.value = null;
+      }
       _scheduleOverlaySync();
     }
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_handleControllerChanged);
+    _pendingTypingStyles.dispose();
+    super.dispose();
+  }
+
+  void _handleControllerChanged() {
+    final nextText = widget.controller.text;
+    final nextSelection = widget.controller.selection;
+    if (nextText == _lastObservedText &&
+        _lastObservedSelection.isValid &&
+        nextSelection.isValid &&
+        nextSelection != _lastObservedSelection) {
+      _pendingTypingStyles.value = null;
+    }
+    _lastObservedText = nextText;
+    _lastObservedSelection = nextSelection;
+  }
+
+  void _handleToggleStyle(InlineTextStyle style) {
+    if (!widget.enabled || widget.block is! TextBlock) {
+      return;
+    }
+    final textBlock = widget.block as TextBlock;
+    final selection = widget.controller.selection;
+    final textLen = textBlock.text.length;
+
+    if (selection.isValid && !selection.isCollapsed) {
+      final rawStart = selection.start < selection.end
+          ? selection.start
+          : selection.end;
+      final rawEnd = selection.start < selection.end
+          ? selection.end
+          : selection.start;
+      final start = rawStart.clamp(0, textLen);
+      final end = rawEnd.clamp(start, textLen);
+      if (start < end) {
+        _pendingTypingStyles.value = null;
+        widget.onToggleTextStyle(textBlock.id, style, start, end);
+        widget.focusNode.requestFocus();
+        return;
+      }
+    }
+
+    final caretPos = selection.isValid
+        ? selection.baseOffset.clamp(0, textLen)
+        : textLen;
+    final currentBase =
+        _pendingTypingStyles.value ??
+        getActiveTextStylesAtSelection(
+          textBlock.text,
+          textBlock.marks,
+          caretPos,
+          caretPos,
+        );
+    final nextPending = currentBase.contains(style)
+        ? currentBase.where((item) => item != style).toList(growable: false)
+        : sortInlineTextStyles(<InlineTextStyle>[...currentBase, style]);
+    _pendingTypingStyles.value = nextPending;
+    widget.focusNode.requestFocus();
   }
 
   void _scheduleOverlaySync() {
@@ -3609,10 +4017,20 @@ class _EditableTextBlockItemState extends State<_EditableTextBlockItem> {
       if (!mounted) {
         return;
       }
-      if (widget.isFocused && !_overlayController.isShowing) {
-        _overlayController.show();
-      } else if (!widget.isFocused && _overlayController.isShowing) {
-        _overlayController.hide();
+      if (widget.isMenuOpen && !_menuOverlayController.isShowing) {
+        _menuOverlayController.show();
+      } else if (!widget.isMenuOpen && _menuOverlayController.isShowing) {
+        _menuOverlayController.hide();
+      }
+
+      final shouldShowSelectionOverlay =
+          widget.isFocused && widget.block is TextBlock;
+      if (shouldShowSelectionOverlay &&
+          !_selectionOverlayController.isShowing) {
+        _selectionOverlayController.show();
+      } else if (!shouldShowSelectionOverlay &&
+          _selectionOverlayController.isShowing) {
+        _selectionOverlayController.hide();
       }
     });
   }
@@ -3656,8 +4074,23 @@ class _EditableTextBlockItemState extends State<_EditableTextBlockItem> {
     }
 
     final selected = text.substring(start, end);
-    resetFlutterClipboardCache();
-    unawaited(Clipboard.setData(ClipboardData(text: selected)));
+    if (widget.block is TextBlock) {
+      final slicedMarks = sliceTextMarks(
+        (widget.block as TextBlock).marks,
+        start,
+        end,
+      );
+      unawaited(
+        writeInlineSelectionToFlutterClipboard(
+          selected,
+          slicedMarks,
+          config: widget.clipboardConfig,
+        ),
+      );
+    } else {
+      resetFlutterClipboardCache();
+      unawaited(Clipboard.setData(ClipboardData(text: selected)));
+    }
     if (isCut && widget.enabled) {
       final nextText = '${text.substring(0, start)}${text.substring(end)}';
       widget.onTextChanged(widget.block.id, nextText, forceNewEntry: true);
@@ -3669,140 +4102,367 @@ class _EditableTextBlockItemState extends State<_EditableTextBlockItem> {
     }
   }
 
+  Offset _computeSelectionAnchorOffset(
+    BuildContext context,
+    TextStyle baseStyle,
+    int start,
+    int end,
+  ) {
+    final text = widget.controller.text;
+    final clampedStart = start.clamp(0, text.length);
+    final clampedEnd = end.clamp(clampedStart, text.length);
+    final maxWidth = _textFieldMaxWidth > 0
+        ? _textFieldMaxWidth
+        : double.infinity;
+
+    final span = buildFormattedTextSpan(
+      text,
+      widget.controller.marks,
+      baseStyle: DefaultTextStyle.of(context).style.merge(baseStyle),
+    );
+    final painter = TextPainter(
+      text: span,
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+    )..layout(maxWidth: maxWidth);
+
+    final boxes = painter.getBoxesForSelection(
+      TextSelection(baseOffset: clampedStart, extentOffset: clampedEnd),
+    );
+    painter.dispose();
+
+    const barHalfWidth = 68.0;
+    if (boxes.isEmpty) {
+      return const Offset(barHalfWidth, -8.0);
+    }
+
+    var minTop = boxes.first.top;
+    for (final box in boxes) {
+      if (box.top < minTop) {
+        minTop = box.top;
+      }
+    }
+
+    var minLeft = double.infinity;
+    var maxRight = double.negativeInfinity;
+    for (final box in boxes) {
+      if ((box.top - minTop).abs() <= 4.0) {
+        if (box.left < minLeft) {
+          minLeft = box.left;
+        }
+        if (box.right > maxRight) {
+          maxRight = box.right;
+        }
+      }
+    }
+
+    var centerX = (minLeft + maxRight) / 2.0;
+    if (maxWidth.isFinite && maxWidth > barHalfWidth * 2) {
+      centerX = centerX.clamp(barHalfWidth, maxWidth - barHalfWidth);
+    }
+    return Offset(centerX, minTop - 8.0);
+  }
+
   @override
   Widget build(BuildContext context) {
     final variant = getTextBlockVariant(widget.block);
     final meta = metaForTextVariant(variant);
+    final isRichText = widget.block is TextBlock;
 
     return OverlayPortal(
-      controller: _overlayController,
+      controller: _menuOverlayController,
       overlayChildBuilder: (overlayContext) {
-        return Positioned(
-          left: 0,
-          top: 0,
-          child: CompositedTransformFollower(
-            link: _layerLink,
-            showWhenUnlinked: false,
-            followerAnchor: Alignment.bottomLeft,
-            offset: const Offset(0, -10),
-            child: TapRegion(
-              groupId: _tapGroupId,
-              child: _EditorHistoryShortcuts(
-                enabled: widget.historyShortcutsEnabled,
-                onUndo: widget.onUndo,
-                onRedo: widget.onRedo,
-                child: _FloatingTextMenuBar(
-                  blockId: widget.block.id,
-                  variant: variant,
-                  label: meta.label,
-                  enabled: widget.enabled,
-                  onMenuOpenChanged: (isOpen) {
-                    _isMenuOpen = isOpen;
-                  },
-                  onVariantChanged: (nextVariant) {
-                    _isMenuOpen = false;
-                    widget.onVariantChanged(widget.block.id, nextVariant);
-                  },
-                  onCopy: widget.onCopy,
-                  onCut: widget.onCut,
-                  onDuplicate: widget.onDuplicate,
+        return ListenableBuilder(
+          listenable: widget.controller,
+          builder: (context, _) {
+            final selection = widget.controller.selection;
+            final textLen = widget.controller.text.length;
+            final rawStart = selection.isValid ? selection.start : 0;
+            final rawEnd = selection.isValid ? selection.end : 0;
+            final selStart = (rawStart < rawEnd ? rawStart : rawEnd).clamp(
+              0,
+              textLen,
+            );
+            final selEnd = (rawStart < rawEnd ? rawEnd : rawStart).clamp(
+              selStart,
+              textLen,
+            );
+            final showSelectionFormatBar =
+                isRichText &&
+                widget.isFocused &&
+                widget.enabled &&
+                selStart < selEnd;
+            if (!widget.isMenuOpen || showSelectionFormatBar) {
+              return const SizedBox.shrink();
+            }
+
+            return Positioned(
+              left: 0,
+              top: 0,
+              child: CompositedTransformFollower(
+                link: _layerLink,
+                showWhenUnlinked: false,
+                followerAnchor: Alignment.bottomLeft,
+                offset: const Offset(0, -10),
+                child: TapRegion(
+                  groupId: _tapGroupId,
+                  child: TapRegion(
+                    groupId: _menuTapGroupId,
+                    onTapOutside: (_) {
+                      if (!_isMenuOpen && widget.isMenuOpen) {
+                        widget.onCloseMenu();
+                      }
+                    },
+                    child: CallbackShortcuts(
+                      bindings: <ShortcutActivator, VoidCallback>{
+                        const SingleActivator(LogicalKeyboardKey.escape):
+                            widget.onCloseMenu,
+                      },
+                      child: _EditorHistoryShortcuts(
+                        enabled: widget.historyShortcutsEnabled,
+                        onUndo: widget.onUndo,
+                        onRedo: widget.onRedo,
+                        child: _FloatingTextMenuBar(
+                          blockId: widget.block.id,
+                          variant: variant,
+                          label: meta.label,
+                          enabled: widget.enabled,
+                          onMenuOpenChanged: (isOpen) {
+                            _isMenuOpen = isOpen;
+                          },
+                          onVariantChanged: (nextVariant) {
+                            _isMenuOpen = false;
+                            widget.onVariantChanged(
+                              widget.block.id,
+                              nextVariant,
+                            );
+                          },
+                          onCopy: () {
+                            widget.onCloseMenu();
+                            widget.onCopy();
+                          },
+                          onCut: widget.onCut,
+                          onDuplicate: widget.onDuplicate,
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
               ),
-            ),
-          ),
+            );
+          },
         );
       },
-      child: CompositedTransformTarget(
-        link: _layerLink,
-        child: TapRegion(
-          groupId: _tapGroupId,
-          onTapOutside: (_) {
-            if (!_isMenuOpen && widget.isFocused) {
-              widget.onDismissFocus();
-            }
-          },
-          child: Shortcuts(
-            shortcuts: const <ShortcutActivator, Intent>{
-              SingleActivator(LogicalKeyboardKey.keyD, meta: true):
-                  _DuplicateBlockIntent(),
-              SingleActivator(LogicalKeyboardKey.keyD, control: true):
-                  _DuplicateBlockIntent(),
-              SingleActivator(LogicalKeyboardKey.keyV, meta: true, shift: true):
-                  _PastePlainTextIntent(),
-              SingleActivator(
-                LogicalKeyboardKey.keyV,
-                control: true,
-                shift: true,
-              ): _PastePlainTextIntent(),
-            },
-            child: Actions(
-              actions: <Type, Action<Intent>>{
-                _DuplicateBlockIntent: CallbackAction<_DuplicateBlockIntent>(
-                  onInvoke: (_) {
-                    if (widget.enabled) {
-                      widget.onDuplicate();
-                    }
-                    return null;
-                  },
-                ),
-                _PastePlainTextIntent: CallbackAction<_PastePlainTextIntent>(
-                  onInvoke: (_) {
-                    _triggerPaste(plainTextOnly: true);
-                    return null;
-                  },
-                ),
-                PasteTextIntent: CallbackAction<PasteTextIntent>(
-                  onInvoke: (_) {
-                    _triggerPaste(plainTextOnly: false);
-                    return null;
-                  },
-                ),
-                CopySelectionTextIntent:
-                    CallbackAction<CopySelectionTextIntent>(
-                      onInvoke: (intent) {
-                        _handleSelectionCopyOrCut(
-                          isCut: intent.collapseSelection,
-                        );
-                        return null;
-                      },
+      child: OverlayPortal(
+        controller: _selectionOverlayController,
+        overlayChildBuilder: (overlayContext) {
+          return ListenableBuilder(
+            listenable: widget.controller,
+            builder: (context, _) {
+              final selection = widget.controller.selection;
+              final textLen = widget.controller.text.length;
+              final rawStart = selection.isValid ? selection.start : 0;
+              final rawEnd = selection.isValid ? selection.end : 0;
+              final selStart = (rawStart < rawEnd ? rawStart : rawEnd).clamp(
+                0,
+                textLen,
+              );
+              final selEnd = (rawStart < rawEnd ? rawEnd : rawStart).clamp(
+                selStart,
+                textLen,
+              );
+              final showSelectionFormatBar =
+                  isRichText &&
+                  widget.isFocused &&
+                  widget.enabled &&
+                  selStart < selEnd;
+              if (!showSelectionFormatBar) {
+                return const SizedBox.shrink();
+              }
+
+              final anchorOffset = _computeSelectionAnchorOffset(
+                context,
+                meta.textStyle,
+                selStart,
+                selEnd,
+              );
+              final activeStyles = getActiveTextStylesAtSelection(
+                widget.controller.text,
+                widget.controller.marks,
+                selStart,
+                selEnd,
+              );
+              return Positioned(
+                left: 0,
+                top: 0,
+                child: CompositedTransformFollower(
+                  link: _layerLink,
+                  showWhenUnlinked: false,
+                  followerAnchor: Alignment.bottomCenter,
+                  offset: anchorOffset,
+                  child: TapRegion(
+                    groupId: _tapGroupId,
+                    child: _EditorHistoryShortcuts(
+                      enabled: widget.historyShortcutsEnabled,
+                      onUndo: widget.onUndo,
+                      onRedo: widget.onRedo,
+                      child: _FloatingSelectionFormatBar(
+                        blockId: widget.block.id,
+                        enabled: widget.enabled,
+                        activeStyles: activeStyles,
+                        onToggleStyle: _handleToggleStyle,
+                      ),
                     ),
-              },
-              child: TextField(
-                key: ValueKey<String>('d-editor-input-${widget.block.id}'),
-                controller: widget.controller,
-                focusNode: widget.focusNode,
-                enabled: widget.enabled,
-                keyboardType: TextInputType.text,
-                textInputAction: TextInputAction.next,
-                minLines: 1,
-                maxLines: null,
-                contentInsertionConfiguration: widget.enabled
-                    ? ContentInsertionConfiguration(
-                        allowedMimeTypes: const <String>[
-                          'image/png',
-                          'image/jpeg',
-                          'image/gif',
-                          'image/webp',
-                          'image/heic',
-                          'image/heif',
-                        ],
-                        onContentInserted: widget.onInsertKeyboardContent,
-                      )
-                    : null,
-                style: meta.textStyle,
-                decoration: InputDecoration(
-                  hintText: meta.placeholder,
-                  border: InputBorder.none,
-                  isDense: true,
-                  isCollapsed: true,
-                  contentPadding: EdgeInsets.zero,
+                  ),
                 ),
-                onEditingComplete: () {},
-                onSubmitted: (_) => widget.onEnterPressed(),
-                onChanged: (nextText) =>
-                    widget.onTextChanged(widget.block.id, nextText),
-              ),
-            ),
+              );
+            },
+          );
+        },
+        child: CompositedTransformTarget(
+          link: _layerLink,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              _textFieldMaxWidth = constraints.maxWidth;
+              return TapRegion(
+                groupId: _tapGroupId,
+                onTapOutside: (_) {
+                  if (!_isMenuOpen && widget.isFocused) {
+                    widget.onDismissFocus();
+                  }
+                },
+                child: Shortcuts(
+                  shortcuts: <ShortcutActivator, Intent>{
+                    const SingleActivator(LogicalKeyboardKey.keyD, meta: true):
+                        const _DuplicateBlockIntent(),
+                    const SingleActivator(
+                      LogicalKeyboardKey.keyD,
+                      control: true,
+                    ): const _DuplicateBlockIntent(),
+                    const SingleActivator(
+                      LogicalKeyboardKey.keyV,
+                      meta: true,
+                      shift: true,
+                    ): const _PastePlainTextIntent(),
+                    const SingleActivator(
+                      LogicalKeyboardKey.keyV,
+                      control: true,
+                      shift: true,
+                    ): const _PastePlainTextIntent(),
+                    if (isRichText) ...const <ShortcutActivator, Intent>{
+                      SingleActivator(LogicalKeyboardKey.keyB, meta: true):
+                          _ToggleInlineStyleIntent(InlineTextStyle.bold),
+                      SingleActivator(LogicalKeyboardKey.keyB, control: true):
+                          _ToggleInlineStyleIntent(InlineTextStyle.bold),
+                      SingleActivator(LogicalKeyboardKey.keyI, meta: true):
+                          _ToggleInlineStyleIntent(InlineTextStyle.italic),
+                      SingleActivator(LogicalKeyboardKey.keyI, control: true):
+                          _ToggleInlineStyleIntent(InlineTextStyle.italic),
+                      SingleActivator(LogicalKeyboardKey.keyU, meta: true):
+                          _ToggleInlineStyleIntent(InlineTextStyle.underline),
+                      SingleActivator(LogicalKeyboardKey.keyU, control: true):
+                          _ToggleInlineStyleIntent(InlineTextStyle.underline),
+                      SingleActivator(
+                        LogicalKeyboardKey.keyX,
+                        meta: true,
+                        shift: true,
+                      ): _ToggleInlineStyleIntent(
+                        InlineTextStyle.strikethrough,
+                      ),
+                      SingleActivator(
+                        LogicalKeyboardKey.keyX,
+                        control: true,
+                        shift: true,
+                      ): _ToggleInlineStyleIntent(
+                        InlineTextStyle.strikethrough,
+                      ),
+                    },
+                  },
+                  child: Actions(
+                    actions: <Type, Action<Intent>>{
+                      _DuplicateBlockIntent:
+                          CallbackAction<_DuplicateBlockIntent>(
+                            onInvoke: (_) {
+                              if (widget.enabled) {
+                                widget.onDuplicate();
+                              }
+                              return null;
+                            },
+                          ),
+                      _ToggleInlineStyleIntent:
+                          CallbackAction<_ToggleInlineStyleIntent>(
+                            onInvoke: (intent) {
+                              _handleToggleStyle(intent.style);
+                              return null;
+                            },
+                          ),
+                      _PastePlainTextIntent:
+                          CallbackAction<_PastePlainTextIntent>(
+                            onInvoke: (_) {
+                              _triggerPaste(plainTextOnly: true);
+                              return null;
+                            },
+                          ),
+                      PasteTextIntent: CallbackAction<PasteTextIntent>(
+                        onInvoke: (_) {
+                          _triggerPaste(plainTextOnly: false);
+                          return null;
+                        },
+                      ),
+                      CopySelectionTextIntent:
+                          CallbackAction<CopySelectionTextIntent>(
+                            onInvoke: (intent) {
+                              _handleSelectionCopyOrCut(
+                                isCut: intent.collapseSelection,
+                              );
+                              return null;
+                            },
+                          ),
+                    },
+                    child: TextField(
+                      key: ValueKey<String>(
+                        'd-editor-input-${widget.block.id}',
+                      ),
+                      controller: widget.controller,
+                      focusNode: widget.focusNode,
+                      enabled: widget.enabled,
+                      keyboardType: TextInputType.text,
+                      textInputAction: TextInputAction.next,
+                      minLines: 1,
+                      maxLines: null,
+                      contentInsertionConfiguration: widget.enabled
+                          ? ContentInsertionConfiguration(
+                              allowedMimeTypes: const <String>[
+                                'image/png',
+                                'image/jpeg',
+                                'image/gif',
+                                'image/webp',
+                                'image/heic',
+                                'image/heif',
+                              ],
+                              onContentInserted: widget.onInsertKeyboardContent,
+                            )
+                          : null,
+                      style: meta.textStyle,
+                      decoration: InputDecoration(
+                        hintText: meta.placeholder,
+                        border: InputBorder.none,
+                        isDense: true,
+                        isCollapsed: true,
+                        contentPadding: EdgeInsets.zero,
+                      ),
+                      onEditingComplete: () {},
+                      onSubmitted: (_) => widget.onEnterPressed(),
+                      onChanged: (nextText) => widget.onTextChanged(
+                        widget.block.id,
+                        nextText,
+                        activeStyles: _pendingTypingStyles.value,
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            },
           ),
         ),
       ),
@@ -3819,6 +4479,7 @@ class _EditableImageBlockItem extends StatefulWidget {
     required this.captionFocusNode,
     required this.focusNode,
     required this.isFocused,
+    required this.isMenuOpen,
     required this.enabled,
     required this.historyShortcutsEnabled,
     required this.onUndo,
@@ -3829,7 +4490,9 @@ class _EditableImageBlockItem extends StatefulWidget {
     required this.onPendingUploadSettled,
     required this.onFocus,
     required this.onDismissFocus,
+    required this.onCloseMenu,
     required this.onImageChanged,
+    required this.onToggleCaptionStyle,
     required this.onCopy,
     required this.onCut,
     required this.onDuplicate,
@@ -3840,10 +4503,11 @@ class _EditableImageBlockItem extends StatefulWidget {
   final ImageBlock block;
   final TextEditingController altController;
   final FocusNode altFocusNode;
-  final TextEditingController captionController;
+  final DRichTextEditingController captionController;
   final FocusNode captionFocusNode;
   final FocusNode focusNode;
   final bool isFocused;
+  final bool isMenuOpen;
   final bool enabled;
   final bool historyShortcutsEnabled;
   final VoidCallback onUndo;
@@ -3854,13 +4518,22 @@ class _EditableImageBlockItem extends StatefulWidget {
   final void Function(String blockId, int taskId) onPendingUploadSettled;
   final VoidCallback onFocus;
   final VoidCallback onDismissFocus;
+  final VoidCallback onCloseMenu;
   final void Function({
     String? src,
     String? alt,
     String? caption,
+    List<InlineTextStyle>? captionActiveStyles,
     bool fromUpload,
   })
   onImageChanged;
+  final void Function(
+    String blockId,
+    InlineTextStyle style,
+    int selectionStart,
+    int selectionEnd,
+  )
+  onToggleCaptionStyle;
   final VoidCallback onCopy;
   final VoidCallback onCut;
   final VoidCallback onDuplicate;
@@ -3874,6 +4547,10 @@ class _EditableImageBlockItem extends StatefulWidget {
 class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
   final LayerLink _layerLink = LayerLink();
   final OverlayPortalController _overlayController = OverlayPortalController();
+  final ValueNotifier<List<InlineTextStyle>?> _pendingCaptionTypingStyles =
+      ValueNotifier<List<InlineTextStyle>?>(null);
+  late String _lastObservedCaptionText;
+  late TextSelection _lastObservedCaptionSelection;
 
   bool _isMenuOpen = false;
   int _uploadCounter = 0;
@@ -3887,16 +4564,22 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
   int? _lastStartedTaskId;
 
   Object get _tapGroupId => 'd-editor-block-group-${widget.block.id}';
+  Object get _menuTapGroupId => 'd-editor-menu-group-${widget.block.id}';
 
   @override
   void initState() {
     super.initState();
+    _lastObservedCaptionText = widget.captionController.text;
+    _lastObservedCaptionSelection = widget.captionController.selection;
+    widget.captionController.addListener(_handleCaptionControllerChanged);
     _scheduleOverlaySync();
     _maybeStartPendingTask();
   }
 
   @override
   void dispose() {
+    widget.captionController.removeListener(_handleCaptionControllerChanged);
+    _pendingCaptionTypingStyles.dispose();
     final pendingTaskId = _activeTaskId;
     _activeTaskId = null;
     if (pendingTaskId != null) {
@@ -3907,11 +4590,78 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
     super.dispose();
   }
 
+  void _handleCaptionControllerChanged() {
+    final nextText = widget.captionController.text;
+    final nextSelection = widget.captionController.selection;
+    if (nextText == _lastObservedCaptionText &&
+        _lastObservedCaptionSelection.isValid &&
+        nextSelection.isValid &&
+        nextSelection != _lastObservedCaptionSelection) {
+      _pendingCaptionTypingStyles.value = null;
+    }
+    _lastObservedCaptionText = nextText;
+    _lastObservedCaptionSelection = nextSelection;
+  }
+
+  void _handleToggleCaptionStyle(InlineTextStyle style) {
+    if (!widget.enabled) {
+      return;
+    }
+    final caption = widget.block.caption ?? '';
+    final selection = widget.captionController.selection;
+    final captionLen = caption.length;
+
+    if (selection.isValid && !selection.isCollapsed) {
+      final rawStart = selection.start < selection.end
+          ? selection.start
+          : selection.end;
+      final rawEnd = selection.start < selection.end
+          ? selection.end
+          : selection.start;
+      final start = rawStart.clamp(0, captionLen);
+      final end = rawEnd.clamp(start, captionLen);
+      if (start < end) {
+        _pendingCaptionTypingStyles.value = null;
+        widget.onToggleCaptionStyle(widget.block.id, style, start, end);
+        widget.captionFocusNode.requestFocus();
+        return;
+      }
+    }
+
+    final caretPos = selection.isValid
+        ? selection.baseOffset.clamp(0, captionLen)
+        : captionLen;
+    final currentBase =
+        _pendingCaptionTypingStyles.value ??
+        getActiveTextStylesAtSelection(
+          caption,
+          widget.block.captionMarks,
+          caretPos,
+          caretPos,
+        );
+    final nextPending = currentBase.contains(style)
+        ? currentBase.where((item) => item != style).toList(growable: false)
+        : sortInlineTextStyles(<InlineTextStyle>[...currentBase, style]);
+    _pendingCaptionTypingStyles.value = nextPending;
+    widget.captionFocusNode.requestFocus();
+  }
+
   @override
   void didUpdateWidget(covariant _EditableImageBlockItem oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.isFocused != widget.isFocused) {
+    if (oldWidget.isFocused != widget.isFocused && !widget.isFocused) {
+      _pendingCaptionTypingStyles.value = null;
+    }
+    if (oldWidget.isMenuOpen != widget.isMenuOpen) {
       _scheduleOverlaySync();
+    }
+    if (!identical(oldWidget.captionController, widget.captionController)) {
+      oldWidget.captionController.removeListener(
+        _handleCaptionControllerChanged,
+      );
+      _lastObservedCaptionText = widget.captionController.text;
+      _lastObservedCaptionSelection = widget.captionController.selection;
+      widget.captionController.addListener(_handleCaptionControllerChanged);
     }
     if (oldWidget.pendingUploadTask?.id != widget.pendingUploadTask?.id) {
       _maybeStartPendingTask();
@@ -3953,9 +4703,9 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
       if (!mounted) {
         return;
       }
-      if (widget.isFocused && !_overlayController.isShowing) {
+      if (widget.isMenuOpen && !_overlayController.isShowing) {
         _overlayController.show();
-      } else if (!widget.isFocused && _overlayController.isShowing) {
+      } else if (!widget.isMenuOpen && _overlayController.isShowing) {
         _overlayController.hide();
       }
     });
@@ -4174,31 +4924,49 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
             offset: const Offset(0, -10),
             child: TapRegion(
               groupId: _tapGroupId,
-              child: _EditorHistoryShortcuts(
-                enabled: widget.historyShortcutsEnabled,
-                onUndo: widget.onUndo,
-                onRedo: widget.onRedo,
-                child: _FloatingImageMenuBar(
-                  blockId: widget.block.id,
-                  altController: widget.altController,
-                  altFocusNode: widget.altFocusNode,
-                  hasImage: hasImage,
-                  isUploading: _isUploading,
-                  canUpload: widget.enabled && hasUploadConfig && !_isUploading,
-                  hasUploadConfig: hasUploadConfig,
-                  enabled: widget.enabled,
-                  onMenuOpenChanged: (isOpen) {
-                    _isMenuOpen = isOpen;
+              child: TapRegion(
+                groupId: _menuTapGroupId,
+                onTapOutside: (_) {
+                  if (!_isMenuOpen && widget.isMenuOpen) {
+                    widget.onCloseMenu();
+                  }
+                },
+                child: CallbackShortcuts(
+                  bindings: <ShortcutActivator, VoidCallback>{
+                    const SingleActivator(LogicalKeyboardKey.escape):
+                        widget.onCloseMenu,
                   },
-                  onUploadPressed: _pickAndUpload,
-                  onAltChanged: (nextAlt) =>
-                      widget.onImageChanged(alt: nextAlt),
-                  onCopy: widget.onCopy,
-                  onCut: () {
-                    _cancelUpload();
-                    widget.onCut();
-                  },
-                  onDuplicate: widget.onDuplicate,
+                  child: _EditorHistoryShortcuts(
+                    enabled: widget.historyShortcutsEnabled,
+                    onUndo: widget.onUndo,
+                    onRedo: widget.onRedo,
+                    child: _FloatingImageMenuBar(
+                      blockId: widget.block.id,
+                      altController: widget.altController,
+                      altFocusNode: widget.altFocusNode,
+                      hasImage: hasImage,
+                      isUploading: _isUploading,
+                      canUpload:
+                          widget.enabled && hasUploadConfig && !_isUploading,
+                      hasUploadConfig: hasUploadConfig,
+                      enabled: widget.enabled,
+                      onMenuOpenChanged: (isOpen) {
+                        _isMenuOpen = isOpen;
+                      },
+                      onUploadPressed: _pickAndUpload,
+                      onAltChanged: (nextAlt) =>
+                          widget.onImageChanged(alt: nextAlt),
+                      onCopy: () {
+                        widget.onCloseMenu();
+                        widget.onCopy();
+                      },
+                      onCut: () {
+                        _cancelUpload();
+                        widget.onCut();
+                      },
+                      onDuplicate: widget.onDuplicate,
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -4365,46 +5133,134 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
                             ),
                           if (widget.isFocused) ...<Widget>[
                             const SizedBox(height: 6),
-                            TextField(
-                              key: ValueKey<String>(
-                                'd-editor-image-caption-${widget.block.id}',
+                            Shortcuts(
+                              shortcuts: const <ShortcutActivator, Intent>{
+                                SingleActivator(
+                                  LogicalKeyboardKey.keyB,
+                                  meta: true,
+                                ): _ToggleInlineStyleIntent(
+                                  InlineTextStyle.bold,
+                                ),
+                                SingleActivator(
+                                  LogicalKeyboardKey.keyB,
+                                  control: true,
+                                ): _ToggleInlineStyleIntent(
+                                  InlineTextStyle.bold,
+                                ),
+                                SingleActivator(
+                                  LogicalKeyboardKey.keyI,
+                                  meta: true,
+                                ): _ToggleInlineStyleIntent(
+                                  InlineTextStyle.italic,
+                                ),
+                                SingleActivator(
+                                  LogicalKeyboardKey.keyI,
+                                  control: true,
+                                ): _ToggleInlineStyleIntent(
+                                  InlineTextStyle.italic,
+                                ),
+                                SingleActivator(
+                                  LogicalKeyboardKey.keyU,
+                                  meta: true,
+                                ): _ToggleInlineStyleIntent(
+                                  InlineTextStyle.underline,
+                                ),
+                                SingleActivator(
+                                  LogicalKeyboardKey.keyU,
+                                  control: true,
+                                ): _ToggleInlineStyleIntent(
+                                  InlineTextStyle.underline,
+                                ),
+                                SingleActivator(
+                                  LogicalKeyboardKey.keyX,
+                                  meta: true,
+                                  shift: true,
+                                ): _ToggleInlineStyleIntent(
+                                  InlineTextStyle.strikethrough,
+                                ),
+                                SingleActivator(
+                                  LogicalKeyboardKey.keyX,
+                                  control: true,
+                                  shift: true,
+                                ): _ToggleInlineStyleIntent(
+                                  InlineTextStyle.strikethrough,
+                                ),
+                              },
+                              child: Actions(
+                                actions: <Type, Action<Intent>>{
+                                  _ToggleInlineStyleIntent:
+                                      CallbackAction<_ToggleInlineStyleIntent>(
+                                        onInvoke: (intent) {
+                                          _handleToggleCaptionStyle(
+                                            intent.style,
+                                          );
+                                          return null;
+                                        },
+                                      ),
+                                },
+                                child: TextField(
+                                  key: ValueKey<String>(
+                                    'd-editor-image-caption-${widget.block.id}',
+                                  ),
+                                  controller: widget.captionController,
+                                  focusNode: widget.captionFocusNode,
+                                  enabled: widget.enabled,
+                                  minLines: 1,
+                                  maxLines: null,
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    height: 1.45,
+                                    color: theme.colorScheme.onSurfaceVariant,
+                                  ),
+                                  decoration: const InputDecoration(
+                                    hintText: 'Add a caption…',
+                                    border: InputBorder.none,
+                                    isDense: true,
+                                    isCollapsed: true,
+                                    contentPadding: EdgeInsets.zero,
+                                  ),
+                                  onChanged: (nextCaption) =>
+                                      widget.onImageChanged(
+                                        caption: nextCaption,
+                                        captionActiveStyles:
+                                            _pendingCaptionTypingStyles.value,
+                                      ),
+                                ),
                               ),
-                              controller: widget.captionController,
-                              focusNode: widget.captionFocusNode,
-                              enabled: widget.enabled,
-                              minLines: 1,
-                              maxLines: null,
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                fontSize: 14,
-                                height: 1.45,
-                                color: theme.colorScheme.onSurfaceVariant,
-                              ),
-                              decoration: const InputDecoration(
-                                hintText: 'Add a caption…',
-                                border: InputBorder.none,
-                                isDense: true,
-                                isCollapsed: true,
-                                contentPadding: EdgeInsets.zero,
-                              ),
-                              onChanged: (nextCaption) =>
-                                  widget.onImageChanged(caption: nextCaption),
                             ),
                           ] else if (widget.block.caption != null &&
                               widget.block.caption!.isNotEmpty) ...<Widget>[
                             const SizedBox(height: 6),
-                            Text(
-                              widget.block.caption!,
-                              key: ValueKey<String>(
-                                'd-editor-image-caption-text-${widget.block.id}',
+                            if (widget.block.captionMarks.isEmpty)
+                              Text(
+                                widget.block.caption!,
+                                key: ValueKey<String>(
+                                  'd-editor-image-caption-text-${widget.block.id}',
+                                ),
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  height: 1.45,
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                ),
+                              )
+                            else
+                              Text.rich(
+                                buildFormattedTextSpan(
+                                  widget.block.caption!,
+                                  widget.block.captionMarks,
+                                  baseStyle: TextStyle(
+                                    fontSize: 14,
+                                    height: 1.45,
+                                    color: theme.colorScheme.onSurfaceVariant,
+                                  ),
+                                ),
+                                key: ValueKey<String>(
+                                  'd-editor-image-caption-text-${widget.block.id}',
+                                ),
+                                textAlign: TextAlign.center,
                               ),
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                fontSize: 14,
-                                height: 1.45,
-                                color: theme.colorScheme.onSurfaceVariant,
-                              ),
-                            ),
                           ],
                           if (_errorMessage != null) ...<Widget>[
                             const SizedBox(height: 8),
@@ -4559,6 +5415,99 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
   }
 }
 
+class _FloatingSelectionFormatBar extends StatelessWidget {
+  const _FloatingSelectionFormatBar({
+    required this.blockId,
+    required this.enabled,
+    required this.activeStyles,
+    required this.onToggleStyle,
+  });
+
+  final String blockId;
+  final bool enabled;
+  final List<InlineTextStyle> activeStyles;
+  final ValueChanged<InlineTextStyle> onToggleStyle;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+
+    return Focus(
+      canRequestFocus: false,
+      descendantsAreFocusable: false,
+      child: Material(
+        key: ValueKey<String>('d-editor-selection-menu-$blockId'),
+        elevation: 6,
+        color: theme.colorScheme.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(8),
+          side: BorderSide(color: theme.colorScheme.outlineVariant),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              _InlineFormatButton(
+                key: ValueKey<String>('d-editor-format-bold-$blockId'),
+                label: 'B',
+                semanticLabel: 'Bold',
+                tooltip: 'Bold (Cmd/Ctrl+B)',
+                isActive: activeStyles.contains(InlineTextStyle.bold),
+                enabled: enabled,
+                textStyle: const TextStyle(fontWeight: FontWeight.w700),
+                onPressed: () => onToggleStyle(InlineTextStyle.bold),
+              ),
+              const SizedBox(width: 2),
+              _InlineFormatButton(
+                key: ValueKey<String>('d-editor-format-italic-$blockId'),
+                label: 'I',
+                semanticLabel: 'Italic',
+                tooltip: 'Italic (Cmd/Ctrl+I)',
+                isActive: activeStyles.contains(InlineTextStyle.italic),
+                enabled: enabled,
+                textStyle: const TextStyle(
+                  fontStyle: FontStyle.italic,
+                  fontWeight: FontWeight.w600,
+                ),
+                onPressed: () => onToggleStyle(InlineTextStyle.italic),
+              ),
+              const SizedBox(width: 2),
+              _InlineFormatButton(
+                key: ValueKey<String>('d-editor-format-underline-$blockId'),
+                label: 'U',
+                semanticLabel: 'Underline',
+                tooltip: 'Underline (Cmd/Ctrl+U)',
+                isActive: activeStyles.contains(InlineTextStyle.underline),
+                enabled: enabled,
+                textStyle: const TextStyle(
+                  decoration: TextDecoration.underline,
+                  fontWeight: FontWeight.w600,
+                ),
+                onPressed: () => onToggleStyle(InlineTextStyle.underline),
+              ),
+              const SizedBox(width: 2),
+              _InlineFormatButton(
+                key: ValueKey<String>('d-editor-format-strikethrough-$blockId'),
+                label: 'S',
+                semanticLabel: 'Strikethrough',
+                tooltip: 'Strikethrough (Cmd/Ctrl+Shift+X)',
+                isActive: activeStyles.contains(InlineTextStyle.strikethrough),
+                enabled: enabled,
+                textStyle: const TextStyle(
+                  decoration: TextDecoration.lineThrough,
+                  fontWeight: FontWeight.w600,
+                ),
+                onPressed: () => onToggleStyle(InlineTextStyle.strikethrough),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _FloatingTextMenuBar extends StatelessWidget {
   const _FloatingTextMenuBar({
     required this.blockId,
@@ -4648,6 +5597,68 @@ class _FloatingTextMenuBar extends StatelessWidget {
               onDuplicate: onDuplicate,
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _InlineFormatButton extends StatelessWidget {
+  const _InlineFormatButton({
+    required this.label,
+    required this.semanticLabel,
+    required this.tooltip,
+    required this.isActive,
+    required this.enabled,
+    required this.textStyle,
+    required this.onPressed,
+    super.key,
+  });
+
+  final String label;
+  final String semanticLabel;
+  final String tooltip;
+  final bool isActive;
+  final bool enabled;
+  final TextStyle textStyle;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final bgColor = isActive
+        ? theme.colorScheme.onSurface
+        : const Color(0x00000000);
+    final fgColor = !enabled
+        ? theme.colorScheme.onSurface.withValues(alpha: 0.38)
+        : isActive
+        ? theme.colorScheme.surface
+        : theme.colorScheme.onSurfaceVariant;
+
+    return Semantics(
+      button: true,
+      toggled: isActive,
+      label: semanticLabel,
+      child: Tooltip(
+        message: tooltip,
+        child: Material(
+          color: bgColor,
+          borderRadius: BorderRadius.circular(6),
+          child: InkWell(
+            canRequestFocus: false,
+            borderRadius: BorderRadius.circular(6),
+            onTap: enabled ? onPressed : null,
+            child: SizedBox(
+              width: 28,
+              height: 28,
+              child: Center(
+                child: Text(
+                  label,
+                  style: textStyle.copyWith(fontSize: 13, color: fgColor),
+                ),
+              ),
+            ),
+          ),
         ),
       ),
     );

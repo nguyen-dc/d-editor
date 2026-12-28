@@ -8,7 +8,9 @@ import {
   moveBlock,
 } from '../../src/core/index.js';
 import {
+  DRAG_START_THRESHOLD_PX,
   computeInsertionIndexFromMidpoints,
+  hasExceededDragThreshold,
   resolveDropTargetIndex,
 } from '../../src/ui/dragReorder.js';
 
@@ -72,5 +74,15 @@ describe('drag-and-drop reorder helpers', () => {
       'blk_002',
       'blk_004',
     ]);
+  });
+
+  it('distinguishes click/tap from drag using the movement threshold', () => {
+    expect(DRAG_START_THRESHOLD_PX).toBe(6);
+    expect(hasExceededDragThreshold(100, 100, 100, 100)).toBe(false);
+    expect(hasExceededDragThreshold(100, 100, 103, 104)).toBe(false); // 5px < 6px
+    expect(hasExceededDragThreshold(100, 100, 100, 105.9)).toBe(false);
+    expect(hasExceededDragThreshold(100, 100, 100, 106)).toBe(true);
+    expect(hasExceededDragThreshold(100, 100, 106, 100)).toBe(true);
+    expect(hasExceededDragThreshold(100, 100, 104, 105)).toBe(true); // ~6.4px >= 6px
   });
 });

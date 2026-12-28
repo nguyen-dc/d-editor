@@ -13,6 +13,22 @@
           "caption": "Morning light"
         }
       ]
+    },
+    {
+      "name": "formatted-text-inline-marks",
+      "blocks": [
+        {
+          "id": "blk_001",
+          "type": "text",
+          "text": "Bold italic underline strike\nnext line",
+          "marks": [
+            { "start": 0, "end": 4, "styles": ["bold"] },
+            { "start": 5, "end": 11, "styles": ["bold", "italic"] },
+            { "start": 12, "end": 21, "styles": ["underline"] },
+            { "start": 22, "end": 33, "styles": ["strikethrough"] }
+          ]
+        }
+      ]
     }
   ],
   "plainTextCases": [
@@ -62,6 +78,18 @@
       "allowDataUriImageUpload": false,
       "allowRemoteImageImport": false,
       "html": "<table><tr><th>Item</th><th>Status</th></tr><tr><td>Phase 1</td><td>Done</td></tr><tr><td>Phase 2</td><td>Active</td></tr></table><ol start=\"2\"><li>Step two<ul><li>Sub detail</li></ul></li><li>Step three</li></ol>"
+    },
+    {
+      "name": "rich-inline-marks-tags-and-css",
+      "allowDataUriImageUpload": false,
+      "allowRemoteImageImport": false,
+      "html": "<h2><strong>Bold Heading Stays Plain</strong></h2><p>Mix <strong>bold</strong>, <em>italic</em>, <u>under</u>, <s>struck</s>, and <span style=\"font-weight:700;font-style:italic;text-decoration:underline line-through;\">all four</span> plus <b style=\"font-weight:normal;\">unbolded</b>.</p>"
+    },
+    {
+      "name": "formatted-image-figcaption",
+      "allowDataUriImageUpload": true,
+      "allowRemoteImageImport": false,
+      "html": "<figure><img src=\"data:image/png;base64,iVBORw0KGgo=\" alt=\"Chart\"><figcaption><strong>Q4</strong> <em>revenue</em> summary</figcaption></figure>"
     }
   ]
 }

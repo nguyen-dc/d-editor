@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "doc_invalid_mark_negative_start",
+  "blocks": [
+    {
+      "id": "blk_001",
+      "type": "text",
+      "text": "Hello",
+      "marks": [
+        { "start": -1, "end": 3, "styles": ["bold"] }
+      ]
+    }
+  ]
+}

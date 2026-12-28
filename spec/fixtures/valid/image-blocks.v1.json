@@ -18,7 +18,11 @@
       "type": "image",
       "src": "https://picsum.photos/id/1018/900/500",
       "alt": "Mountain ridge overlooking a calm alpine lake",
-      "caption": "Morning light over the alpine ridge."
+      "caption": "Morning light over the alpine ridge.",
+      "captionMarks": [
+        { "start": 0, "end": 13, "styles": ["bold"] },
+        { "start": 23, "end": 35, "styles": ["italic"] }
+      ]
     },
     {
       "id": "blk_004",

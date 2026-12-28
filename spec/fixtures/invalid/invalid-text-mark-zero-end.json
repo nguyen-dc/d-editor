@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "doc_invalid_mark_zero_end",
+  "blocks": [
+    {
+      "id": "blk_001",
+      "type": "text",
+      "text": "Hello",
+      "marks": [
+        { "start": 0, "end": 0, "styles": ["italic"] }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "doc_invalid_image_caption_mark_style",
+  "blocks": [
+    {
+      "id": "blk_001",
+      "type": "image",
+      "src": "https://cdn.example.com/photo.png",
+      "alt": "Photo",
+      "caption": "Caption text",
+      "captionMarks": [
+        { "start": 0, "end": 7, "styles": ["highlight"] }
+      ]
+    }
+  ]
+}

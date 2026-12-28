@@ -76,7 +76,8 @@ describe('DEditor (edit mode) SSR safety', () => {
       '[data-d-editor-block-wrapper]:has([data-d-editor-drag-handle]:focus-visible)',
     );
     expect(html).toContain('data-d-editor-drag-dots=""');
-    expect(html).toContain('aria-label="Drag to reorder Heading 1"');
+    expect(html).toContain('aria-label="Toggle Heading 1 menu or drag to reorder"');
+    expect(html).toContain('aria-expanded="false"');
     expect(html).toContain('data-d-editor-remove="blk_001"');
     expect(html).toContain('data-d-editor-remove="blk_004"');
     expect(html).toContain('data-d-editor-remove-icon=""');
@@ -85,7 +86,16 @@ describe('DEditor (edit mode) SSR safety', () => {
       '[data-d-editor] [data-d-editor-block-wrapper]:hover [data-d-editor-drag-handle]:not(:disabled)',
     );
     expect(html).toContain(
+      '[data-d-editor] [data-d-editor-block-wrapper][data-d-editor-block-focused="true"] [data-d-editor-drag-handle]:not(:disabled)',
+    );
+    expect(html).toContain(
+      '[data-d-editor] [data-d-editor-block-wrapper][data-d-editor-block-menu-open="true"] [data-d-editor-drag-handle]:not(:disabled)',
+    );
+    expect(html).toContain(
       '[data-d-editor] [data-d-editor-block-wrapper]:hover [data-d-editor-remove]:not(:disabled)',
+    );
+    expect(html).toContain(
+      '[data-d-editor] [data-d-editor-drag-handle]:not(:disabled):is(:active, [data-d-editor-drag-pressed="true"])',
     );
     expect(html).toContain('touch-action: none');
     expect(html).toContain('-webkit-user-select: none');
@@ -128,7 +138,7 @@ describe('DEditor (edit mode) SSR safety', () => {
     expect(html).toContain('data-block-type="image"');
     expect(html).toContain('data-d-editor-drag-handle="blk_img_1"');
     expect(html).toContain('data-d-editor-drag-handle="blk_img_2"');
-    expect(html).toContain('aria-label="Drag to reorder Image"');
+    expect(html).toContain('aria-label="Toggle Image menu or drag to reorder"');
     expect(html).toContain('data-d-editor-remove="blk_img_1"');
     expect(html).toContain('data-d-editor-remove="blk_img_2"');
     expect(html).toContain('aria-label="Remove Image"');
@@ -444,5 +454,75 @@ describe('DEditorViewer (read-only mode) SSR safety', () => {
 
     const disabledHtml = renderToString(<DEditor document={doc} />);
     expect(disabledHtml).not.toContain('tabindex="-1"');
+  });
+
+  it('renders formatted Plain text blocks cleanly in SSR for both DEditor and DEditorViewer', () => {
+    expect(typeof globalThis.window).toBe('undefined');
+    let doc = createEmptyDocument('doc_ssr_formatted');
+    doc = insertBlock(
+      doc,
+      createTextBlock('blk_fmt', 'Bold Italic Under Struck All', [
+        { start: 0, end: 4, styles: ['bold'] },
+        { start: 5, end: 11, styles: ['italic'] },
+        { start: 12, end: 17, styles: ['underline'] },
+        { start: 18, end: 24, styles: ['strikethrough'] },
+        {
+          start: 25,
+          end: 28,
+          styles: ['bold', 'italic', 'underline', 'strikethrough'],
+        },
+      ]),
+    );
+
+    const editHtml = renderToString(<DEditor document={doc} onChange={() => {}} />);
+    expect(editHtml).toContain('data-d-editor-rich-input=""');
+    expect(editHtml).toContain('role="textbox"');
+    expect(editHtml).toContain('<strong>Bold</strong>');
+    expect(editHtml).toContain('<em>Italic</em>');
+    expect(editHtml).toContain('<u>Under</u>');
+    expect(editHtml).toContain('<s>Struck</s>');
+    expect(editHtml).toContain('<strong><em><u><s>All</s></u></em></strong>');
+    // Unfocused: formatting buttons & selection menu stay hidden
+    expect(editHtml).not.toContain('data-d-editor-selection-menu=');
+    expect(editHtml).not.toContain('data-d-editor-format-bold=');
+
+    const viewerHtml = renderToString(<DEditorViewer document={doc} />);
+    expect(viewerHtml).toContain('<strong>Bold</strong>');
+    expect(viewerHtml).toContain('<em>Italic</em>');
+    expect(viewerHtml).toContain('<u>Under</u>');
+    expect(viewerHtml).toContain('<s>Struck</s>');
+    expect(viewerHtml).toContain('<strong><em><u><s>All</s></u></em></strong>');
+    // Strictly read-only: zero interactive controls
+    expect(viewerHtml).not.toContain('<textarea');
+    expect(viewerHtml).not.toContain('<button');
+    expect(viewerHtml).not.toContain('<input');
+    expect(viewerHtml).not.toContain('contenteditable');
+  });
+
+  it('renders formatted image captions cleanly in SSR for both DEditor and DEditorViewer', () => {
+    const doc = insertBlock(
+      createEmptyDocument('doc_ssr_img_cap'),
+      createImageBlock(
+        'blk_img_fmt',
+        'https://cdn.example.com/pic.png',
+        'Peak',
+        'Bold & Italic',
+        [
+          { start: 0, end: 4, styles: ['bold'] },
+          { start: 7, end: 13, styles: ['italic', 'underline'] },
+        ],
+      ),
+    );
+
+    const editHtml = renderToString(<DEditor document={doc} onChange={() => {}} />);
+    expect(editHtml).toContain('data-d-editor-image-caption-text="blk_img_fmt"');
+    expect(editHtml).toContain('<strong>Bold</strong>');
+    expect(editHtml).toContain('<em><u>Italic</u></em>');
+
+    const viewerHtml = renderToString(<DEditorViewer document={doc} />);
+    expect(viewerHtml).toContain('data-d-editor-viewer-image-caption="blk_img_fmt"');
+    expect(viewerHtml).toContain('<strong>Bold</strong>');
+    expect(viewerHtml).toContain('<em><u>Italic</u></em>');
+    expect(viewerHtml).not.toContain('contenteditable');
   });
 });

@@ -15,6 +15,7 @@ import {
   isSafeImageSrc,
   tryDecodeHeicSrcToObjectUrl,
 } from './imageUpload.js';
+import { renderReadOnlySegments } from './richTextDom.js';
 import { TEXT_BLOCK_VARIANT_META } from './textBlockMeta.js';
 
 export interface DEditorViewerProps {
@@ -164,7 +165,7 @@ function renderReadOnlyBlock(
               wordBreak: 'break-word',
             }}
           >
-            {block.caption}
+            {renderReadOnlySegments(block.caption, block.captionMarks)}
           </figcaption>
         ) : null}
       </figure>
@@ -220,7 +221,7 @@ function renderReadOnlyBlock(
           data-block-type="text"
           style={baseStyle}
         >
-          {block.text}
+          {renderReadOnlySegments(block.text, block.marks)}
         </p>
       );
   }

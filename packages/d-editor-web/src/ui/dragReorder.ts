@@ -3,6 +3,23 @@
  * SSR-safe with zero DOM or framework dependencies.
  */
 
+export const DRAG_START_THRESHOLD_PX = 6;
+
+/**
+ * Returns `true` once pointer movement from `(startX, startY)` reaches or
+ * exceeds `thresholdPx` in Euclidean distance, distinguishing a drag from a
+ * click/tap on the 6-dot handle button.
+ */
+export function hasExceededDragThreshold(
+  startX: number,
+  startY: number,
+  currentX: number,
+  currentY: number,
+  thresholdPx: number = DRAG_START_THRESHOLD_PX,
+): boolean {
+  return Math.hypot(currentX - startX, currentY - startY) >= thresholdPx;
+}
+
 /**
  * Given the pointer Y coordinate in container space and each item's vertical
  * layout midpoint, returns the insertion slot index in `[0, midpoints.length]`.

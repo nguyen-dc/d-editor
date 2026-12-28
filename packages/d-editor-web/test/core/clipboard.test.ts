@@ -129,7 +129,12 @@ describe('d-editor-web core clipboard codec and parsers', () => {
     expect(docsRes.fromEditorFragment).toBe(false);
     expect(docsRes.blocks).toEqual([
       { id: 'paste_1', type: 'heading', level: 1, text: 'Title' },
-      { id: 'paste_2', type: 'text', text: 'Hello world \u2014 ok' },
+      {
+        id: 'paste_2',
+        type: 'text',
+        text: 'Hello world \u2014 ok',
+        marks: [{ start: 6, end: 11, styles: ['bold'] }],
+      },
       { id: 'paste_3', type: 'text', text: '\u2022 First\n\u2022 Second' },
     ]);
 
@@ -228,5 +233,42 @@ describe('d-editor-web core clipboard codec and parsers', () => {
     expect(parsed.blocks).toEqual(blocks);
     expect(parsed.pendingImages).toEqual([]);
     expect(parsed.skippedImageCount).toBe(0);
+  });
+
+  it('exports and imports bold, italic, underline, and strikethrough inline HTML marks', () => {
+    const formatted = createTextBlock('blk_fmt', 'Bold italic under struck', [
+      { start: 0, end: 4, styles: ['bold'] },
+      { start: 5, end: 11, styles: ['bold', 'italic'] },
+      { start: 12, end: 17, styles: ['underline'] },
+      { start: 18, end: 24, styles: ['strikethrough'] },
+    ]);
+    const html = blocksToHtml([formatted]);
+    expect(html).toContain(
+      '<p><strong>Bold</strong> <strong><em>italic</em></strong> <u>under</u> <s>struck</s></p>',
+    );
+
+    const parsedExternal = parseHtmlToBlocks(
+      '<h1><strong>Heading Stays Plain</strong></h1><p><strong>B</strong> <em>I</em> <u>U</u> <del>S</del> <span style="font-weight:700;font-style:italic;text-decoration:underline line-through;">ALL</span> <b style="font-weight:normal;">Plain</b></p>',
+    );
+    expect(parsedExternal.hasStructuredHtml).toBe(true);
+    expect(parsedExternal.blocks).toEqual([
+      { id: 'paste_1', type: 'heading', level: 1, text: 'Heading Stays Plain' },
+      {
+        id: 'paste_2',
+        type: 'text',
+        text: 'B I U S ALL Plain',
+        marks: [
+          { start: 0, end: 1, styles: ['bold'] },
+          { start: 2, end: 3, styles: ['italic'] },
+          { start: 4, end: 5, styles: ['underline'] },
+          { start: 6, end: 7, styles: ['strikethrough'] },
+          {
+            start: 8,
+            end: 11,
+            styles: ['bold', 'italic', 'underline', 'strikethrough'],
+          },
+        ],
+      },
+    ]);
   });
 });

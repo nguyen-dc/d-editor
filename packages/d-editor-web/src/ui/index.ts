@@ -36,3 +36,16 @@ export {
   type ImageUploadHandler,
   type ImageUploadResult,
 } from './imageUpload.js';
+export {
+  extractPlainTextFromEditable,
+  getDomSelectionAnchorRect,
+  getDomSelectionOffsets,
+  renderMarksToEditableHtml,
+  renderReadOnlySegments,
+  resolveInlineFormatBeforeInput,
+  resolveInlineFormatShortcut,
+  setDomSelectionOffsets,
+  type DomSelectionOffsets,
+  type InlineFormatShortcutEventLike,
+  type SelectionAnchorRect,
+} from './richTextDom.js';
