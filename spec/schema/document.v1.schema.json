@@ -61,9 +61,41 @@
         }
       }
     },
+    "inlineTextStyle": {
+      "type": "string",
+      "enum": ["bold", "italic", "underline", "strikethrough"],
+      "description": "Supported inline text formatting styles for plain text blocks."
+    },
+    "textMark": {
+      "type": "object",
+      "description": "Formatted UTF-16 code-unit range [start, end) within a plain text block.",
+      "required": ["start", "end", "styles"],
+      "additionalProperties": false,
+      "properties": {
+        "start": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Inclusive UTF-16 start offset within the block text."
+        },
+        "end": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Exclusive UTF-16 end offset within the block text (must be greater than start and <= text length)."
+        },
+        "styles": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "description": "Canonical ordered list of inline formatting styles applied to [start, end).",
+          "items": {
+            "$ref": "#/$defs/inlineTextStyle"
+          }
+        }
+      }
+    },
     "textBlock": {
       "type": "object",
-      "description": "Plain text paragraph block.",
+      "description": "Plain text paragraph block with optional inline formatting marks.",
       "required": ["id", "type", "text"],
       "additionalProperties": false,
       "properties": {
@@ -80,6 +112,13 @@
         "text": {
           "type": "string",
           "description": "Plain text content (may include line breaks)."
+        },
+        "marks": {
+          "type": "array",
+          "description": "Optional normalized inline formatting ranges over text (omitted in canonical JSON when empty).",
+          "items": {
+            "$ref": "#/$defs/textMark"
+          }
         }
       }
     },

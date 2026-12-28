@@ -9,6 +9,12 @@ import {
   type EditorBlock,
   type HeadingLevel,
 } from './document.js';
+import {
+  normalizeTextMarks,
+  splitTextWithMarks,
+  type InlineTextStyle,
+  type TextMark,
+} from './marks.js';
 
 export const CLIPBOARD_FRAGMENT_VERSION = 1 as const;
 export const D_EDITOR_CLIPBOARD_MIME = 'application/x-d-editor-blocks+json' as const;
@@ -253,6 +259,34 @@ export function tryDeserializeClipboardFragment(
   }
 }
 
+export function renderInlineMarksHtml(
+  text: string,
+  marks?: readonly TextMark[],
+): string {
+  if (text.length === 0) {
+    return '';
+  }
+  const segments = splitTextWithMarks(text, marks);
+  return segments
+    .map((segment) => {
+      let html = escapeHtml(segment.text).replace(/\n/g, '<br>');
+      if (segment.styles.includes('strikethrough')) {
+        html = `<s>${html}</s>`;
+      }
+      if (segment.styles.includes('underline')) {
+        html = `<u>${html}</u>`;
+      }
+      if (segment.styles.includes('italic')) {
+        html = `<em>${html}</em>`;
+      }
+      if (segment.styles.includes('bold')) {
+        html = `<strong>${html}</strong>`;
+      }
+      return html;
+    })
+    .join('');
+}
+
 export function blocksToHtml(blocks: readonly EditorBlock[]): string {
   const fragment = createClipboardFragment(blocks);
   const serialized = serializeClipboardFragment(fragment);
@@ -264,7 +298,7 @@ export function blocksToHtml(blocks: readonly EditorBlock[]): string {
         return `<${tag}>${htmlText}</${tag}>`;
       }
       case 'text': {
-        const htmlText = escapeHtml(block.text).replace(/\n/g, '<br>');
+        const htmlText = renderInlineMarksHtml(block.text, block.marks);
         return `<p>${htmlText}</p>`;
       }
       case 'image': {
@@ -818,6 +852,294 @@ function normalizeHtmlInlineText(
   return sliced.join('\n');
 }
 
+interface HtmlStyleState {
+  readonly bold: boolean;
+  readonly italic: boolean;
+  readonly underline: boolean;
+  readonly strikethrough: boolean;
+}
+
+const EMPTY_HTML_STYLE_STATE: HtmlStyleState = Object.freeze({
+  bold: false,
+  italic: false,
+  underline: false,
+  strikethrough: false,
+});
+
+interface StyledHtmlRun {
+  readonly text: string;
+  readonly styles: readonly InlineTextStyle[];
+}
+
+function htmlStyleStateToList(state: HtmlStyleState): readonly InlineTextStyle[] {
+  if (!state.bold && !state.italic && !state.underline && !state.strikethrough) {
+    return Object.freeze([]);
+  }
+  const styles: InlineTextStyle[] = [];
+  if (state.bold) {
+    styles.push('bold');
+  }
+  if (state.italic) {
+    styles.push('italic');
+  }
+  if (state.underline) {
+    styles.push('underline');
+  }
+  if (state.strikethrough) {
+    styles.push('strikethrough');
+  }
+  return Object.freeze(styles);
+}
+
+function computeNextHtmlStyleState(
+  parent: HtmlStyleState,
+  tag: string,
+  attrs: Record<string, string>,
+): HtmlStyleState {
+  let bold = parent.bold;
+  let italic = parent.italic;
+  let underline = parent.underline;
+  let strikethrough = parent.strikethrough;
+
+  switch (tag) {
+    case 'b':
+    case 'strong':
+      bold = true;
+      break;
+    case 'i':
+    case 'em':
+      italic = true;
+      break;
+    case 'u':
+    case 'ins':
+      underline = true;
+      break;
+    case 's':
+    case 'del':
+    case 'strike':
+      strikethrough = true;
+      break;
+    default:
+      break;
+  }
+
+  const rawStyle = attrs['style'];
+  if (rawStyle !== undefined && rawStyle.length > 0) {
+    for (const declaration of rawStyle.split(';')) {
+      const colonIdx = declaration.indexOf(':');
+      if (colonIdx === -1) {
+        continue;
+      }
+      const prop = declaration.slice(0, colonIdx).trim().toLowerCase();
+      const rawVal = declaration
+        .slice(colonIdx + 1)
+        .replace(/!important\b/gi, '')
+        .trim()
+        .toLowerCase();
+      if (rawVal.length === 0) {
+        continue;
+      }
+
+      if (prop === 'font-weight') {
+        if (rawVal === 'bold' || rawVal === 'bolder') {
+          bold = true;
+        } else if (rawVal === 'normal' || rawVal === 'lighter') {
+          bold = false;
+        } else {
+          const weight = Number.parseInt(rawVal, 10);
+          if (!Number.isNaN(weight)) {
+            if (weight >= 600) {
+              bold = true;
+            } else if (weight > 0 && weight <= 500) {
+              bold = false;
+            }
+          }
+        }
+      } else if (prop === 'font-style') {
+        if (rawVal === 'italic' || rawVal === 'oblique' || rawVal.startsWith('oblique ')) {
+          italic = true;
+        } else if (rawVal === 'normal') {
+          italic = false;
+        }
+      } else if (prop === 'text-decoration' || prop === 'text-decoration-line') {
+        const tokens = rawVal.split(/\s+/);
+        if (tokens.includes('none')) {
+          underline = false;
+          strikethrough = false;
+        } else {
+          if (tokens.includes('underline')) {
+            underline = true;
+          }
+          if (tokens.includes('line-through')) {
+            strikethrough = true;
+          }
+        }
+      }
+    }
+  }
+
+  return Object.freeze({ bold, italic, underline, strikethrough });
+}
+
+function isCollapsibleInlineSpace(ch: string): boolean {
+  return ch === ' ' || ch === '\t' || ch === '\f' || ch === '\v';
+}
+
+function normalizeHtmlInlineRuns(
+  runs: readonly StyledHtmlRun[],
+  preformatted: boolean,
+): { readonly text: string; readonly marks: readonly TextMark[] } {
+  if (runs.length === 0) {
+    return { text: '', marks: Object.freeze([]) };
+  }
+
+  const chars: string[] = [];
+  const charStyles: Array<readonly InlineTextStyle[]> = [];
+
+  for (const run of runs) {
+    for (let i = 0; i < run.text.length; i += 1) {
+      const ch = run.text[i]!;
+      chars.push(ch === '\u00A0' ? ' ' : ch);
+      charStyles.push(run.styles);
+    }
+  }
+
+  if (chars.length === 0) {
+    return { text: '', marks: Object.freeze([]) };
+  }
+
+  const buildResultFromSlice = (
+    outChars: string[],
+    outStyles: Array<readonly InlineTextStyle[]>,
+  ): { readonly text: string; readonly marks: readonly TextMark[] } => {
+    const text = outChars.join('');
+    const rawMarks: TextMark[] = [];
+    for (let i = 0; i < outStyles.length; i += 1) {
+      const styles = outStyles[i]!;
+      if (styles.length > 0) {
+        rawMarks.push({ start: i, end: i + 1, styles });
+      }
+    }
+    return {
+      text,
+      marks: normalizeTextMarks(text.length, rawMarks),
+    };
+  };
+
+  if (preformatted) {
+    let start = 0;
+    while (start < chars.length && chars[start] === '\n') {
+      start += 1;
+    }
+    let end = chars.length;
+    while (end > start && chars[end - 1] === '\n') {
+      end -= 1;
+    }
+    const slicedChars = chars.slice(start, end);
+    if (slicedChars.join('').trim().length === 0) {
+      return { text: '', marks: Object.freeze([]) };
+    }
+    return buildResultFromSlice(slicedChars, charStyles.slice(start, end));
+  }
+
+  interface NormalizedLine {
+    readonly chars: string[];
+    readonly styles: Array<readonly InlineTextStyle[]>;
+    readonly newlineStyle: readonly InlineTextStyle[];
+  }
+
+  const lines: NormalizedLine[] = [];
+  let lineChars: string[] = [];
+  let lineStyles: Array<readonly InlineTextStyle[]> = [];
+
+  const finalizeLine = (newlineStyle: readonly InlineTextStyle[]): void => {
+    const collapsedChars: string[] = [];
+    const collapsedStyles: Array<readonly InlineTextStyle[]> = [];
+    let inSpace = false;
+
+    for (let i = 0; i < lineChars.length; i += 1) {
+      const ch = lineChars[i]!;
+      const st = lineStyles[i]!;
+      if (isCollapsibleInlineSpace(ch)) {
+        if (!inSpace) {
+          collapsedChars.push(' ');
+          collapsedStyles.push(st);
+          inSpace = true;
+        }
+      } else {
+        collapsedChars.push(ch);
+        collapsedStyles.push(st);
+        inSpace = false;
+      }
+    }
+
+    let trimStart = 0;
+    while (
+      trimStart < collapsedChars.length &&
+      collapsedChars[trimStart] === ' '
+    ) {
+      trimStart += 1;
+    }
+    let trimEnd = collapsedChars.length;
+    while (trimEnd > trimStart && collapsedChars[trimEnd - 1] === ' ') {
+      trimEnd -= 1;
+    }
+
+    lines.push({
+      chars: collapsedChars.slice(trimStart, trimEnd),
+      styles: collapsedStyles.slice(trimStart, trimEnd),
+      newlineStyle,
+    });
+    lineChars = [];
+    lineStyles = [];
+  };
+
+  for (let i = 0; i < chars.length; i += 1) {
+    const ch = chars[i]!;
+    if (ch === '\n') {
+      finalizeLine(charStyles[i]!);
+    } else {
+      lineChars.push(ch);
+      lineStyles.push(charStyles[i]!);
+    }
+  }
+  finalizeLine(Object.freeze([]));
+
+  let firstNonEmpty = 0;
+  while (
+    firstNonEmpty < lines.length &&
+    lines[firstNonEmpty]!.chars.length === 0
+  ) {
+    firstNonEmpty += 1;
+  }
+  let lastNonEmpty = lines.length - 1;
+  while (
+    lastNonEmpty >= firstNonEmpty &&
+    lines[lastNonEmpty]!.chars.length === 0
+  ) {
+    lastNonEmpty -= 1;
+  }
+  if (firstNonEmpty > lastNonEmpty) {
+    return { text: '', marks: Object.freeze([]) };
+  }
+
+  const outChars: string[] = [];
+  const outStyles: Array<readonly InlineTextStyle[]> = [];
+  for (let i = firstNonEmpty; i <= lastNonEmpty; i += 1) {
+    const line = lines[i]!;
+    if (i > firstNonEmpty) {
+      outChars.push('\n');
+      outStyles.push(lines[i - 1]!.newlineStyle);
+    }
+    for (let j = 0; j < line.chars.length; j += 1) {
+      outChars.push(line.chars[j]!);
+      outStyles.push(line.styles[j]!);
+    }
+  }
+
+  return buildResultFromSlice(outChars, outStyles);
+}
+
 export function parseHtmlToBlocks(
   rawHtml: string,
   options?: ParseHtmlOptions,
@@ -867,11 +1189,20 @@ export function parseHtmlToBlocks(
   let hasStructuredHtml = false;
 
   const hiddenStack: string[] = [];
+  const styleStack: Array<{ readonly tag: string; readonly state: HtmlStyleState }> = [];
   let preDepth = 0;
   let activeHeadingLevel: HeadingLevel | null = null;
   let headingBuffer = '';
-  let inlineBuffer = '';
+  let inlineRuns: StyledHtmlRun[] = [];
   let inlinePreformatted = false;
+
+  const currentStyleState = (): HtmlStyleState =>
+    styleStack.length > 0
+      ? styleStack[styleStack.length - 1]!.state
+      : EMPTY_HTML_STYLE_STATE;
+
+  const currentInlineStyles = (): readonly InlineTextStyle[] =>
+    htmlStyleStateToList(currentStyleState());
 
   const listStack: Array<{ ordered: boolean; counter: number }> = [];
   let listLines: string[] = [];
@@ -896,11 +1227,14 @@ export function parseHtmlToBlocks(
   let inFigcaption = false;
   let figcaptionBuffer = '';
 
-  const pushTextBlock = (text: string): void => {
+  const pushTextBlock = (text: string, marks?: readonly TextMark[]): void => {
     if (text.length === 0) {
       return;
     }
-    allBlocks.push(createTextBlock(`paste_${allBlocks.length + 1}`, text));
+    if (marks && marks.length > 0) {
+      hasStructuredHtml = true;
+    }
+    allBlocks.push(createTextBlock(`paste_${allBlocks.length + 1}`, text, marks));
   };
 
   const pushHeadingBlock = (level: HeadingLevel, text: string): void => {
@@ -939,14 +1273,10 @@ export function parseHtmlToBlocks(
   };
 
   const flushInlineBuffer = (): void => {
-    const text = normalizeHtmlInlineText(
-      inlineBuffer,
-      inlinePreformatted,
-      false,
-    );
-    inlineBuffer = '';
+    const normalized = normalizeHtmlInlineRuns(inlineRuns, inlinePreformatted);
+    inlineRuns = [];
     inlinePreformatted = preDepth > 0;
-    pushTextBlock(text);
+    pushTextBlock(normalized.text, normalized.marks);
   };
 
   const flushHeading = (): void => {
@@ -1124,10 +1454,10 @@ export function parseHtmlToBlocks(
       } else if (listStack.length > 0) {
         // Ignore inter-<li> whitespace inside <ul>/<ol>
       } else {
-        if (inlineBuffer.length === 0) {
+        if (inlineRuns.length === 0) {
           inlinePreformatted = preDepth > 0;
         }
-        inlineBuffer += chunk;
+        inlineRuns.push({ text: chunk, styles: currentInlineStyles() });
       }
       continue;
     }
@@ -1140,6 +1470,13 @@ export function parseHtmlToBlocks(
           hiddenStack.push(tag);
         }
         continue;
+      }
+
+      if (!selfClosing) {
+        styleStack.push({
+          tag,
+          state: computeNextHtmlStyleState(currentStyleState(), tag, attrs),
+        });
       }
 
       if ('data-d-editor-viewer-block' in attrs) {
@@ -1156,7 +1493,7 @@ export function parseHtmlToBlocks(
         } else if (inListItem) {
           listItemBuffer += '\n';
         } else {
-          inlineBuffer += '\n';
+          inlineRuns.push({ text: '\n', styles: currentInlineStyles() });
         }
         continue;
       }
@@ -1325,6 +1662,13 @@ export function parseHtmlToBlocks(
 
     // Closing tag
     const { tag } = token;
+
+    for (let i = styleStack.length - 1; i >= 0; i -= 1) {
+      if (styleStack[i]!.tag === tag) {
+        styleStack.splice(i);
+        break;
+      }
+    }
 
     if (tag === 'figure') {
       flushFigure();

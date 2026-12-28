@@ -131,5 +131,97 @@ void main() {
         expect(find.byType(OutlinedButton), findsNothing);
       },
     );
+
+    testWidgets(
+      'renders formatted Plain text marks via Text.rich with bold, italic, underline, and strikethrough and zero editing controls',
+      (tester) async {
+        final doc = insertBlock(
+          createEmptyDocument('doc_viewer_fmt'),
+          createTextBlock(
+            'blk_fmt',
+            'Bold Italic Under Struck Both',
+            <TextMark>[
+              TextMark(
+                start: 0,
+                end: 4,
+                styles: const <InlineTextStyle>[InlineTextStyle.bold],
+              ),
+              TextMark(
+                start: 5,
+                end: 11,
+                styles: const <InlineTextStyle>[InlineTextStyle.italic],
+              ),
+              TextMark(
+                start: 12,
+                end: 17,
+                styles: const <InlineTextStyle>[InlineTextStyle.underline],
+              ),
+              TextMark(
+                start: 18,
+                end: 24,
+                styles: const <InlineTextStyle>[InlineTextStyle.strikethrough],
+              ),
+              TextMark(
+                start: 25,
+                end: 29,
+                styles: const <InlineTextStyle>[
+                  InlineTextStyle.underline,
+                  InlineTextStyle.strikethrough,
+                ],
+              ),
+            ],
+          ),
+        );
+
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: DEditorViewer(document: doc),
+          ),
+        );
+
+        final textWidget = tester.widget<Text>(
+          find.descendant(
+            of: find.byKey(
+              const ValueKey<String>('d-editor-viewer-block-blk_fmt'),
+            ),
+            matching: find.byType(Text),
+          ),
+        );
+        final rootSpan = textWidget.textSpan! as TextSpan;
+        final children = rootSpan.children!.cast<TextSpan>();
+
+        final boldSpan = children.firstWhere((s) => s.text == 'Bold');
+        expect(boldSpan.style?.fontWeight, equals(FontWeight.bold));
+
+        final italicSpan = children.firstWhere((s) => s.text == 'Italic');
+        expect(italicSpan.style?.fontStyle, equals(FontStyle.italic));
+
+        final underSpan = children.firstWhere((s) => s.text == 'Under');
+        expect(underSpan.style?.decoration, equals(TextDecoration.underline));
+
+        final struckSpan = children.firstWhere((s) => s.text == 'Struck');
+        expect(
+          struckSpan.style?.decoration,
+          equals(TextDecoration.lineThrough),
+        );
+
+        final bothSpan = children.firstWhere((s) => s.text == 'Both');
+        expect(
+          bothSpan.style?.decoration,
+          equals(
+            TextDecoration.combine(<TextDecoration>[
+              TextDecoration.underline,
+              TextDecoration.lineThrough,
+            ]),
+          ),
+        );
+
+        // Strictly read-only
+        expect(find.byType(TextField), findsNothing);
+        expect(find.byType(EditableText), findsNothing);
+        expect(find.byType(IconButton), findsNothing);
+      },
+    );
   });
 }

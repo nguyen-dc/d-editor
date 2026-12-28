@@ -115,6 +115,42 @@ void main() {
     },
   );
 
+  testWidgets(
+    'EditorSandboxShell loads formatted-text-blocks fixture, switches to Read-Only mode, and verifies JSON drawer parity',
+    (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: EditorSandboxShell(
+            preset: _presetByFile('formatted-text-blocks.v1.json'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('id: doc_formatted_text_001'), findsOneWidget);
+      expect(find.text('blocks: 5'), findsOneWidget);
+      expect(find.byType(DEditorView), findsOneWidget);
+
+      await tester.tap(find.text('Read-Only'));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(DEditorViewer), findsOneWidget);
+      expect(find.text('Formatted Plain Text'), findsOneWidget);
+      expect(
+        find.textContaining('Use Bold, Italic, Underline, and Strikethrough'),
+        findsOneWidget,
+      );
+
+      await tester.tap(
+        find.byKey(const ValueKey<String>('toggle-json-drawer')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Serialized JSON'), findsOneWidget);
+      expect(find.text('Parity OK'), findsOneWidget);
+    },
+  );
+
   testWidgets('DEditorWidgetbookApp mounts cleanly', (tester) async {
     await tester.pumpWidget(const DEditorWidgetbookApp());
     await tester.pumpAndSettle();

@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'marks.dart';
+
 /// Supported document envelope schema major version.
 const int documentSchemaVersion = 1;
 
@@ -17,7 +19,7 @@ const Set<String> _envelopeAllowedKeys = <String>{
 
 const Set<String> _headingAllowedKeys = <String>{'id', 'type', 'level', 'text'};
 
-const Set<String> _textAllowedKeys = <String>{'id', 'type', 'text'};
+const Set<String> _textAllowedKeys = <String>{'id', 'type', 'text', 'marks'};
 
 const Set<String> _imageAllowedKeys = <String>{
   'id',
@@ -75,7 +77,14 @@ sealed class EditorBlock {
       case 'text':
         _assertAllowedKeys(input, _textAllowedKeys, context);
         final text = _assertString(input['text'], '$context.text');
-        return TextBlock(id: id, text: text);
+        final marks = input.containsKey('marks')
+            ? validateAndNormalizeTextMarks(
+                input['marks'],
+                text.length,
+                '$context.marks',
+              )
+            : const <TextMark>[];
+        return TextBlock(id: id, text: text, marks: marks);
       case 'image':
         _assertAllowedKeys(input, _imageAllowedKeys, context);
         final src = _assertString(input['src'], '$context.src');
@@ -141,11 +150,22 @@ final class HeadingBlock extends TextLikeBlock {
   String toString() => 'HeadingBlock(id: $id, level: $level, text: $text)';
 }
 
-/// Plain text paragraph block (may include line breaks).
+/// Plain text paragraph block (may include line breaks and optional inline
+/// formatting marks).
 final class TextBlock extends TextLikeBlock {
-  TextBlock({required super.id, super.text = ''}) {
+  TextBlock({
+    required super.id,
+    super.text = '',
+    List<TextMark> marks = const <TextMark>[],
+  }) : marks = validateProgrammaticTextMarks(
+         marks,
+         text.length,
+         'block.marks',
+       ) {
     _assertNonEmptyString(id, 'block.id');
   }
+
+  final List<TextMark> marks;
 
   @override
   String get type => 'text';
@@ -153,7 +173,13 @@ final class TextBlock extends TextLikeBlock {
   @override
   Map<String, Object?> toJson() {
     _assertNonEmptyString(id, 'block.id');
-    return <String, Object?>{'id': id, 'type': type, 'text': text};
+    return <String, Object?>{
+      'id': id,
+      'type': type,
+      'text': text,
+      if (marks.isNotEmpty)
+        'marks': marks.map((mark) => mark.toJson()).toList(growable: false),
+    };
   }
 
   @override
@@ -161,14 +187,17 @@ final class TextBlock extends TextLikeBlock {
     if (identical(this, other)) {
       return true;
     }
-    return other is TextBlock && other.id == id && other.text == text;
+    return other is TextBlock &&
+        other.id == id &&
+        other.text == text &&
+        areTextMarksEqual(other.marks, marks);
   }
 
   @override
-  int get hashCode => Object.hash(type, id, text);
+  int get hashCode => Object.hash(type, id, text, Object.hashAll(marks));
 
   @override
-  String toString() => 'TextBlock(id: $id, text: $text)';
+  String toString() => 'TextBlock(id: $id, text: $text, marks: $marks)';
 }
 
 /// Image block referencing an uploaded media URL with accessible alternative
@@ -336,9 +365,13 @@ HeadingBlock createHeadingBlock(String id, int level, [String text = '']) {
   return HeadingBlock(id: id, level: level, text: text);
 }
 
-/// Creates a [TextBlock].
-TextBlock createTextBlock(String id, [String text = '']) {
-  return TextBlock(id: id, text: text);
+/// Creates a [TextBlock] with optional normalized inline [marks].
+TextBlock createTextBlock(
+  String id, [
+  String text = '',
+  List<TextMark> marks = const <TextMark>[],
+]) {
+  return TextBlock(id: id, text: text, marks: marks);
 }
 
 /// Creates an [ImageBlock].
@@ -366,6 +399,7 @@ TextLikeBlock createBlockFromVariant(
 }
 
 /// Converts a text-type [block] into [targetVariant], preserving its `id` and `text`.
+/// Inline marks are preserved only when staying on `TextBlockVariant.text`.
 TextLikeBlock convertTextBlockVariant(
   EditorBlock block,
   TextBlockVariant targetVariant,
@@ -374,6 +408,9 @@ TextLikeBlock convertTextBlockVariant(
     throw DocumentValidationException(
       'Block "${block.id}" is not a text-type block.',
     );
+  }
+  if (targetVariant == TextBlockVariant.text && block is TextBlock) {
+    return createTextBlock(block.id, block.text, block.marks);
   }
   return createBlockFromVariant(block.id, targetVariant, block.text);
 }
@@ -476,7 +513,7 @@ EditorBlock cloneBlockWithId(EditorBlock block, String nextId) {
   final validId = _assertNonEmptyString(nextId, 'block.id');
   return switch (block) {
     HeadingBlock() => createHeadingBlock(validId, block.level, block.text),
-    TextBlock() => createTextBlock(validId, block.text),
+    TextBlock() => createTextBlock(validId, block.text, block.marks),
     ImageBlock() => createImageBlock(
       validId,
       src: block.src,
@@ -642,6 +679,15 @@ PasteBlocksResult pasteBlocksAtSelection(
       final end = selectionEnd.clamp(start, textLen);
       final before = existing.text.substring(0, start);
       final after = existing.text.substring(end);
+      final existingMarks = existing is TextBlock
+          ? existing.marks
+          : const <TextMark>[];
+      final beforeMarks = existing is TextBlock
+          ? sliceTextMarks(existingMarks, 0, start)
+          : const <TextMark>[];
+      final afterMarks = existing is TextBlock
+          ? sliceTextMarks(existingMarks, end, textLen)
+          : const <TextMark>[];
       final firstPasted = pastedBlocks.first;
 
       // Single plain-text block pasted inline
@@ -652,13 +698,22 @@ PasteBlocksResult pasteBlocksAtSelection(
           final newlineIndex = firstPasted.text.indexOf('\n');
           final firstLine = firstPasted.text.substring(0, newlineIndex);
           final rest = firstPasted.text.substring(newlineIndex + 1);
-          final updatedDoc = updateTextBlockContent(
+          final restMarks = sliceTextMarks(
+            firstPasted.marks,
+            newlineIndex + 1,
+            firstPasted.text.length,
+          );
+          final updatedDoc = updateBlock(
             doc,
             existing.id,
-            '$before$firstLine',
+            createHeadingBlock(
+              existing.id,
+              existing.level,
+              '$before$firstLine',
+            ),
           );
           final inserted = insertBlocks(updatedDoc, <EditorBlock>[
-            createTextBlock('paste_trailing', '$rest$after'),
+            createTextBlock('paste_trailing', '$rest$after', restMarks),
           ], index: targetIndex + 1);
           return PasteBlocksResult(
             document: inserted.document,
@@ -669,8 +724,34 @@ PasteBlocksResult pasteBlocksAtSelection(
           );
         }
 
+        if (existing is TextBlock) {
+          final merged = concatTextRuns(<TextRunInput>[
+            TextRunInput(text: before, marks: beforeMarks),
+            TextRunInput(text: firstPasted.text, marks: firstPasted.marks),
+            TextRunInput(text: after, marks: afterMarks),
+          ]);
+          final updatedDoc = updateTextBlock(
+            doc,
+            existing.id,
+            merged.text,
+            marks: merged.marks,
+          );
+          return PasteBlocksResult(
+            document: updatedDoc,
+            focusBlockId: existing.id,
+            caretOffset: before.length + firstPasted.text.length,
+            insertedBlockIds: const <String>[],
+            pastedBlockIds: List<String?>.unmodifiable(<String?>[existing.id]),
+          );
+        }
+
+        final heading = existing as HeadingBlock;
         final mergedText = '$before${firstPasted.text}$after';
-        final updatedDoc = updateTextBlockContent(doc, existing.id, mergedText);
+        final updatedDoc = updateBlock(
+          doc,
+          existing.id,
+          createHeadingBlock(heading.id, heading.level, mergedText),
+        );
         return PasteBlocksResult(
           document: updatedDoc,
           focusBlockId: existing.id,
@@ -704,9 +785,14 @@ PasteBlocksResult pasteBlocksAtSelection(
         if (!preserveSingleBlockType &&
             existing is TextBlock &&
             lastPasted is TextBlock) {
+          final mergedRun = concatTextRuns(<TextRunInput>[
+            TextRunInput(text: lastPasted.text, marks: lastPasted.marks),
+            TextRunInput(text: after, marks: afterMarks),
+          ]);
           final mergedLast = createTextBlock(
             lastPasted.id,
-            '${lastPasted.text}$after',
+            mergedRun.text,
+            mergedRun.marks,
           );
           final combined = <EditorBlock>[
             ...pastedBlocks.sublist(0, pastedBlocks.length - 1),
@@ -729,7 +815,17 @@ PasteBlocksResult pasteBlocksAtSelection(
           );
         }
 
-        final updatedDoc = updateTextBlockContent(doc, existing.id, after);
+        final updatedDoc = existing is TextBlock
+            ? updateTextBlock(doc, existing.id, after, marks: afterMarks)
+            : updateBlock(
+                doc,
+                existing.id,
+                createHeadingBlock(
+                  existing.id,
+                  (existing as HeadingBlock).level,
+                  after,
+                ),
+              );
         final inserted = insertBlocks(
           updatedDoc,
           pastedBlocks,
@@ -750,10 +846,15 @@ PasteBlocksResult pasteBlocksAtSelection(
         if (!preserveSingleBlockType &&
             existing is TextBlock &&
             firstPasted is TextBlock) {
-          final updatedDoc = updateTextBlockContent(
+          final mergedRun = concatTextRuns(<TextRunInput>[
+            TextRunInput(text: before, marks: beforeMarks),
+            TextRunInput(text: firstPasted.text, marks: firstPasted.marks),
+          ]);
+          final updatedDoc = updateTextBlock(
             doc,
             existing.id,
-            '$before${firstPasted.text}',
+            mergedRun.text,
+            marks: mergedRun.marks,
           );
           final remaining = pastedBlocks.sublist(1);
           final inserted = insertBlocks(
@@ -776,7 +877,17 @@ PasteBlocksResult pasteBlocksAtSelection(
           );
         }
 
-        final updatedDoc = updateTextBlockContent(doc, existing.id, before);
+        final updatedDoc = existing is TextBlock
+            ? updateTextBlock(doc, existing.id, before, marks: beforeMarks)
+            : updateBlock(
+                doc,
+                existing.id,
+                createHeadingBlock(
+                  existing.id,
+                  (existing as HeadingBlock).level,
+                  before,
+                ),
+              );
         final inserted = insertBlocks(
           updatedDoc,
           pastedBlocks,
@@ -796,17 +907,27 @@ PasteBlocksResult pasteBlocksAtSelection(
       if (!preserveSingleBlockType &&
           existing is TextBlock &&
           firstPasted is TextBlock) {
-        final updatedDoc = updateTextBlockContent(
+        final mergedFirst = concatTextRuns(<TextRunInput>[
+          TextRunInput(text: before, marks: beforeMarks),
+          TextRunInput(text: firstPasted.text, marks: firstPasted.marks),
+        ]);
+        final updatedDoc = updateTextBlock(
           doc,
           existing.id,
-          '$before${firstPasted.text}',
+          mergedFirst.text,
+          marks: mergedFirst.marks,
         );
         final remaining = pastedBlocks.sublist(1);
         final lastRemaining = remaining.isNotEmpty ? remaining.last : null;
         if (lastRemaining is TextBlock) {
+          final mergedLastRun = concatTextRuns(<TextRunInput>[
+            TextRunInput(text: lastRemaining.text, marks: lastRemaining.marks),
+            TextRunInput(text: after, marks: afterMarks),
+          ]);
           final mergedLast = createTextBlock(
             lastRemaining.id,
-            '${lastRemaining.text}$after',
+            mergedLastRun.text,
+            mergedLastRun.marks,
           );
           final toInsert = <EditorBlock>[
             ...remaining.sublist(0, remaining.length - 1),
@@ -834,7 +955,7 @@ PasteBlocksResult pasteBlocksAtSelection(
 
         final toInsert = <EditorBlock>[
           ...remaining,
-          createTextBlock('paste_trailing', after),
+          createTextBlock('paste_trailing', after, afterMarks),
         ];
         final inserted = insertBlocks(
           updatedDoc,
@@ -858,10 +979,20 @@ PasteBlocksResult pasteBlocksAtSelection(
       }
 
       // Structural split mid-paragraph
-      final updatedDoc = updateTextBlockContent(doc, existing.id, before);
+      final updatedDoc = existing is TextBlock
+          ? updateTextBlock(doc, existing.id, before, marks: beforeMarks)
+          : updateBlock(
+              doc,
+              existing.id,
+              createHeadingBlock(
+                existing.id,
+                (existing as HeadingBlock).level,
+                before,
+              ),
+            );
       final toInsert = <EditorBlock>[
         ...pastedBlocks,
-        createTextBlock('paste_trailing', after),
+        createTextBlock('paste_trailing', after, afterMarks),
       ];
       final inserted = insertBlocks(
         updatedDoc,
@@ -937,12 +1068,35 @@ DocumentEnvelopeV1 updateBlock(
   );
 }
 
-/// Updates only the text content of the text-type block matching [blockId].
-DocumentEnvelopeV1 updateTextBlockContent(
+/// Updates the text and inline [marks] of a [TextBlock] matching [blockId].
+DocumentEnvelopeV1 updateTextBlock(
   DocumentEnvelopeV1 doc,
   String blockId,
-  String text,
-) {
+  String text, {
+  List<TextMark> marks = const <TextMark>[],
+}) {
+  final targetIndex = doc.blocks.indexWhere((item) => item.id == blockId);
+  if (targetIndex == -1) {
+    throw DocumentValidationException('Block "$blockId" not found.');
+  }
+  final existing = doc.blocks[targetIndex];
+  if (existing is! TextBlock) {
+    throw DocumentValidationException(
+      'Block "$blockId" is not a plain text block.',
+    );
+  }
+  return updateBlock(doc, blockId, createTextBlock(existing.id, text, marks));
+}
+
+/// Applies a text edit to the text-type block matching [blockId], shifting and
+/// preserving inline marks for [TextBlock]s.
+DocumentEnvelopeV1 applyTextBlockEdit(
+  DocumentEnvelopeV1 doc,
+  String blockId,
+  String nextText, {
+  int? caretAfter,
+  List<InlineTextStyle>? activeStyles,
+}) {
   final targetIndex = doc.blocks.indexWhere((item) => item.id == blockId);
   if (targetIndex == -1) {
     throw DocumentValidationException('Block "$blockId" not found.');
@@ -953,12 +1107,104 @@ DocumentEnvelopeV1 updateTextBlockContent(
       'Block "$blockId" is not a text-type block.',
     );
   }
-  final updated = createBlockFromVariant(
-    existing.id,
-    getTextBlockVariant(existing),
-    text,
+  if (existing is HeadingBlock) {
+    return updateBlock(
+      doc,
+      blockId,
+      createHeadingBlock(existing.id, existing.level, nextText),
+    );
+  }
+  final textBlock = existing as TextBlock;
+  final edited = applyTextEditWithMarks(
+    textBlock.text,
+    textBlock.marks,
+    nextText,
+    caretAfter: caretAfter,
+    activeStyles: activeStyles,
   );
-  return updateBlock(doc, blockId, updated);
+  return updateBlock(
+    doc,
+    blockId,
+    createTextBlock(textBlock.id, edited.text, edited.marks),
+  );
+}
+
+/// Updates the text content of the text-type block matching [blockId],
+/// shifting existing inline marks when the block is a [TextBlock].
+DocumentEnvelopeV1 updateTextBlockContent(
+  DocumentEnvelopeV1 doc,
+  String blockId,
+  String text,
+) {
+  return applyTextBlockEdit(doc, blockId, text);
+}
+
+/// Toggles [style] across `[selectionStart, selectionEnd)` on the [TextBlock]
+/// matching [blockId].
+DocumentEnvelopeV1 toggleTextBlockStyle(
+  DocumentEnvelopeV1 doc,
+  String blockId,
+  InlineTextStyle style,
+  int selectionStart,
+  int selectionEnd,
+) {
+  final targetIndex = doc.blocks.indexWhere((item) => item.id == blockId);
+  if (targetIndex == -1) {
+    throw DocumentValidationException('Block "$blockId" not found.');
+  }
+  final existing = doc.blocks[targetIndex];
+  if (existing is! TextBlock) {
+    throw DocumentValidationException(
+      'Inline styles are only supported on plain text blocks (got "${existing.type}").',
+    );
+  }
+  final nextMarks = toggleStylesInRange(
+    existing.text.length,
+    existing.marks,
+    style,
+    selectionStart,
+    selectionEnd,
+  );
+  return updateBlock(
+    doc,
+    blockId,
+    createTextBlock(existing.id, existing.text, nextMarks),
+  );
+}
+
+/// Explicitly enables or disables [style] across `[selectionStart, selectionEnd)`
+/// on the [TextBlock] matching [blockId].
+DocumentEnvelopeV1 setTextBlockStyle(
+  DocumentEnvelopeV1 doc,
+  String blockId,
+  InlineTextStyle style, {
+  required bool enabled,
+  required int selectionStart,
+  required int selectionEnd,
+}) {
+  final targetIndex = doc.blocks.indexWhere((item) => item.id == blockId);
+  if (targetIndex == -1) {
+    throw DocumentValidationException('Block "$blockId" not found.');
+  }
+  final existing = doc.blocks[targetIndex];
+  if (existing is! TextBlock) {
+    throw DocumentValidationException(
+      'Inline styles are only supported on plain text blocks (got "${existing.type}").',
+    );
+  }
+  final nextMarks = setStyleInRange(
+    existing.text.length,
+    existing.marks,
+    style,
+    enabled: enabled,
+    selectionStart: selectionStart,
+    selectionEnd: selectionEnd,
+  );
+  return updateBlock(
+    doc,
+    blockId,
+    createTextBlock(existing.id, existing.text, nextMarks),
+  );
 }
 
 /// Updates the `src`, `alt`, and/or `caption` fields of the [ImageBlock]

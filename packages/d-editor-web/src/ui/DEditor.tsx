@@ -20,6 +20,7 @@ import {
   DEFAULT_HISTORY_COALESCE_MS,
   DEFAULT_HISTORY_MAX_ENTRIES,
   DEFAULT_MAX_PASTED_BLOCKS,
+  applyTextBlockEdit,
   areDocumentsEqual,
   clearDocumentHistory,
   commitHistoryBarrier,
@@ -29,6 +30,7 @@ import {
   createImageBlock,
   duplicateBlock,
   generateNextBlockId,
+  getActiveTextStylesAtSelection,
   getHistoryStatus,
   getTextBlockVariant,
   insertBlock,
@@ -38,11 +40,14 @@ import {
   recordHistoryChange,
   redoHistory,
   removeBlock,
+  renderInlineMarksHtml,
   replaceHistoryPresent,
+  sliceTextMarks,
+  sortInlineTextStyles,
+  toggleTextBlockStyle,
   undoHistory,
   updateHistoryConfig,
   updateImageBlock,
-  updateTextBlockContent,
   type DocumentEnvelopeV1,
   type DocumentHistoryState,
   type EditorBlock,
@@ -50,6 +55,7 @@ import {
   type HistorySelectionField,
   type HistoryStatus,
   type ImageBlock,
+  type InlineTextStyle,
   type PasteTarget,
   type TextBlockVariant,
   type TextLikeBlock,
@@ -92,6 +98,15 @@ import {
   TEXT_BLOCK_PICKER_OPTIONS,
   TEXT_BLOCK_VARIANT_META,
 } from './textBlockMeta.js';
+import {
+  extractPlainTextFromEditable,
+  getDomSelectionOffsets,
+  renderMarksToEditableHtml,
+  resolveInlineFormatBeforeInput,
+  resolveInlineFormatShortcut,
+  setDomSelectionOffsets,
+  type DomSelectionOffsets,
+} from './richTextDom.js';
 
 export interface DEditorProps {
   readonly document: DocumentEnvelopeV1;
@@ -346,6 +361,12 @@ const INSERT_SLOT_STYLES = `
   clip-path: inset(50%);
   white-space: nowrap;
   border: 0;
+}
+
+[data-d-editor] [data-d-editor-rich-input][data-empty="true"]::before {
+  content: attr(data-placeholder);
+  color: #94a3b8;
+  pointer-events: none;
 }
 `;
 
@@ -1063,12 +1084,58 @@ const SEPARATOR_STYLE: CSSProperties = {
   borderInlineStart: '1px solid #cbd5e1',
 };
 
+interface InlineFormatButtonConfig {
+  readonly style: InlineTextStyle;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly shortcutHint: string;
+  readonly dataAttr: string;
+  readonly textStyle: CSSProperties;
+}
+
+const INLINE_FORMAT_BUTTONS: readonly InlineFormatButtonConfig[] = [
+  {
+    style: 'bold',
+    label: 'Bold',
+    shortLabel: 'B',
+    shortcutHint: 'Bold (Cmd/Ctrl+B)',
+    dataAttr: 'data-d-editor-format-bold',
+    textStyle: { fontWeight: 700 },
+  },
+  {
+    style: 'italic',
+    label: 'Italic',
+    shortLabel: 'I',
+    shortcutHint: 'Italic (Cmd/Ctrl+I)',
+    dataAttr: 'data-d-editor-format-italic',
+    textStyle: { fontStyle: 'italic', fontFamily: 'Georgia, serif' },
+  },
+  {
+    style: 'underline',
+    label: 'Underline',
+    shortLabel: 'U',
+    shortcutHint: 'Underline (Cmd/Ctrl+U)',
+    dataAttr: 'data-d-editor-format-underline',
+    textStyle: { textDecoration: 'underline' },
+  },
+  {
+    style: 'strikethrough',
+    label: 'Strikethrough',
+    shortLabel: 'S',
+    shortcutHint: 'Strikethrough (Cmd/Ctrl+Shift+X)',
+    dataAttr: 'data-d-editor-format-strikethrough',
+    textStyle: { textDecoration: 'line-through' },
+  },
+];
+
 interface FloatingTextMenuBarProps {
   readonly blockId: string;
   readonly inputId: string;
   readonly variant: TextBlockVariant;
   readonly label: string;
   readonly disabled: boolean;
+  readonly activeStyles?: readonly InlineTextStyle[] | undefined;
+  readonly onToggleStyle?: ((style: InlineTextStyle) => void) | undefined;
   readonly onVariantChange: (blockId: string, nextVariant: TextBlockVariant) => void;
   readonly onCopy: (blockId: string) => void;
   readonly onCut: (blockId: string) => void;
@@ -1081,12 +1148,15 @@ function FloatingTextMenuBar({
   variant,
   label,
   disabled,
+  activeStyles,
+  onToggleStyle,
   onVariantChange,
   onCopy,
   onCut,
   onDuplicate,
 }: FloatingTextMenuBarProps): ReactElement {
   const toolbarRef = useRef<HTMLDivElement | null>(null);
+  const showInlineFormatting = variant === 'text' && onToggleStyle !== undefined;
 
   return (
     <div
@@ -1131,6 +1201,55 @@ function FloatingTextMenuBar({
           ))}
         </select>
       </div>
+
+      {showInlineFormatting ? (
+        <>
+          <span role="separator" aria-orientation="vertical" style={SEPARATOR_STYLE} />
+          <div
+            role="group"
+            aria-label="Text formatting"
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '2px' }}
+          >
+            {INLINE_FORMAT_BUTTONS.map((btn) => {
+              const isActive = activeStyles?.includes(btn.style) ?? false;
+              return (
+                <button
+                  key={btn.style}
+                  type="button"
+                  disabled={disabled}
+                  aria-label={btn.label}
+                  aria-pressed={isActive}
+                  title={btn.shortcutHint}
+                  {...{ [btn.dataAttr]: blockId }}
+                  onMouseDown={(event) => {
+                    // Keep DOM focus & text selection inside the contentEditable
+                    event.preventDefault();
+                  }}
+                  onClick={() => onToggleStyle(btn.style)}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    minInlineSize: '28px',
+                    minBlockSize: '28px',
+                    padding: '0 6px',
+                    borderRadius: '6px',
+                    border: 'none',
+                    backgroundColor: isActive ? '#0f172a' : 'transparent',
+                    color: disabled ? '#94a3b8' : isActive ? '#ffffff' : '#334155',
+                    fontSize: '0.8125rem',
+                    lineHeight: 1,
+                    cursor: disabled ? 'not-allowed' : 'pointer',
+                    ...btn.textStyle,
+                  }}
+                >
+                  {btn.shortLabel}
+                </button>
+              );
+            })}
+          </div>
+        </>
+      ) : null}
 
       <span role="separator" aria-orientation="vertical" style={SEPARATOR_STYLE} />
 
@@ -1289,6 +1408,7 @@ function FloatingImageMenuBar({
 interface TextChangeMeta {
   readonly caretOffset?: number | null;
   readonly forceNewEntry?: boolean;
+  readonly activeStyles?: readonly InlineTextStyle[] | null;
 }
 
 interface ImageChangeMeta {
@@ -1312,6 +1432,12 @@ interface EditableTextBlockItemProps {
     nextText: string,
     meta?: TextChangeMeta,
   ) => void;
+  readonly onToggleTextStyle: (
+    blockId: string,
+    style: InlineTextStyle,
+    selectionStart: number,
+    selectionEnd: number,
+  ) => void;
   readonly onVariantChange: (blockId: string, nextVariant: TextBlockVariant) => void;
   readonly onEnterInsertTextBlock: (blockId: string) => void;
   readonly onKeyboardDelete: (
@@ -1323,7 +1449,8 @@ interface EditableTextBlockItemProps {
   readonly onDuplicateBlock: (blockId: string) => void;
   readonly onPasteInText: (
     block: TextLikeBlock,
-    event: ClipboardEvent<HTMLTextAreaElement>,
+    event: ClipboardEvent<HTMLElement>,
+    selectionRange?: DomSelectionOffsets,
   ) => void;
 }
 
@@ -1338,6 +1465,7 @@ function EditableTextBlockItem({
   onBlurBlock,
   onAutoFocusHandled,
   onTextChange,
+  onToggleTextStyle,
   onVariantChange,
   onEnterInsertTextBlock,
   onKeyboardDelete,
@@ -1347,14 +1475,110 @@ function EditableTextBlockItem({
   onPasteInText,
 }: EditableTextBlockItemProps): ReactElement {
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const richInputRef = useRef<HTMLDivElement | null>(null);
+  const isRichText = block.type === 'text';
+  const blockMarks = isRichText ? block.marks : undefined;
+
+  const initialRichHtmlRef = useRef<string | null>(null);
+  if (isRichText && initialRichHtmlRef.current === null) {
+    initialRichHtmlRef.current = renderMarksToEditableHtml(block.text, blockMarks);
+  }
+  if (!isRichText && initialRichHtmlRef.current !== null) {
+    initialRichHtmlRef.current = null;
+  }
+
+  const isComposingRef = useRef<boolean>(false);
+  const latestBlockTextRef = useRef<string>(block.text);
+  latestBlockTextRef.current = block.text;
+  const lastSelectionRef = useRef<DomSelectionOffsets>({
+    start: block.text.length,
+    end: block.text.length,
+  });
+  const pendingSelectionRef = useRef<DomSelectionOffsets | null>(null);
+  const [selectionOffsets, setSelectionOffsets] = useState<DomSelectionOffsets>({
+    start: block.text.length,
+    end: block.text.length,
+  });
+  const [pendingTypingStyles, setPendingTypingStyles] = useState<
+    readonly InlineTextStyle[] | null
+  >(null);
+  const pendingTypingStylesRef = useRef<readonly InlineTextStyle[] | null>(null);
+
+  const setPendingStylesSync = useCallback(
+    (next: readonly InlineTextStyle[] | null): void => {
+      pendingTypingStylesRef.current = next;
+      setPendingTypingStyles(next);
+    },
+    [],
+  );
+
   const variant = getTextBlockVariant(block);
   const meta = TEXT_BLOCK_VARIANT_META[variant];
   const inputId = `${idPrefix}-input-${block.id}`;
 
   const rows = Math.max(1, block.text.split('\n').length);
 
+  const effectiveActiveStyles: readonly InlineTextStyle[] = isRichText
+    ? selectionOffsets.start === selectionOffsets.end &&
+      pendingTypingStyles !== null
+      ? pendingTypingStyles
+      : getActiveTextStylesAtSelection(
+          block.text,
+          blockMarks,
+          selectionOffsets.start,
+          selectionOffsets.end,
+        )
+    : [];
+
+  // Reconcile controlled contentEditable DOM with canonical (text, marks)
+  useIsomorphicLayoutEffect(() => {
+    if (!isRichText) {
+      return;
+    }
+    const el = richInputRef.current;
+    if (!el || isComposingRef.current) {
+      return;
+    }
+    const expectedHtml = renderMarksToEditableHtml(block.text, blockMarks);
+    const isActive =
+      typeof window !== 'undefined' && window.document.activeElement === el;
+
+    if (el.innerHTML !== expectedHtml) {
+      const restore =
+        pendingSelectionRef.current ??
+        (isActive ? getDomSelectionOffsets(el) : null);
+      el.innerHTML = expectedHtml;
+      if (isActive && restore !== null) {
+        const start = Math.max(0, Math.min(restore.start, block.text.length));
+        const end = Math.max(start, Math.min(restore.end, block.text.length));
+        setDomSelectionOffsets(el, start, end);
+        const clamped = { start, end };
+        lastSelectionRef.current = clamped;
+        setSelectionOffsets(clamped);
+      }
+    } else if (isActive && pendingSelectionRef.current !== null) {
+      const start = Math.max(
+        0,
+        Math.min(pendingSelectionRef.current.start, block.text.length),
+      );
+      const end = Math.max(
+        start,
+        Math.min(pendingSelectionRef.current.end, block.text.length),
+      );
+      setDomSelectionOffsets(el, start, end);
+      const clamped = { start, end };
+      lastSelectionRef.current = clamped;
+      setSelectionOffsets(clamped);
+    }
+
+    pendingSelectionRef.current = null;
+  }, [isRichText, block.text, blockMarks]);
+
   useEffect(() => {
-    if (shouldAutoFocus && inputRef.current) {
+    if (!shouldAutoFocus) {
+      return;
+    }
+    if (!isRichText && inputRef.current) {
       const input = inputRef.current;
       input.focus();
       if (autoFocusCaret === 'start') {
@@ -1367,12 +1591,141 @@ function EditableTextBlockItem({
         input.setSelectionRange(clamped, clamped);
       }
       onAutoFocusHandled();
+      return;
     }
-  }, [shouldAutoFocus, autoFocusCaret, onAutoFocusHandled]);
+    if (isRichText && richInputRef.current) {
+      const el = richInputRef.current;
+      el.focus();
+      let targetOffset = block.text.length;
+      if (autoFocusCaret === 'start') {
+        targetOffset = 0;
+      } else if (autoFocusCaret === 'end') {
+        targetOffset = block.text.length;
+      } else if (typeof autoFocusCaret === 'number') {
+        targetOffset = Math.max(0, Math.min(autoFocusCaret, block.text.length));
+      }
+      setDomSelectionOffsets(el, targetOffset, targetOffset);
+      const nextSel = { start: targetOffset, end: targetOffset };
+      lastSelectionRef.current = nextSel;
+      setSelectionOffsets(nextSel);
+      setPendingStylesSync(null);
+      onAutoFocusHandled();
+    }
+  }, [
+    isRichText,
+    block.text.length,
+    shouldAutoFocus,
+    autoFocusCaret,
+    onAutoFocusHandled,
+    setPendingStylesSync,
+  ]);
+
+  // Track live selection changes inside focused rich-text block
+  useEffect(() => {
+    if (!isRichText || !isFocused || typeof window === 'undefined') {
+      return;
+    }
+    const handleSelectionChange = (): void => {
+      const el = richInputRef.current;
+      if (!el || isComposingRef.current || window.document.activeElement !== el) {
+        return;
+      }
+      // Do not clear pending typing styles when the browser fires selectionchange
+      // in response to a DOM text mutation right before React's onInput commits.
+      if (extractPlainTextFromEditable(el) !== latestBlockTextRef.current) {
+        return;
+      }
+      const next = getDomSelectionOffsets(el);
+      const prev = lastSelectionRef.current;
+      if (next.start !== prev.start || next.end !== prev.end) {
+        lastSelectionRef.current = next;
+        setSelectionOffsets(next);
+        setPendingStylesSync(null);
+      }
+    };
+    window.document.addEventListener('selectionchange', handleSelectionChange);
+    return () => {
+      window.document.removeEventListener('selectionchange', handleSelectionChange);
+    };
+  }, [isRichText, isFocused, setPendingStylesSync]);
+
+  const handleToggleStyle = useCallback(
+    (style: InlineTextStyle): void => {
+      if (disabled || !isRichText) {
+        return;
+      }
+      const el = richInputRef.current;
+      const rawSel =
+        el && typeof window !== 'undefined' && window.document.activeElement === el
+          ? getDomSelectionOffsets(el)
+          : lastSelectionRef.current;
+      const start = Math.max(0, Math.min(rawSel.start, block.text.length));
+      const end = Math.max(start, Math.min(rawSel.end, block.text.length));
+
+      if (start < end) {
+        setPendingStylesSync(null);
+        const preserved = { start, end };
+        lastSelectionRef.current = preserved;
+        pendingSelectionRef.current = preserved;
+        setSelectionOffsets(preserved);
+        onToggleTextStyle(block.id, style, start, end);
+        if (el && typeof window !== 'undefined' && window.document.activeElement !== el) {
+          el.focus();
+          setDomSelectionOffsets(el, start, end);
+        }
+        return;
+      }
+
+      const currentBase =
+        pendingTypingStylesRef.current ??
+        getActiveTextStylesAtSelection(block.text, blockMarks, start, start);
+      const nextPending = currentBase.includes(style)
+        ? currentBase.filter((item) => item !== style)
+        : sortInlineTextStyles([...currentBase, style]);
+      setPendingStylesSync(nextPending);
+      if (el && typeof window !== 'undefined' && window.document.activeElement !== el) {
+        el.focus();
+        setDomSelectionOffsets(el, start, start);
+      }
+    },
+    [
+      disabled,
+      isRichText,
+      block.id,
+      block.text,
+      blockMarks,
+      onToggleTextStyle,
+      setPendingStylesSync,
+    ],
+  );
+
+  // Intercept browser beforeinput formatting commands on rich text
+  useEffect(() => {
+    if (!isRichText || disabled) {
+      return;
+    }
+    const el = richInputRef.current;
+    if (!el) {
+      return;
+    }
+    const handleNativeBeforeInput = (event: Event): void => {
+      const inputEvent = event as InputEvent;
+      const style = resolveInlineFormatBeforeInput(inputEvent.inputType);
+      if (style !== null) {
+        event.preventDefault();
+        handleToggleStyle(style);
+      }
+    };
+    el.addEventListener('beforeinput', handleNativeBeforeInput);
+    return () => {
+      el.removeEventListener('beforeinput', handleNativeBeforeInput);
+    };
+  }, [isRichText, disabled, handleToggleStyle]);
 
   const handleBlur = (event: FocusEvent<HTMLDivElement>): void => {
     const nextTarget = event.relatedTarget as Node | null;
     if (!event.currentTarget.contains(nextTarget)) {
+      setPendingStylesSync(null);
       onBlurBlock(block.id);
     }
   };
@@ -1447,6 +1800,152 @@ function EditableTextBlockItem({
     }
   };
 
+  const commitRichInputFromDom = (): void => {
+    const el = richInputRef.current;
+    if (!el || disabled || isComposingRef.current) {
+      return;
+    }
+    const nextText = extractPlainTextFromEditable(el);
+    const sel = getDomSelectionOffsets(el);
+    latestBlockTextRef.current = nextText;
+    lastSelectionRef.current = sel;
+    pendingSelectionRef.current = sel;
+    setSelectionOffsets(sel);
+    onTextChange(block.id, nextText, {
+      caretOffset: sel.end,
+      activeStyles: pendingTypingStylesRef.current,
+    });
+  };
+
+  const handleRichCopy = (event: ClipboardEvent<HTMLDivElement>): void => {
+    const el = richInputRef.current;
+    if (!el || block.text.length === 0) {
+      return;
+    }
+    const sel = getDomSelectionOffsets(el);
+    if (sel.start === 0 && sel.end === block.text.length) {
+      event.preventDefault();
+      onCopyBlock(block.id, event.clipboardData);
+      return;
+    }
+    if (sel.start < sel.end) {
+      event.preventDefault();
+      const selectedText = block.text.slice(sel.start, sel.end);
+      const selectedMarks = sliceTextMarks(blockMarks, sel.start, sel.end);
+      event.clipboardData.setData('text/plain', selectedText);
+      event.clipboardData.setData(
+        'text/html',
+        `<p>${renderInlineMarksHtml(selectedText, selectedMarks)}</p>`,
+      );
+    }
+  };
+
+  const handleRichCut = (event: ClipboardEvent<HTMLDivElement>): void => {
+    if (disabled) {
+      return;
+    }
+    const el = richInputRef.current;
+    if (!el || block.text.length === 0) {
+      return;
+    }
+    const sel = getDomSelectionOffsets(el);
+    if (sel.start === 0 && sel.end === block.text.length) {
+      event.preventDefault();
+      onCopyBlock(block.id, event.clipboardData);
+      pendingSelectionRef.current = { start: 0, end: 0 };
+      onTextChange(block.id, '', { caretOffset: 0, forceNewEntry: true });
+      return;
+    }
+    if (sel.start < sel.end) {
+      event.preventDefault();
+      const selectedText = block.text.slice(sel.start, sel.end);
+      const selectedMarks = sliceTextMarks(blockMarks, sel.start, sel.end);
+      event.clipboardData.setData('text/plain', selectedText);
+      event.clipboardData.setData(
+        'text/html',
+        `<p>${renderInlineMarksHtml(selectedText, selectedMarks)}</p>`,
+      );
+      const nextText = `${block.text.slice(0, sel.start)}${block.text.slice(sel.end)}`;
+      pendingSelectionRef.current = { start: sel.start, end: sel.start };
+      onTextChange(block.id, nextText, {
+        caretOffset: sel.start,
+        forceNewEntry: true,
+      });
+    }
+  };
+
+  const handleRichKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (disabled || event.nativeEvent.isComposing || isComposingRef.current) {
+      return;
+    }
+
+    const formatStyle = resolveInlineFormatShortcut(event);
+    if (formatStyle !== null) {
+      event.preventDefault();
+      handleToggleStyle(formatStyle);
+      return;
+    }
+
+    if (
+      (event.metaKey || event.ctrlKey) &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.key.toLowerCase() === 'd'
+    ) {
+      event.preventDefault();
+      onDuplicateBlock(block.id);
+      return;
+    }
+
+    if (
+      event.key === 'Enter' &&
+      event.shiftKey &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey
+    ) {
+      event.preventDefault();
+      const el = richInputRef.current;
+      const sel = el ? getDomSelectionOffsets(el) : lastSelectionRef.current;
+      const start = Math.max(0, Math.min(sel.start, block.text.length));
+      const end = Math.max(start, Math.min(sel.end, block.text.length));
+      const nextText = `${block.text.slice(0, start)}\n${block.text.slice(end)}`;
+      const nextCaret = start + 1;
+      pendingSelectionRef.current = { start: nextCaret, end: nextCaret };
+      onTextChange(block.id, nextText, {
+        caretOffset: nextCaret,
+        activeStyles: pendingTypingStylesRef.current,
+      });
+      return;
+    }
+
+    if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) {
+      return;
+    }
+
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      if (!event.repeat) {
+        onEnterInsertTextBlock(block.id);
+      }
+      return;
+    }
+
+    if (
+      (event.key === 'Backspace' || event.key === 'Delete') &&
+      !event.repeat &&
+      block.text.length === 0 &&
+      richInputRef.current &&
+      extractPlainTextFromEditable(richInputRef.current).length === 0
+    ) {
+      event.preventDefault();
+      onKeyboardDelete(
+        block.id,
+        event.key === 'Backspace' ? 'previous' : 'next',
+      );
+    }
+  };
+
   return (
     <div
       data-d-editor-block=""
@@ -1468,6 +1967,8 @@ function EditableTextBlockItem({
           variant={variant}
           label={meta.label}
           disabled={disabled}
+          activeStyles={isRichText ? effectiveActiveStyles : undefined}
+          onToggleStyle={isRichText ? handleToggleStyle : undefined}
           onVariantChange={onVariantChange}
           onCopy={(id) => onCopyBlock(id)}
           onCut={(id) => onCutBlock(id)}
@@ -1475,45 +1976,118 @@ function EditableTextBlockItem({
         />
       ) : null}
 
-      <textarea
-        ref={inputRef}
-        id={inputId}
-        aria-label={`${meta.label} content`}
-        value={block.text}
-        rows={rows}
-        disabled={disabled}
-        enterKeyHint="next"
-        placeholder={meta.placeholder}
-        data-d-editor-text-input={block.id}
-        onChange={(event) =>
-          onTextChange(block.id, event.target.value, {
-            caretOffset: event.target.selectionStart,
-          })
-        }
-        onCopy={handleTextareaCopy}
-        onCut={handleTextareaCut}
-        onPaste={(event) => onPasteInText(block, event)}
-        onKeyDown={handleKeyDown}
-        style={{
-          ...AUTO_SIZING_TEXTAREA_STYLE,
-          ...meta.typographyStyle,
-          display: 'block',
-          width: '100%',
-          height: 'auto',
-          boxSizing: 'border-box',
-          margin: 0,
-          padding: 0,
-          border: 'none',
-          outline: 'none',
-          backgroundColor: 'transparent',
-          color: 'inherit',
-          fontFamily: 'inherit',
-          whiteSpace: 'pre-wrap',
-          wordBreak: 'break-word',
-          overflow: 'hidden',
-          resize: 'none',
-        }}
-      />
+      {isRichText ? (
+        <div
+          ref={richInputRef}
+          id={inputId}
+          role="textbox"
+          aria-multiline="true"
+          aria-label={`${meta.label} content`}
+          aria-disabled={disabled ? 'true' : undefined}
+          contentEditable={!disabled}
+          suppressContentEditableWarning
+          enterKeyHint="next"
+          data-d-editor-text-input={block.id}
+          data-d-editor-rich-input=""
+          data-empty={block.text.length === 0 ? 'true' : 'false'}
+          data-placeholder={meta.placeholder}
+          dangerouslySetInnerHTML={{ __html: initialRichHtmlRef.current ?? '' }}
+          onInput={commitRichInputFromDom}
+          onFocus={() => {
+            if (richInputRef.current) {
+              const sel = getDomSelectionOffsets(richInputRef.current);
+              lastSelectionRef.current = sel;
+              setSelectionOffsets(sel);
+            }
+          }}
+          onCompositionStart={() => {
+            isComposingRef.current = true;
+          }}
+          onCompositionEnd={() => {
+            isComposingRef.current = false;
+            commitRichInputFromDom();
+          }}
+          onKeyDown={handleRichKeyDown}
+          onKeyUp={() => {
+            if (richInputRef.current) {
+              const sel = getDomSelectionOffsets(richInputRef.current);
+              lastSelectionRef.current = sel;
+              setSelectionOffsets(sel);
+            }
+          }}
+          onMouseUp={() => {
+            if (richInputRef.current) {
+              const sel = getDomSelectionOffsets(richInputRef.current);
+              lastSelectionRef.current = sel;
+              setSelectionOffsets(sel);
+            }
+          }}
+          onCopy={handleRichCopy}
+          onCut={handleRichCut}
+          onPaste={(event) => {
+            const sel = richInputRef.current
+              ? getDomSelectionOffsets(richInputRef.current)
+              : lastSelectionRef.current;
+            onPasteInText(block, event, sel);
+          }}
+          style={{
+            ...meta.typographyStyle,
+            display: 'block',
+            width: '100%',
+            minHeight: '1.65em',
+            boxSizing: 'border-box',
+            margin: 0,
+            padding: 0,
+            border: 'none',
+            outline: 'none',
+            backgroundColor: 'transparent',
+            color: 'inherit',
+            fontFamily: 'inherit',
+            whiteSpace: 'pre-wrap',
+            wordBreak: 'break-word',
+          }}
+        />
+      ) : (
+        <textarea
+          ref={inputRef}
+          id={inputId}
+          aria-label={`${meta.label} content`}
+          value={block.text}
+          rows={rows}
+          disabled={disabled}
+          enterKeyHint="next"
+          placeholder={meta.placeholder}
+          data-d-editor-text-input={block.id}
+          onChange={(event) =>
+            onTextChange(block.id, event.target.value, {
+              caretOffset: event.target.selectionStart,
+            })
+          }
+          onCopy={handleTextareaCopy}
+          onCut={handleTextareaCut}
+          onPaste={(event) => onPasteInText(block, event)}
+          onKeyDown={handleKeyDown}
+          style={{
+            ...AUTO_SIZING_TEXTAREA_STYLE,
+            ...meta.typographyStyle,
+            display: 'block',
+            width: '100%',
+            height: 'auto',
+            boxSizing: 'border-box',
+            margin: 0,
+            padding: 0,
+            border: 'none',
+            outline: 'none',
+            backgroundColor: 'transparent',
+            color: 'inherit',
+            fontFamily: 'inherit',
+            whiteSpace: 'pre-wrap',
+            wordBreak: 'break-word',
+            overflow: 'hidden',
+            resize: 'none',
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -2701,12 +3275,22 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
       return null;
     }
     const textBlockId = active.getAttribute('data-d-editor-text-input');
-    if (textBlockId && active instanceof HTMLTextAreaElement) {
-      return {
-        blockId: textBlockId,
-        field: 'text',
-        caretOffset: active.selectionStart ?? active.value.length,
-      };
+    if (textBlockId) {
+      if (active instanceof HTMLTextAreaElement) {
+        return {
+          blockId: textBlockId,
+          field: 'text',
+          caretOffset: active.selectionStart ?? active.value.length,
+        };
+      }
+      if (active.hasAttribute('data-d-editor-rich-input')) {
+        const sel = getDomSelectionOffsets(active);
+        return {
+          blockId: textBlockId,
+          field: 'text',
+          caretOffset: sel.end,
+        };
+      }
     }
     const altBlockId = active.getAttribute('data-d-editor-image-alt');
     if (altBlockId && active instanceof HTMLInputElement) {
@@ -3374,7 +3958,10 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
       meta?.caretOffset !== undefined && meta.caretOffset !== null
         ? meta.caretOffset
         : nextText.length;
-    const nextDoc = updateTextBlockContent(currentDoc, blockId, nextText);
+    const nextDoc = applyTextBlockEdit(currentDoc, blockId, nextText, {
+      caretAfter: nextCaret,
+      activeStyles: meta?.activeStyles,
+    });
     commitDocumentChange(nextDoc, {
       coalesceKey: getHistoryCoalesceKey('text', blockId),
       forceNewEntry: meta?.forceNewEntry ?? false,
@@ -3388,6 +3975,36 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
         field: 'text',
         caretOffset: nextCaret,
       },
+    });
+  };
+
+  const handleToggleTextStyle = (
+    blockId: string,
+    style: InlineTextStyle,
+    selectionStart: number,
+    selectionEnd: number,
+  ): void => {
+    if (!onChange) {
+      return;
+    }
+    const currentDoc = documentRef.current;
+    const nextDoc = toggleTextBlockStyle(
+      currentDoc,
+      blockId,
+      style,
+      selectionStart,
+      selectionEnd,
+    );
+    const sel: HistorySelection = {
+      blockId,
+      field: 'text',
+      caretOffset: selectionEnd,
+    };
+    commitDocumentChange(nextDoc, {
+      coalesceKey: null,
+      forceNewEntry: true,
+      selectionBefore: sel,
+      selectionAfter: sel,
     });
   };
 
@@ -4215,7 +4832,8 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
 
   const handlePasteInText = (
     block: TextLikeBlock,
-    event: ClipboardEvent<HTMLTextAreaElement>,
+    event: ClipboardEvent<HTMLElement>,
+    selectionRange?: DomSelectionOffsets,
   ): void => {
     if (!onChange) {
       return;
@@ -4233,6 +4851,7 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
 
     const first = parsed.blocks[0];
     const shouldIntercept =
+      block.type === 'text' ||
       plainTextOnly ||
       parsed.imageFiles.length > 0 ||
       parsed.pendingImages.length > 0 ||
@@ -4250,12 +4869,24 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
 
     event.preventDefault();
     const el = event.currentTarget;
+    const selStart =
+      selectionRange !== undefined
+        ? selectionRange.start
+        : el instanceof HTMLTextAreaElement
+          ? (el.selectionStart ?? block.text.length)
+          : block.text.length;
+    const selEnd =
+      selectionRange !== undefined
+        ? selectionRange.end
+        : el instanceof HTMLTextAreaElement
+          ? (el.selectionEnd ?? block.text.length)
+          : block.text.length;
     applyClipboardPasteResult(
       {
         kind: 'text',
         blockId: block.id,
-        selectionStart: el.selectionStart ?? block.text.length,
-        selectionEnd: el.selectionEnd ?? block.text.length,
+        selectionStart: selStart,
+        selectionEnd: selEnd,
       },
       parsed,
     );
@@ -4501,6 +5132,7 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
                     onBlurBlock={handleBlurBlock}
                     onAutoFocusHandled={() => setPendingFocusBlock(null)}
                     onTextChange={handleTextChange}
+                    onToggleTextStyle={handleToggleTextStyle}
                     onVariantChange={handleVariantChange}
                     onEnterInsertTextBlock={handleInsertTextAfterBlock}
                     onKeyboardDelete={handleKeyboardDelete}

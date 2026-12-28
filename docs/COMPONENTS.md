@@ -19,15 +19,16 @@ All blocks in the Text Family share `id` and `text` and can be freely converted 
 | Component | Wire `type` | Canonical JSON Shape | Edit Mode (`DEditor` / `DEditorView`) | Read-Only Mode (`DEditorViewer`) | Status |
 | --- | --- | --- | --- | --- | --- |
 | **Heading (1, 2, 3)** | `"heading"` | `{ "id", "type": "heading", "level": 1 \| 2 \| 3, "text" }` | Content-only heading input styled by level (`H1`/`H2`/`H3`); hover-revealed left 6-dot drag handle and right delete icon; floating top-left menu bar switches between `H1`, `H2`, `H3`, `Plain text`, plus compact `⋯` menu (`Copy`, `Cut`, `Duplicate`) | Semantic `<h1>` / `<h2>` / `<h3>` (Web) / header `Text` (Flutter) scaled by level, zero controls | Built (`v1`) |
-| **Plain text** | `"text"` | `{ "id", "type": "text", "text" }` | Content-only multi-line plain text input (auto-sizing on Web, multi-line `TextField` on Flutter); hover-revealed left 6-dot drag handle and right delete icon; floating top-left menu bar with type switcher and compact `⋯` menu (`Copy`, `Cut`, `Duplicate`) | Semantic `<p>` preserving `\n` (`white-space: pre-wrap`) / `Text` (Flutter), zero controls | Built (`v1`) |
+| **Plain text** | `"text"` | `{ "id", "type": "text", "text", "marks"?: [{ "start", "end", "styles": ("bold" \| "italic" \| "underline" \| "strikethrough")[] }] }` | Content-only multi-line rich text editor (SSR-safe controlled `contentEditable` on Web, `DRichTextEditingController`-backed `TextField` on Flutter); hover-revealed left 6-dot drag handle and right delete icon; floating top-left menu bar with type switcher, inline `B` / `I` / `U` / `S` toggle controls (plus `Cmd/Ctrl+B`, `Cmd/Ctrl+I`, `Cmd/Ctrl+U`, `Cmd/Ctrl+Shift+X` shortcuts and collapsed-caret typing-style toggles), and compact `⋯` menu (`Copy`, `Cut`, `Duplicate`). Converting to `heading` strips inline marks while preserving `id` and `text`. | Semantic `<p>` with nested `<strong>`, `<em>`, `<u>`, `<s>` preserving `\n` (`white-space: pre-wrap`) on Web / `Text.rich` (`TextSpan` with `TextDecoration.combine`) on Flutter, zero controls | Built (`v1`) |
 
 **Shared valid fixtures**:
 - `spec/fixtures/valid/empty-document.v1.json`
 - `spec/fixtures/valid/text-blocks.v1.json`
+- `spec/fixtures/valid/formatted-text-blocks.v1.json`
 
 **Planned future upgrades for the Text Family** (backwards-compatible optional fields):
 - Text alignment (`left`, `center`, `right`).
-- Inline rich-text marks (bold, italic, underline, inline code, links).
+- Additional inline marks (inline code, links).
 - Keyboard shortcuts (e.g., Markdown-style prefix conversion or Enter/Backspace block splitting & merging).
 
 ---
@@ -51,7 +52,7 @@ All blocks in the Text Family share `id` and `text` and can be freely converted 
 Both `DEditor` (Web) and `DEditorView` (Flutter) support lossless internal and external copy/paste through the pure-core clipboard codec (`parsePlainTextToBlocks`, `parseHtmlToBlocks`, `pasteBlocksAtSelection`):
 - **Internal Copy / Cut / Duplicate**: Compact `⋯` overflow menu inside each focused block's top-left floating menu bar plus keyboard shortcuts (`Cmd/Ctrl+C`, `Cmd/Ctrl+X`, `Cmd/Ctrl+D`). Writes canonical `ClipboardFragmentV1` JSON, semantic HTML (`data-d-editor-fragment`), and clean plain text.
 - **Plain-Text & Markdown Paste**: Automatically detects Markdown ATX headings (`#`–`######`, clamped to H1–H3) and paragraphs by default; `Cmd/Ctrl+Shift+V` forces plain-text-only paste.
-- **Rich HTML Paste**: Zero-DOM parser maps `<h1>`–`<h6>`, `<p>`, `<ul>`/`<ol>`, `<table>`, `<pre>`, `<blockquote>`, `<figure>/<figcaption>`, Google Docs wrappers, Microsoft Word `CF_HTML`, and `DEditorViewer` selections into canonical v1 blocks while stripping `<script>`, `<style>`, hidden nodes, XSS schemes, and 1×1 tracking pixels.
+- **Rich HTML Paste**: Zero-DOM parser maps `<h1>`–`<h6>`, `<p>`, `<ul>`/`<ol>`, `<table>`, `<pre>`, `<blockquote>`, `<figure>/<figcaption>`, inline formatting tags (`<b>`/`<strong>`, `<i>`/`<em>`, `<u>`, `<s>`/`<del>`/`<strike>`), Google Docs wrappers (including `font-weight: normal` overrides and inline CSS `font-weight`/`font-style`/`text-decoration`), Microsoft Word `CF_HTML`, and `DEditorViewer` selections into canonical v1 blocks while stripping `<script>`, `<style>`, hidden nodes, XSS schemes, and 1×1 tracking pixels. Inline marks are preserved on `Plain text` (`type: "text"`) blocks and stripped on headings.
 - **Strictly Upload-Only Pasted Images**:
   - Direct pasted screenshots / binary images (and Android/iOS keyboard `ContentInsertionConfiguration` images on Flutter) route through the host's existing upload callback (`image.onUpload` / `imageConfig.onUploadImage`) with concurrency limiting (`maxConcurrentImageUploads`, default `3`), local preview, progress, cancel, and retry UI.
   - `data:image/...` URIs inside pasted HTML are decoded and uploaded through `onUpload` / `onUploadImage` (or skipped if upload is not configured).

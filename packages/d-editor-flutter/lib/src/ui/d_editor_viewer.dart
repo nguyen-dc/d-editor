@@ -1,7 +1,9 @@
 import 'package:flutter/widgets.dart';
 
 import '../core/document.dart';
+import '../core/marks.dart';
 import 'd_editor_image_config.dart';
+import 'rich_text_editing_controller.dart';
 import 'text_block_meta.dart';
 
 /// Separate read-only Flutter widget that renders a completed `d-editor`
@@ -58,6 +60,7 @@ class DEditorViewer extends StatelessWidget {
       TextBlock() => _ReadOnlyTextBlock(
         key: ValueKey<String>('d-editor-viewer-block-${block.id}'),
         text: block.text,
+        marks: block.marks,
         isHeader: false,
         style: metaForTextVariant(TextBlockVariant.text).textStyle
             .copyWith(color: defaultColor),
@@ -74,12 +77,14 @@ class DEditorViewer extends StatelessWidget {
 class _ReadOnlyTextBlock extends StatelessWidget {
   const _ReadOnlyTextBlock({
     required this.text,
+    this.marks = const <TextMark>[],
     required this.isHeader,
     required this.style,
     super.key,
   });
 
   final String text;
+  final List<TextMark> marks;
   final bool isHeader;
   final TextStyle style;
 
@@ -87,7 +92,9 @@ class _ReadOnlyTextBlock extends StatelessWidget {
   Widget build(BuildContext context) {
     return Semantics(
       header: isHeader,
-      child: Text(text, style: style),
+      child: marks.isEmpty
+          ? Text(text, style: style)
+          : Text.rich(buildFormattedTextSpan(text, marks, baseStyle: style)),
     );
   }
 }

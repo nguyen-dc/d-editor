@@ -1,6 +1,7 @@
 import { useRef, useState, type ReactElement } from 'react';
 import type { Meta, StoryObj } from '@storybook/nextjs-vite';
 import emptyDocumentFixture from '../../../spec/fixtures/valid/empty-document.v1.json';
+import formattedTextBlocksFixture from '../../../spec/fixtures/valid/formatted-text-blocks.v1.json';
 import imageBlocksFixture from '../../../spec/fixtures/valid/image-blocks.v1.json';
 import textBlocksFixture from '../../../spec/fixtures/valid/text-blocks.v1.json';
 import {
@@ -565,6 +566,30 @@ export const TextBlocksSplitV1: Story = {
   args: {
     fixtureName: 'text-blocks.v1.json',
     initialFixture: textBlocksFixture,
+    initialMode: 'split',
+  },
+};
+
+export const FormattedTextBlocksEditV1: Story = {
+  args: {
+    fixtureName: 'formatted-text-blocks.v1.json',
+    initialFixture: formattedTextBlocksFixture,
+    initialMode: 'edit',
+  },
+};
+
+export const FormattedTextBlocksReadOnlyV1: Story = {
+  args: {
+    fixtureName: 'formatted-text-blocks.v1.json',
+    initialFixture: formattedTextBlocksFixture,
+    initialMode: 'readonly',
+  },
+};
+
+export const FormattedTextBlocksSplitV1: Story = {
+  args: {
+    fixtureName: 'formatted-text-blocks.v1.json',
+    initialFixture: formattedTextBlocksFixture,
     initialMode: 'split',
   },
 };

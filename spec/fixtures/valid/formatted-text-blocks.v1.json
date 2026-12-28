@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 1,
+  "id": "doc_formatted_text_001",
+  "blocks": [
+    {
+      "id": "blk_001",
+      "type": "heading",
+      "level": 1,
+      "text": "Formatted Plain Text"
+    },
+    {
+      "id": "blk_002",
+      "type": "text",
+      "text": "Use Bold, Italic, Underline, and Strikethrough inline.",
+      "marks": [
+        { "start": 4, "end": 8, "styles": ["bold"] },
+        { "start": 10, "end": 16, "styles": ["italic"] },
+        { "start": 18, "end": 27, "styles": ["underline"] },
+        { "start": 33, "end": 46, "styles": ["strikethrough"] }
+      ]
+    },
+    {
+      "id": "blk_003",
+      "type": "text",
+      "text": "Combine bold italic, underlined struck, or all four styles.",
+      "marks": [
+        { "start": 8, "end": 19, "styles": ["bold", "italic"] },
+        { "start": 21, "end": 38, "styles": ["underline", "strikethrough"] },
+        {
+          "start": 43,
+          "end": 51,
+          "styles": ["bold", "italic", "underline", "strikethrough"]
+        }
+      ]
+    },
+    {
+      "id": "blk_004",
+      "type": "text",
+      "text": "Line one 🚀 launch\nLine two updated.",
+      "marks": [
+        { "start": 12, "end": 27, "styles": ["bold"] },
+        { "start": 28, "end": 35, "styles": ["italic", "underline"] }
+      ]
+    },
+    {
+      "id": "blk_005",
+      "type": "text",
+      "text": "Unformatted plain text omits the marks field in canonical JSON."
+    }
+  ]
+}

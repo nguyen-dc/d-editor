@@ -4,6 +4,7 @@ import {
   type DocumentEnvelopeV1,
   type EditorBlock,
 } from './document.js';
+import { areTextMarksEqual } from './marks.js';
 
 export const DEFAULT_HISTORY_MAX_ENTRIES = 100 as const;
 export const DEFAULT_HISTORY_COALESCE_MS = 750 as const;
@@ -160,7 +161,11 @@ function areBlocksEqual(a: EditorBlock, b: EditorBlock): boolean {
     case 'heading':
       return b.type === 'heading' && a.level === b.level && a.text === b.text;
     case 'text':
-      return b.type === 'text' && a.text === b.text;
+      return (
+        b.type === 'text' &&
+        a.text === b.text &&
+        areTextMarksEqual(a.marks, b.marks)
+      );
     case 'image':
       return (
         b.type === 'image' &&

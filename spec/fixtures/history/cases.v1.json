@@ -316,6 +316,60 @@
         { "op": "clear" },
         { "op": "undo" }
       ]
+    },
+    {
+      "name": "inline-mark-formatting-undo-redo",
+      "initialDocument": {
+        "schemaVersion": 1,
+        "id": "doc_hist_marks",
+        "blocks": [
+          { "id": "blk_001", "type": "text", "text": "Hello world" }
+        ]
+      },
+      "steps": [
+        {
+          "op": "record",
+          "document": {
+            "schemaVersion": 1,
+            "id": "doc_hist_marks",
+            "blocks": [
+              {
+                "id": "blk_001",
+                "type": "text",
+                "text": "Hello world",
+                "marks": [{ "start": 6, "end": 11, "styles": ["bold"] }]
+              }
+            ]
+          },
+          "forceNewEntry": true,
+          "timestampMs": 100,
+          "selectionBefore": { "blockId": "blk_001", "field": "text", "caretOffset": 11 },
+          "selectionAfter": { "blockId": "blk_001", "field": "text", "caretOffset": 11 }
+        },
+        {
+          "op": "record",
+          "document": {
+            "schemaVersion": 1,
+            "id": "doc_hist_marks",
+            "blocks": [
+              {
+                "id": "blk_001",
+                "type": "text",
+                "text": "Hello world",
+                "marks": [{ "start": 6, "end": 11, "styles": ["bold", "italic"] }]
+              }
+            ]
+          },
+          "forceNewEntry": true,
+          "timestampMs": 200,
+          "selectionBefore": { "blockId": "blk_001", "field": "text", "caretOffset": 11 },
+          "selectionAfter": { "blockId": "blk_001", "field": "text", "caretOffset": 11 }
+        },
+        { "op": "undo" },
+        { "op": "undo" },
+        { "op": "redo" },
+        { "op": "redo" }
+      ]
     }
   ]
 }

@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 
 import '../core/clipboard.dart';
 import '../core/document.dart';
+import '../core/marks.dart';
 import 'd_editor_image_config.dart';
 
 /// Default concurrency cap when uploading multiple pasted images.
@@ -110,10 +111,12 @@ final class _CachedClipboardSnapshot {
   const _CachedClipboardSnapshot({
     required this.plainText,
     required this.fragment,
+    this.preserveSingleBlockType = true,
   });
 
   final String plainText;
   final ClipboardFragmentV1 fragment;
+  final bool preserveSingleBlockType;
 }
 
 _CachedClipboardSnapshot? _lastCopiedSnapshot;
@@ -202,6 +205,41 @@ Future<bool> writeBlocksToFlutterClipboard(
       await config!.onWriteClipboard!(payload);
     } else {
       await Clipboard.setData(ClipboardData(text: plainText));
+    }
+    return true;
+  } on Object {
+    return false;
+  }
+}
+
+/// Writes a partial inline text selection (with optional [marks]) to the
+/// Flutter clipboard so pasting inline into another `Plain text` block
+/// preserves formatting without replacing the entire target block.
+Future<bool> writeInlineSelectionToFlutterClipboard(
+  String text,
+  List<TextMark> marks, {
+  DEditorClipboardConfig? config,
+}) async {
+  if (text.isEmpty) {
+    return false;
+  }
+
+  final block = createTextBlock('clip_inline', text, marks);
+  final fragment = createClipboardFragment(<EditorBlock>[block]);
+  final html = '<p>${renderInlineMarksHtml(text, marks)}</p>';
+
+  _lastCopiedSnapshot = _CachedClipboardSnapshot(
+    plainText: text,
+    fragment: fragment,
+    preserveSingleBlockType: false,
+  );
+
+  final payload = DEditorClipboardPayload(plainText: text, html: html);
+  try {
+    if (config?.onWriteClipboard != null) {
+      await config!.onWriteClipboard!(payload);
+    } else {
+      await Clipboard.setData(ClipboardData(text: text));
     }
     return true;
   } on Object {
@@ -368,7 +406,7 @@ Future<FlutterClipboardReadResult?> readBlocksFromFlutterClipboard({
       blocks: truncated
           ? fragment.blocks.sublist(0, maxBlocks)
           : fragment.blocks,
-      preserveSingleBlockType: true,
+      preserveSingleBlockType: cached.preserveSingleBlockType,
       truncated: truncated,
       detectedMarkdown: false,
     );

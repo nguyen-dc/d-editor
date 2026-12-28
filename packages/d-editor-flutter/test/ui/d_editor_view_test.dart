@@ -1907,5 +1907,245 @@ void main() {
         expect(docB.blocks.length, equals(1));
       },
     );
+
+    testWidgets(
+      'supports Bold/Italic/Underline/Strikethrough formatting on Plain text via floating bar, shortcuts, typing styles, undo/redo, and hides buttons on headings',
+      (tester) async {
+        final historyController = DEditorHistoryController();
+        addTearDown(historyController.dispose);
+
+        var latestDoc = createEmptyDocument('doc_inline_fmt_widget');
+        latestDoc = insertBlock(
+          latestDoc,
+          createHeadingBlock('blk_h1', 1, 'Heading One'),
+        );
+        latestDoc = insertBlock(
+          latestDoc,
+          createTextBlock('blk_txt', 'Hello world'),
+        );
+
+        await tester.pumpWidget(
+          _EditorTestHost(
+            initialDocument: latestDoc,
+            historyController: historyController,
+            onDocChanged: (next) => latestDoc = next,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // 1. Focusing Heading shows floating menu WITHOUT B/I/U/S buttons
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-input-blk_h1')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-floating-menu-blk_h1')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-format-bold-blk_h1')),
+          findsNothing,
+        );
+
+        // 2. Focusing Plain text shows floating menu WITH B/I/U/S buttons
+        final textInputFinder = find.byKey(
+          const ValueKey<String>('d-editor-input-blk_txt'),
+        );
+        await tester.tap(textInputFinder);
+        await tester.pumpAndSettle();
+
+        final boldBtn = find.byKey(
+          const ValueKey<String>('d-editor-format-bold-blk_txt'),
+        );
+        final italicBtn = find.byKey(
+          const ValueKey<String>('d-editor-format-italic-blk_txt'),
+        );
+        final underlineBtn = find.byKey(
+          const ValueKey<String>('d-editor-format-underline-blk_txt'),
+        );
+        final strikeBtn = find.byKey(
+          const ValueKey<String>('d-editor-format-strikethrough-blk_txt'),
+        );
+        expect(boldBtn, findsOneWidget);
+        expect(italicBtn, findsOneWidget);
+        expect(underlineBtn, findsOneWidget);
+        expect(strikeBtn, findsOneWidget);
+
+        // 3. Select "world" [6, 11) and toggle Bold + Underline + Strikethrough via toolbar buttons
+        final textField = tester.widget<TextField>(textInputFinder);
+        final richController =
+            textField.controller! as DRichTextEditingController;
+        richController.selection = const TextSelection(
+          baseOffset: 6,
+          extentOffset: 11,
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(boldBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(underlineBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(strikeBtn);
+        await tester.pumpAndSettle();
+
+        expect(
+          (latestDoc.blocks[1] as TextBlock).marks,
+          equals(<TextMark>[
+            TextMark(
+              start: 6,
+              end: 11,
+              styles: const <InlineTextStyle>[
+                InlineTextStyle.bold,
+                InlineTextStyle.underline,
+                InlineTextStyle.strikethrough,
+              ],
+            ),
+          ]),
+        );
+
+        // 4. Toggle Italic via keyboard shortcut Cmd+I on preserved selection
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.meta);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyI);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.meta);
+        await tester.pumpAndSettle();
+
+        expect(
+          (latestDoc.blocks[1] as TextBlock).marks,
+          equals(<TextMark>[
+            TextMark(
+              start: 6,
+              end: 11,
+              styles: const <InlineTextStyle>[
+                InlineTextStyle.bold,
+                InlineTextStyle.italic,
+                InlineTextStyle.underline,
+                InlineTextStyle.strikethrough,
+              ],
+            ),
+          ]),
+        );
+
+        // 5. Undo removes Italic; Redo restores Italic
+        expect(historyController.undo(), isTrue);
+        await tester.pumpAndSettle();
+        expect(
+          (latestDoc.blocks[1] as TextBlock).marks,
+          equals(<TextMark>[
+            TextMark(
+              start: 6,
+              end: 11,
+              styles: const <InlineTextStyle>[
+                InlineTextStyle.bold,
+                InlineTextStyle.underline,
+                InlineTextStyle.strikethrough,
+              ],
+            ),
+          ]),
+        );
+
+        expect(historyController.redo(), isTrue);
+        await tester.pumpAndSettle();
+        expect(
+          (latestDoc.blocks[1] as TextBlock).marks.first.styles,
+          equals(const <InlineTextStyle>[
+            InlineTextStyle.bold,
+            InlineTextStyle.italic,
+            InlineTextStyle.underline,
+            InlineTextStyle.strikethrough,
+          ]),
+        );
+
+        // 6. Toggle Strikethrough off via Cmd+Shift+X
+        richController.selection = const TextSelection(
+          baseOffset: 6,
+          extentOffset: 11,
+        );
+        await tester.pumpAndSettle();
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.meta);
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.shift);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyX);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.shift);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.meta);
+        await tester.pumpAndSettle();
+
+        expect(
+          (latestDoc.blocks[1] as TextBlock).marks.first.styles,
+          equals(const <InlineTextStyle>[
+            InlineTextStyle.bold,
+            InlineTextStyle.italic,
+            InlineTextStyle.underline,
+          ]),
+        );
+
+        // 7. Collapsed-caret pending typing style toggle (multi-char + toggle off)
+        richController.selection = const TextSelection.collapsed(offset: 0);
+        await tester.pumpAndSettle();
+        await tester.tap(italicBtn);
+        await tester.pumpAndSettle();
+
+        // Simulate typing "!" then "?" at index 0..2 while Italic stays on
+        await tester.enterText(textInputFinder, '!Hello world');
+        await tester.pumpAndSettle();
+        expect(
+          (latestDoc.blocks[1] as TextBlock).marks.first,
+          equals(
+            TextMark(
+              start: 0,
+              end: 1,
+              styles: const <InlineTextStyle>[InlineTextStyle.italic],
+            ),
+          ),
+        );
+
+        richController.value = const TextEditingValue(
+          text: '!?Hello world',
+          selection: TextSelection.collapsed(offset: 2),
+        );
+        tester
+            .widget<TextField>(textInputFinder)
+            .onChanged
+            ?.call('!?Hello world');
+        await tester.pumpAndSettle();
+        expect(
+          (latestDoc.blocks[1] as TextBlock).marks.first,
+          equals(
+            TextMark(
+              start: 0,
+              end: 2,
+              styles: const <InlineTextStyle>[InlineTextStyle.italic],
+            ),
+          ),
+        );
+
+        richController.value = const TextEditingValue(
+          text: '!?Hello world',
+          selection: TextSelection.collapsed(offset: 2),
+        );
+        tester.widget<TextField>(textInputFinder).onChanged?.call('!?Hello world');
+        await tester.pumpAndSettle();
+        expect(
+          (latestDoc.blocks[1] as TextBlock).marks.first,
+          equals(
+            TextMark(
+              start: 0,
+              end: 2,
+              styles: const <InlineTextStyle>[InlineTextStyle.italic],
+            ),
+          ),
+        );
+
+        // 8. Converting formatted Plain text to Heading strips inline marks
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-type-blk_txt')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Heading 2').last);
+        await tester.pumpAndSettle();
+        expect(
+          latestDoc.blocks[1],
+          equals(HeadingBlock(id: 'blk_txt', level: 2, text: '!?Hello world')),
+        );
+      },
+    );
   });
 }

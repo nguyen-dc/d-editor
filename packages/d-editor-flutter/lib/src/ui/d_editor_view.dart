@@ -9,9 +9,11 @@ import 'package:material_ui/material_ui.dart';
 import '../core/clipboard.dart';
 import '../core/document.dart';
 import '../core/history.dart';
+import '../core/marks.dart';
 import 'd_editor_clipboard_config.dart';
 import 'd_editor_history_config.dart';
 import 'd_editor_image_config.dart';
+import 'rich_text_editing_controller.dart';
 import 'text_block_meta.dart';
 
 sealed class _PendingImageUploadTask {
@@ -62,6 +64,12 @@ class _UndoDocumentIntent extends Intent {
 
 class _RedoDocumentIntent extends Intent {
   const _RedoDocumentIntent();
+}
+
+class _ToggleInlineStyleIntent extends Intent {
+  const _ToggleInlineStyleIntent(this.style);
+
+  final InlineTextStyle style;
 }
 
 class _EditorHistoryShortcuts extends StatelessWidget {
@@ -243,8 +251,8 @@ class _DEditorViewState extends State<DEditorView> {
     debugLabel: 'd-editor-empty-insert-trigger',
   );
   final Map<String, GlobalKey> _blockRowKeys = <String, GlobalKey>{};
-  final Map<String, TextEditingController> _controllers =
-      <String, TextEditingController>{};
+  final Map<String, DRichTextEditingController> _controllers =
+      <String, DRichTextEditingController>{};
   final Map<String, TextEditingController> _altControllers =
       <String, TextEditingController>{};
   final Map<String, TextEditingController> _captionControllers =
@@ -1114,6 +1122,25 @@ class _DEditorViewState extends State<DEditorView> {
     }
   }
 
+  void _syncRichController(String blockId, String text, List<TextMark> marks) {
+    final existing = _controllers[blockId];
+    if (existing == null) {
+      _controllers[blockId] = DRichTextEditingController(
+        text: text,
+        marks: marks,
+      );
+    } else {
+      existing.setMarks(marks);
+      if (existing.text != text) {
+        existing.value = existing.value.copyWith(
+          text: text,
+          selection: TextSelection.collapsed(offset: text.length),
+          composing: TextRange.empty,
+        );
+      }
+    }
+  }
+
   void _syncBlockResources(DocumentEnvelopeV1 doc) {
     final activeTextIds = <String>{};
     final activeImageIds = <String>{};
@@ -1126,7 +1153,11 @@ class _DEditorViewState extends State<DEditorView> {
 
       if (block is TextLikeBlock) {
         activeTextIds.add(block.id);
-        _syncController(_controllers, block.id, block.text);
+        _syncRichController(
+          block.id,
+          block.text,
+          block is TextBlock ? block.marks : const <TextMark>[],
+        );
       } else if (block is ImageBlock) {
         activeImageIds.add(block.id);
         _ensureImageFieldFocusNodes(block.id);
@@ -1271,6 +1302,7 @@ class _DEditorViewState extends State<DEditorView> {
     String blockId,
     String nextText, {
     bool forceNewEntry = false,
+    List<InlineTextStyle>? activeStyles,
   }) {
     if (widget.onChanged == null) {
       return;
@@ -1287,7 +1319,13 @@ class _DEditorViewState extends State<DEditorView> {
     final nextCaret = controller != null && controller.selection.isValid
         ? controller.selection.baseOffset.clamp(0, nextText.length)
         : nextText.length;
-    final nextDoc = updateTextBlockContent(widget.document, blockId, nextText);
+    final nextDoc = applyTextBlockEdit(
+      widget.document,
+      blockId,
+      nextText,
+      caretAfter: nextCaret,
+      activeStyles: activeStyles,
+    );
     _commitDocumentChange(
       nextDoc,
       coalesceKey: 'text:$blockId',
@@ -1305,6 +1343,47 @@ class _DEditorViewState extends State<DEditorView> {
       ),
       hasSelectionAfter: true,
     );
+  }
+
+  void _handleToggleTextStyle(
+    String blockId,
+    InlineTextStyle style,
+    int selectionStart,
+    int selectionEnd,
+  ) {
+    if (widget.onChanged == null) {
+      return;
+    }
+    final nextDoc = toggleTextBlockStyle(
+      widget.document,
+      blockId,
+      style,
+      selectionStart,
+      selectionEnd,
+    );
+    final sel = HistorySelection(
+      blockId: blockId,
+      field: HistorySelectionField.text,
+      caretOffset: selectionEnd,
+    );
+    _commitDocumentChange(
+      nextDoc,
+      forceNewEntry: true,
+      selectionBefore: sel,
+      hasSelectionBefore: true,
+      selectionAfter: sel,
+      hasSelectionAfter: true,
+    );
+    final controller = _controllers[blockId];
+    if (controller != null) {
+      final len = controller.text.length;
+      final start = selectionStart.clamp(0, len);
+      final end = selectionEnd.clamp(start, len);
+      controller.selection = TextSelection(
+        baseOffset: start,
+        extentOffset: end,
+      );
+    }
   }
 
   void _handleVariantChanged(String blockId, TextBlockVariant nextVariant) {
@@ -2611,7 +2690,9 @@ class _DEditorViewState extends State<DEditorView> {
       onRedo: _performShortcutRedo,
       onDismissFocus: () => _handleDismissFocus(textBlock.id),
       onTextChanged: _handleTextChanged,
+      onToggleTextStyle: _handleToggleTextStyle,
       onVariantChanged: _handleVariantChanged,
+      clipboardConfig: widget.clipboardConfig,
       onEnterPressed: () => _handleInsertTextAfterBlock(textBlock.id),
       onCopy: () => unawaited(_handleCopyBlock(textBlock.id)),
       onCut: () => unawaited(_handleCutBlock(textBlock.id)),
@@ -3544,6 +3625,7 @@ class _EditableTextBlockItem extends StatefulWidget {
     required this.onRedo,
     required this.onDismissFocus,
     required this.onTextChanged,
+    required this.onToggleTextStyle,
     required this.onVariantChanged,
     required this.onEnterPressed,
     required this.onCopy,
@@ -3551,11 +3633,12 @@ class _EditableTextBlockItem extends StatefulWidget {
     required this.onDuplicate,
     required this.onInsertKeyboardContent,
     required this.onPasteAtSelection,
+    this.clipboardConfig,
     super.key,
   });
 
   final TextLikeBlock block;
-  final TextEditingController controller;
+  final DRichTextEditingController controller;
   final FocusNode focusNode;
   final bool isFocused;
   final bool enabled;
@@ -3563,8 +3646,20 @@ class _EditableTextBlockItem extends StatefulWidget {
   final VoidCallback onUndo;
   final VoidCallback onRedo;
   final VoidCallback onDismissFocus;
-  final void Function(String blockId, String nextText, {bool forceNewEntry})
+  final void Function(
+    String blockId,
+    String nextText, {
+    bool forceNewEntry,
+    List<InlineTextStyle>? activeStyles,
+  })
   onTextChanged;
+  final void Function(
+    String blockId,
+    InlineTextStyle style,
+    int selectionStart,
+    int selectionEnd,
+  )
+  onToggleTextStyle;
   final void Function(String blockId, TextBlockVariant nextVariant)
   onVariantChanged;
   final VoidCallback onEnterPressed;
@@ -3578,6 +3673,7 @@ class _EditableTextBlockItem extends StatefulWidget {
     required bool plainTextOnly,
   })
   onPasteAtSelection;
+  final DEditorClipboardConfig? clipboardConfig;
 
   @override
   State<_EditableTextBlockItem> createState() => _EditableTextBlockItemState();
@@ -3586,22 +3682,104 @@ class _EditableTextBlockItem extends StatefulWidget {
 class _EditableTextBlockItemState extends State<_EditableTextBlockItem> {
   final LayerLink _layerLink = LayerLink();
   final OverlayPortalController _overlayController = OverlayPortalController();
+  final ValueNotifier<List<InlineTextStyle>?> _pendingTypingStyles =
+      ValueNotifier<List<InlineTextStyle>?>(null);
   bool _isMenuOpen = false;
+  late String _lastObservedText;
+  late TextSelection _lastObservedSelection;
 
   Object get _tapGroupId => 'd-editor-block-group-${widget.block.id}';
 
   @override
   void initState() {
     super.initState();
+    _lastObservedText = widget.controller.text;
+    _lastObservedSelection = widget.controller.selection;
+    widget.controller.addListener(_handleControllerChanged);
     _scheduleOverlaySync();
   }
 
   @override
   void didUpdateWidget(covariant _EditableTextBlockItem oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller)) {
+      oldWidget.controller.removeListener(_handleControllerChanged);
+      _lastObservedText = widget.controller.text;
+      _lastObservedSelection = widget.controller.selection;
+      widget.controller.addListener(_handleControllerChanged);
+    }
     if (oldWidget.isFocused != widget.isFocused) {
+      if (!widget.isFocused) {
+        _pendingTypingStyles.value = null;
+      }
       _scheduleOverlaySync();
     }
+    if (oldWidget.block.type != widget.block.type) {
+      _pendingTypingStyles.value = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_handleControllerChanged);
+    _pendingTypingStyles.dispose();
+    super.dispose();
+  }
+
+  void _handleControllerChanged() {
+    final nextText = widget.controller.text;
+    final nextSelection = widget.controller.selection;
+    if (nextText == _lastObservedText &&
+        _lastObservedSelection.isValid &&
+        nextSelection.isValid &&
+        nextSelection != _lastObservedSelection) {
+      _pendingTypingStyles.value = null;
+    }
+    _lastObservedText = nextText;
+    _lastObservedSelection = nextSelection;
+  }
+
+  void _handleToggleStyle(InlineTextStyle style) {
+    if (!widget.enabled || widget.block is! TextBlock) {
+      return;
+    }
+    final textBlock = widget.block as TextBlock;
+    final selection = widget.controller.selection;
+    final textLen = textBlock.text.length;
+
+    if (selection.isValid && !selection.isCollapsed) {
+      final rawStart = selection.start < selection.end
+          ? selection.start
+          : selection.end;
+      final rawEnd = selection.start < selection.end
+          ? selection.end
+          : selection.start;
+      final start = rawStart.clamp(0, textLen);
+      final end = rawEnd.clamp(start, textLen);
+      if (start < end) {
+        _pendingTypingStyles.value = null;
+        widget.onToggleTextStyle(textBlock.id, style, start, end);
+        widget.focusNode.requestFocus();
+        return;
+      }
+    }
+
+    final caretPos = selection.isValid
+        ? selection.baseOffset.clamp(0, textLen)
+        : textLen;
+    final currentBase =
+        _pendingTypingStyles.value ??
+        getActiveTextStylesAtSelection(
+          textBlock.text,
+          textBlock.marks,
+          caretPos,
+          caretPos,
+        );
+    final nextPending = currentBase.contains(style)
+        ? currentBase.where((item) => item != style).toList(growable: false)
+        : sortInlineTextStyles(<InlineTextStyle>[...currentBase, style]);
+    _pendingTypingStyles.value = nextPending;
+    widget.focusNode.requestFocus();
   }
 
   void _scheduleOverlaySync() {
@@ -3656,8 +3834,23 @@ class _EditableTextBlockItemState extends State<_EditableTextBlockItem> {
     }
 
     final selected = text.substring(start, end);
-    resetFlutterClipboardCache();
-    unawaited(Clipboard.setData(ClipboardData(text: selected)));
+    if (widget.block is TextBlock) {
+      final slicedMarks = sliceTextMarks(
+        (widget.block as TextBlock).marks,
+        start,
+        end,
+      );
+      unawaited(
+        writeInlineSelectionToFlutterClipboard(
+          selected,
+          slicedMarks,
+          config: widget.clipboardConfig,
+        ),
+      );
+    } else {
+      resetFlutterClipboardCache();
+      unawaited(Clipboard.setData(ClipboardData(text: selected)));
+    }
     if (isCut && widget.enabled) {
       final nextText = '${text.substring(0, start)}${text.substring(end)}';
       widget.onTextChanged(widget.block.id, nextText, forceNewEntry: true);
@@ -3673,6 +3866,7 @@ class _EditableTextBlockItemState extends State<_EditableTextBlockItem> {
   Widget build(BuildContext context) {
     final variant = getTextBlockVariant(widget.block);
     final meta = metaForTextVariant(variant);
+    final isRichText = widget.block is TextBlock;
 
     return OverlayPortal(
       controller: _overlayController,
@@ -3696,6 +3890,9 @@ class _EditableTextBlockItemState extends State<_EditableTextBlockItem> {
                   variant: variant,
                   label: meta.label,
                   enabled: widget.enabled,
+                  controller: widget.controller,
+                  pendingTypingStyles: _pendingTypingStyles,
+                  onToggleStyle: isRichText ? _handleToggleStyle : null,
                   onMenuOpenChanged: (isOpen) {
                     _isMenuOpen = isOpen;
                   },
@@ -3722,18 +3919,49 @@ class _EditableTextBlockItemState extends State<_EditableTextBlockItem> {
             }
           },
           child: Shortcuts(
-            shortcuts: const <ShortcutActivator, Intent>{
-              SingleActivator(LogicalKeyboardKey.keyD, meta: true):
-                  _DuplicateBlockIntent(),
-              SingleActivator(LogicalKeyboardKey.keyD, control: true):
-                  _DuplicateBlockIntent(),
-              SingleActivator(LogicalKeyboardKey.keyV, meta: true, shift: true):
-                  _PastePlainTextIntent(),
-              SingleActivator(
+            shortcuts: <ShortcutActivator, Intent>{
+              const SingleActivator(LogicalKeyboardKey.keyD, meta: true):
+                  const _DuplicateBlockIntent(),
+              const SingleActivator(LogicalKeyboardKey.keyD, control: true):
+                  const _DuplicateBlockIntent(),
+              const SingleActivator(
+                LogicalKeyboardKey.keyV,
+                meta: true,
+                shift: true,
+              ): const _PastePlainTextIntent(),
+              const SingleActivator(
                 LogicalKeyboardKey.keyV,
                 control: true,
                 shift: true,
-              ): _PastePlainTextIntent(),
+              ): const _PastePlainTextIntent(),
+              if (isRichText) ...const <ShortcutActivator, Intent>{
+                SingleActivator(LogicalKeyboardKey.keyB, meta: true):
+                    _ToggleInlineStyleIntent(InlineTextStyle.bold),
+                SingleActivator(LogicalKeyboardKey.keyB, control: true):
+                    _ToggleInlineStyleIntent(InlineTextStyle.bold),
+                SingleActivator(LogicalKeyboardKey.keyI, meta: true):
+                    _ToggleInlineStyleIntent(InlineTextStyle.italic),
+                SingleActivator(LogicalKeyboardKey.keyI, control: true):
+                    _ToggleInlineStyleIntent(InlineTextStyle.italic),
+                SingleActivator(LogicalKeyboardKey.keyU, meta: true):
+                    _ToggleInlineStyleIntent(InlineTextStyle.underline),
+                SingleActivator(LogicalKeyboardKey.keyU, control: true):
+                    _ToggleInlineStyleIntent(InlineTextStyle.underline),
+                SingleActivator(
+                  LogicalKeyboardKey.keyX,
+                  meta: true,
+                  shift: true,
+                ): _ToggleInlineStyleIntent(
+                  InlineTextStyle.strikethrough,
+                ),
+                SingleActivator(
+                  LogicalKeyboardKey.keyX,
+                  control: true,
+                  shift: true,
+                ): _ToggleInlineStyleIntent(
+                  InlineTextStyle.strikethrough,
+                ),
+              },
             },
             child: Actions(
               actions: <Type, Action<Intent>>{
@@ -3745,6 +3973,13 @@ class _EditableTextBlockItemState extends State<_EditableTextBlockItem> {
                     return null;
                   },
                 ),
+                _ToggleInlineStyleIntent:
+                    CallbackAction<_ToggleInlineStyleIntent>(
+                      onInvoke: (intent) {
+                        _handleToggleStyle(intent.style);
+                        return null;
+                      },
+                    ),
                 _PastePlainTextIntent: CallbackAction<_PastePlainTextIntent>(
                   onInvoke: (_) {
                     _triggerPaste(plainTextOnly: true);
@@ -3799,8 +4034,11 @@ class _EditableTextBlockItemState extends State<_EditableTextBlockItem> {
                 ),
                 onEditingComplete: () {},
                 onSubmitted: (_) => widget.onEnterPressed(),
-                onChanged: (nextText) =>
-                    widget.onTextChanged(widget.block.id, nextText),
+                onChanged: (nextText) => widget.onTextChanged(
+                  widget.block.id,
+                  nextText,
+                  activeStyles: _pendingTypingStyles.value,
+                ),
               ),
             ),
           ),
@@ -4565,26 +4803,50 @@ class _FloatingTextMenuBar extends StatelessWidget {
     required this.variant,
     required this.label,
     required this.enabled,
+    required this.controller,
+    required this.pendingTypingStyles,
     required this.onMenuOpenChanged,
     required this.onVariantChanged,
     required this.onCopy,
     required this.onCut,
     required this.onDuplicate,
+    this.onToggleStyle,
   });
 
   final String blockId;
   final TextBlockVariant variant;
   final String label;
   final bool enabled;
+  final DRichTextEditingController controller;
+  final ValueNotifier<List<InlineTextStyle>?> pendingTypingStyles;
   final ValueChanged<bool> onMenuOpenChanged;
   final ValueChanged<TextBlockVariant> onVariantChanged;
+  final ValueChanged<InlineTextStyle>? onToggleStyle;
   final VoidCallback onCopy;
   final VoidCallback onCut;
   final VoidCallback onDuplicate;
 
+  List<InlineTextStyle> _resolveActiveStyles() {
+    final text = controller.text;
+    final selection = controller.selection;
+    final rawStart = selection.isValid ? selection.start : text.length;
+    final rawEnd = selection.isValid ? selection.end : text.length;
+    final start = (rawStart < rawEnd ? rawStart : rawEnd).clamp(0, text.length);
+    final end = (rawStart < rawEnd ? rawEnd : rawStart).clamp(
+      start,
+      text.length,
+    );
+    if (start == end && pendingTypingStyles.value != null) {
+      return pendingTypingStyles.value!;
+    }
+    return getActiveTextStylesAtSelection(text, controller.marks, start, end);
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final showFormatting =
+        variant == TextBlockVariant.text && onToggleStyle != null;
 
     return Material(
       key: ValueKey<String>('d-editor-floating-menu-$blockId'),
@@ -4632,6 +4894,104 @@ class _FloatingTextMenuBar extends StatelessWidget {
                 ),
               ),
             ),
+            if (showFormatting) ...<Widget>[
+              SizedBox(
+                height: 18,
+                child: VerticalDivider(
+                  width: 8,
+                  color: theme.colorScheme.outlineVariant,
+                ),
+              ),
+              Focus(
+                canRequestFocus: false,
+                descendantsAreFocusable: false,
+                child: ListenableBuilder(
+                  listenable: Listenable.merge(<Listenable>[
+                    controller,
+                    pendingTypingStyles,
+                  ]),
+                  builder: (context, _) {
+                    final activeStyles = _resolveActiveStyles();
+                    return Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        _InlineFormatButton(
+                          key: ValueKey<String>(
+                            'd-editor-format-bold-$blockId',
+                          ),
+                          label: 'B',
+                          semanticLabel: 'Bold',
+                          tooltip: 'Bold (Cmd/Ctrl+B)',
+                          isActive: activeStyles.contains(InlineTextStyle.bold),
+                          enabled: enabled,
+                          textStyle: const TextStyle(
+                            fontWeight: FontWeight.w700,
+                          ),
+                          onPressed: () => onToggleStyle!(InlineTextStyle.bold),
+                        ),
+                        const SizedBox(width: 2),
+                        _InlineFormatButton(
+                          key: ValueKey<String>(
+                            'd-editor-format-italic-$blockId',
+                          ),
+                          label: 'I',
+                          semanticLabel: 'Italic',
+                          tooltip: 'Italic (Cmd/Ctrl+I)',
+                          isActive: activeStyles.contains(
+                            InlineTextStyle.italic,
+                          ),
+                          enabled: enabled,
+                          textStyle: const TextStyle(
+                            fontStyle: FontStyle.italic,
+                            fontWeight: FontWeight.w600,
+                          ),
+                          onPressed: () =>
+                              onToggleStyle!(InlineTextStyle.italic),
+                        ),
+                        const SizedBox(width: 2),
+                        _InlineFormatButton(
+                          key: ValueKey<String>(
+                            'd-editor-format-underline-$blockId',
+                          ),
+                          label: 'U',
+                          semanticLabel: 'Underline',
+                          tooltip: 'Underline (Cmd/Ctrl+U)',
+                          isActive: activeStyles.contains(
+                            InlineTextStyle.underline,
+                          ),
+                          enabled: enabled,
+                          textStyle: const TextStyle(
+                            decoration: TextDecoration.underline,
+                            fontWeight: FontWeight.w600,
+                          ),
+                          onPressed: () =>
+                              onToggleStyle!(InlineTextStyle.underline),
+                        ),
+                        const SizedBox(width: 2),
+                        _InlineFormatButton(
+                          key: ValueKey<String>(
+                            'd-editor-format-strikethrough-$blockId',
+                          ),
+                          label: 'S',
+                          semanticLabel: 'Strikethrough',
+                          tooltip: 'Strikethrough (Cmd/Ctrl+Shift+X)',
+                          isActive: activeStyles.contains(
+                            InlineTextStyle.strikethrough,
+                          ),
+                          enabled: enabled,
+                          textStyle: const TextStyle(
+                            decoration: TextDecoration.lineThrough,
+                            fontWeight: FontWeight.w600,
+                          ),
+                          onPressed: () =>
+                              onToggleStyle!(InlineTextStyle.strikethrough),
+                        ),
+                      ],
+                    );
+                  },
+                ),
+              ),
+            ],
             SizedBox(
               height: 18,
               child: VerticalDivider(
@@ -4648,6 +5008,68 @@ class _FloatingTextMenuBar extends StatelessWidget {
               onDuplicate: onDuplicate,
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _InlineFormatButton extends StatelessWidget {
+  const _InlineFormatButton({
+    required this.label,
+    required this.semanticLabel,
+    required this.tooltip,
+    required this.isActive,
+    required this.enabled,
+    required this.textStyle,
+    required this.onPressed,
+    super.key,
+  });
+
+  final String label;
+  final String semanticLabel;
+  final String tooltip;
+  final bool isActive;
+  final bool enabled;
+  final TextStyle textStyle;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final bgColor = isActive
+        ? theme.colorScheme.onSurface
+        : const Color(0x00000000);
+    final fgColor = !enabled
+        ? theme.colorScheme.onSurface.withValues(alpha: 0.38)
+        : isActive
+        ? theme.colorScheme.surface
+        : theme.colorScheme.onSurfaceVariant;
+
+    return Semantics(
+      button: true,
+      toggled: isActive,
+      label: semanticLabel,
+      child: Tooltip(
+        message: tooltip,
+        child: Material(
+          color: bgColor,
+          borderRadius: BorderRadius.circular(6),
+          child: InkWell(
+            canRequestFocus: false,
+            borderRadius: BorderRadius.circular(6),
+            onTap: enabled ? onPressed : null,
+            child: SizedBox(
+              width: 28,
+              height: 28,
+              child: Center(
+                child: Text(
+                  label,
+                  style: textStyle.copyWith(fontSize: 13, color: fgColor),
+                ),
+              ),
+            ),
+          ),
         ),
       ),
     );

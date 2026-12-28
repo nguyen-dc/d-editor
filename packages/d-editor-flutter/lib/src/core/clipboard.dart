@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'document.dart';
+import 'marks.dart';
 
 /// Supported clipboard fragment wire version.
 const int clipboardFragmentVersion = 1;
@@ -355,6 +356,36 @@ ClipboardFragmentV1? tryDeserializeClipboardFragment(String json) {
   }
 }
 
+/// Renders [text] and its inline [marks] to canonical nested semantic HTML
+/// (`<strong>`, `<em>`, `<u>`, `<s>`, with `\n` encoded as `<br>`).
+String renderInlineMarksHtml(
+  String text, [
+  List<TextMark> marks = const <TextMark>[],
+]) {
+  if (text.isEmpty) {
+    return '';
+  }
+  final segments = splitTextWithMarks(text, marks);
+  final buffer = StringBuffer();
+  for (final segment in segments) {
+    var html = escapeHtml(segment.text).replaceAll('\n', '<br>');
+    if (segment.styles.contains(InlineTextStyle.strikethrough)) {
+      html = '<s>$html</s>';
+    }
+    if (segment.styles.contains(InlineTextStyle.underline)) {
+      html = '<u>$html</u>';
+    }
+    if (segment.styles.contains(InlineTextStyle.italic)) {
+      html = '<em>$html</em>';
+    }
+    if (segment.styles.contains(InlineTextStyle.bold)) {
+      html = '<strong>$html</strong>';
+    }
+    buffer.write(html);
+  }
+  return buffer.toString();
+}
+
 /// Exports [blocks] as semantic HTML carrying the canonical `data-d-editor-fragment`.
 String blocksToHtml(List<EditorBlock> blocks) {
   final fragment = createClipboardFragment(blocks);
@@ -368,7 +399,7 @@ String blocksToHtml(List<EditorBlock> blocks) {
         final htmlText = escapeHtml(block.text).replaceAll('\n', '<br>');
         parts.add('<$tag>$htmlText</$tag>');
       case TextBlock():
-        final htmlText = escapeHtml(block.text).replaceAll('\n', '<br>');
+        final htmlText = renderInlineMarksHtml(block.text, block.marks);
         parts.add('<p>$htmlText</p>');
       case ImageBlock():
         final imgTag = _isSafeExportImageUrl(block.src)
@@ -973,6 +1004,299 @@ String _normalizeHtmlInlineText(
 /// caller explicitly enables [allowDataUriImageUpload] or
 /// [allowRemoteImageImport]. Otherwise non-tracking images are skipped and
 /// counted in [ParseHtmlResult.skippedImageCount].
+final class _HtmlStyleState {
+  const _HtmlStyleState({
+    this.bold = false,
+    this.italic = false,
+    this.underline = false,
+    this.strikethrough = false,
+  });
+
+  final bool bold;
+  final bool italic;
+  final bool underline;
+  final bool strikethrough;
+
+  List<InlineTextStyle> toStyles() {
+    if (!bold && !italic && !underline && !strikethrough) {
+      return const <InlineTextStyle>[];
+    }
+    return List<InlineTextStyle>.unmodifiable(<InlineTextStyle>[
+      if (bold) InlineTextStyle.bold,
+      if (italic) InlineTextStyle.italic,
+      if (underline) InlineTextStyle.underline,
+      if (strikethrough) InlineTextStyle.strikethrough,
+    ]);
+  }
+}
+
+final class _HtmlStyleFrame {
+  const _HtmlStyleFrame({required this.tag, required this.state});
+
+  final String tag;
+  final _HtmlStyleState state;
+}
+
+final class _StyledHtmlRun {
+  const _StyledHtmlRun({required this.text, required this.styles});
+
+  final String text;
+  final List<InlineTextStyle> styles;
+}
+
+final class _NormalizedHtmlLine {
+  const _NormalizedHtmlLine({
+    required this.chars,
+    required this.styles,
+    required this.newlineStyle,
+  });
+
+  final List<int> chars;
+  final List<List<InlineTextStyle>> styles;
+  final List<InlineTextStyle> newlineStyle;
+}
+
+final RegExp _cssImportantPattern = RegExp(
+  r'!important\b',
+  caseSensitive: false,
+);
+final RegExp _cssWhitespaceSplitPattern = RegExp(r'\s+');
+
+_HtmlStyleState _computeNextHtmlStyleState(
+  _HtmlStyleState parent,
+  String tag,
+  Map<String, String> attrs,
+) {
+  var bold = parent.bold;
+  var italic = parent.italic;
+  var underline = parent.underline;
+  var strikethrough = parent.strikethrough;
+
+  switch (tag) {
+    case 'b':
+    case 'strong':
+      bold = true;
+    case 'i':
+    case 'em':
+      italic = true;
+    case 'u':
+    case 'ins':
+      underline = true;
+    case 's':
+    case 'del':
+    case 'strike':
+      strikethrough = true;
+    default:
+      break;
+  }
+
+  final rawStyle = attrs['style'];
+  if (rawStyle != null && rawStyle.isNotEmpty) {
+    for (final declaration in rawStyle.split(';')) {
+      final colonIdx = declaration.indexOf(':');
+      if (colonIdx == -1) {
+        continue;
+      }
+      final prop = declaration.substring(0, colonIdx).trim().toLowerCase();
+      final rawVal = declaration
+          .substring(colonIdx + 1)
+          .replaceAll(_cssImportantPattern, '')
+          .trim()
+          .toLowerCase();
+      if (rawVal.isEmpty) {
+        continue;
+      }
+
+      if (prop == 'font-weight') {
+        if (rawVal == 'bold' || rawVal == 'bolder') {
+          bold = true;
+        } else if (rawVal == 'normal' || rawVal == 'lighter') {
+          bold = false;
+        } else {
+          final weight = int.tryParse(rawVal);
+          if (weight != null) {
+            if (weight >= 600) {
+              bold = true;
+            } else if (weight > 0 && weight <= 500) {
+              bold = false;
+            }
+          }
+        }
+      } else if (prop == 'font-style') {
+        if (rawVal == 'italic' ||
+            rawVal == 'oblique' ||
+            rawVal.startsWith('oblique ')) {
+          italic = true;
+        } else if (rawVal == 'normal') {
+          italic = false;
+        }
+      } else if (prop == 'text-decoration' || prop == 'text-decoration-line') {
+        final tokens = rawVal.split(_cssWhitespaceSplitPattern);
+        if (tokens.contains('none')) {
+          underline = false;
+          strikethrough = false;
+        } else {
+          if (tokens.contains('underline')) {
+            underline = true;
+          }
+          if (tokens.contains('line-through')) {
+            strikethrough = true;
+          }
+        }
+      }
+    }
+  }
+
+  return _HtmlStyleState(
+    bold: bold,
+    italic: italic,
+    underline: underline,
+    strikethrough: strikethrough,
+  );
+}
+
+bool _isCollapsibleInlineSpace(int codeUnit) {
+  return codeUnit == 32 || codeUnit == 9 || codeUnit == 12 || codeUnit == 11;
+}
+
+({String text, List<TextMark> marks}) _normalizeHtmlInlineRuns(
+  List<_StyledHtmlRun> runs, {
+  required bool preformatted,
+}) {
+  if (runs.isEmpty) {
+    return (text: '', marks: const <TextMark>[]);
+  }
+
+  final chars = <int>[];
+  final charStyles = <List<InlineTextStyle>>[];
+
+  for (final run in runs) {
+    for (var i = 0; i < run.text.length; i++) {
+      final code = run.text.codeUnitAt(i);
+      chars.add(code == 0x00A0 ? 32 : code);
+      charStyles.add(run.styles);
+    }
+  }
+
+  if (chars.isEmpty) {
+    return (text: '', marks: const <TextMark>[]);
+  }
+
+  ({String text, List<TextMark> marks}) buildResult(
+    List<int> outChars,
+    List<List<InlineTextStyle>> outStyles,
+  ) {
+    final text = String.fromCharCodes(outChars);
+    final rawMarks = <TextMark>[];
+    for (var i = 0; i < outStyles.length; i++) {
+      final styles = outStyles[i];
+      if (styles.isNotEmpty) {
+        rawMarks.add(TextMark(start: i, end: i + 1, styles: styles));
+      }
+    }
+    return (text: text, marks: normalizeTextMarks(text.length, rawMarks));
+  }
+
+  if (preformatted) {
+    var start = 0;
+    while (start < chars.length && chars[start] == 10) {
+      start += 1;
+    }
+    var end = chars.length;
+    while (end > start && chars[end - 1] == 10) {
+      end -= 1;
+    }
+    final slicedChars = chars.sublist(start, end);
+    if (String.fromCharCodes(slicedChars).trim().isEmpty) {
+      return (text: '', marks: const <TextMark>[]);
+    }
+    return buildResult(slicedChars, charStyles.sublist(start, end));
+  }
+
+  final lines = <_NormalizedHtmlLine>[];
+  var lineChars = <int>[];
+  var lineStyles = <List<InlineTextStyle>>[];
+
+  void finalizeLine(List<InlineTextStyle> newlineStyle) {
+    final collapsedChars = <int>[];
+    final collapsedStyles = <List<InlineTextStyle>>[];
+    var inSpace = false;
+
+    for (var i = 0; i < lineChars.length; i++) {
+      final code = lineChars[i];
+      final st = lineStyles[i];
+      if (_isCollapsibleInlineSpace(code)) {
+        if (!inSpace) {
+          collapsedChars.add(32);
+          collapsedStyles.add(st);
+          inSpace = true;
+        }
+      } else {
+        collapsedChars.add(code);
+        collapsedStyles.add(st);
+        inSpace = false;
+      }
+    }
+
+    var trimStart = 0;
+    while (trimStart < collapsedChars.length &&
+        collapsedChars[trimStart] == 32) {
+      trimStart += 1;
+    }
+    var trimEnd = collapsedChars.length;
+    while (trimEnd > trimStart && collapsedChars[trimEnd - 1] == 32) {
+      trimEnd -= 1;
+    }
+
+    lines.add(
+      _NormalizedHtmlLine(
+        chars: collapsedChars.sublist(trimStart, trimEnd),
+        styles: collapsedStyles.sublist(trimStart, trimEnd),
+        newlineStyle: newlineStyle,
+      ),
+    );
+    lineChars = <int>[];
+    lineStyles = <List<InlineTextStyle>>[];
+  }
+
+  for (var i = 0; i < chars.length; i++) {
+    final code = chars[i];
+    if (code == 10) {
+      finalizeLine(charStyles[i]);
+    } else {
+      lineChars.add(code);
+      lineStyles.add(charStyles[i]);
+    }
+  }
+  finalizeLine(const <InlineTextStyle>[]);
+
+  var firstNonEmpty = 0;
+  while (firstNonEmpty < lines.length && lines[firstNonEmpty].chars.isEmpty) {
+    firstNonEmpty += 1;
+  }
+  var lastNonEmpty = lines.length - 1;
+  while (lastNonEmpty >= firstNonEmpty && lines[lastNonEmpty].chars.isEmpty) {
+    lastNonEmpty -= 1;
+  }
+  if (firstNonEmpty > lastNonEmpty) {
+    return (text: '', marks: const <TextMark>[]);
+  }
+
+  final outChars = <int>[];
+  final outStyles = <List<InlineTextStyle>>[];
+  for (var i = firstNonEmpty; i <= lastNonEmpty; i++) {
+    final line = lines[i];
+    if (i > firstNonEmpty) {
+      outChars.add(10);
+      outStyles.add(lines[i - 1].newlineStyle);
+    }
+    outChars.addAll(line.chars);
+    outStyles.addAll(line.styles);
+  }
+
+  return buildResult(outChars, outStyles);
+}
+
 ParseHtmlResult parseHtmlToBlocks(
   String rawHtml, {
   int maxBlocks = defaultMaxPastedBlocks,
@@ -1021,11 +1345,17 @@ ParseHtmlResult parseHtmlToBlocks(
   var hasStructuredHtml = false;
 
   final hiddenStack = <String>[];
+  final styleStack = <_HtmlStyleFrame>[];
   var preDepth = 0;
   int? activeHeadingLevel;
   var headingBuffer = '';
-  var inlineBuffer = '';
+  var inlineRuns = <_StyledHtmlRun>[];
   var inlinePreformatted = false;
+
+  _HtmlStyleState currentStyleState() =>
+      styleStack.isNotEmpty ? styleStack.last.state : const _HtmlStyleState();
+
+  List<InlineTextStyle> currentInlineStyles() => currentStyleState().toStyles();
 
   final listStack = <_ListFrame>[];
   var listLines = <String>[];
@@ -1046,11 +1376,16 @@ ParseHtmlResult parseHtmlToBlocks(
   var inFigcaption = false;
   var figcaptionBuffer = '';
 
-  void pushTextBlock(String text) {
+  void pushTextBlock(String text, [List<TextMark> marks = const <TextMark>[]]) {
     if (text.isEmpty) {
       return;
     }
-    allBlocks.add(createTextBlock('paste_${allBlocks.length + 1}', text));
+    if (marks.isNotEmpty) {
+      hasStructuredHtml = true;
+    }
+    allBlocks.add(
+      createTextBlock('paste_${allBlocks.length + 1}', text, marks),
+    );
   }
 
   void pushHeadingBlock(int level, String text) {
@@ -1091,14 +1426,13 @@ ParseHtmlResult parseHtmlToBlocks(
   }
 
   void flushInlineBuffer() {
-    final text = _normalizeHtmlInlineText(
-      inlineBuffer,
+    final normalized = _normalizeHtmlInlineRuns(
+      inlineRuns,
       preformatted: inlinePreformatted,
-      singleLine: false,
     );
-    inlineBuffer = '';
+    inlineRuns = <_StyledHtmlRun>[];
     inlinePreformatted = preDepth > 0;
-    pushTextBlock(text);
+    pushTextBlock(normalized.text, normalized.marks);
   }
 
   void flushHeading() {
@@ -1272,6 +1606,12 @@ ParseHtmlResult parseHtmlToBlocks(
             hiddenStack.add(tag);
           }
         case _HtmlCloseTagToken(:final tag):
+          for (var i = styleStack.length - 1; i >= 0; i--) {
+            if (styleStack[i].tag == tag) {
+              styleStack.removeRange(i, styleStack.length);
+              break;
+            }
+          }
           final idx = hiddenStack.lastIndexOf(tag);
           if (idx != -1) {
             hiddenStack.removeRange(idx, hiddenStack.length);
@@ -1303,10 +1643,12 @@ ParseHtmlResult parseHtmlToBlocks(
         } else if (listStack.isNotEmpty) {
           // Ignore inter-<li> whitespace inside <ul>/<ol>
         } else {
-          if (inlineBuffer.isEmpty) {
+          if (inlineRuns.isEmpty) {
             inlinePreformatted = preDepth > 0;
           }
-          inlineBuffer += chunk;
+          inlineRuns.add(
+            _StyledHtmlRun(text: chunk, styles: currentInlineStyles()),
+          );
         }
 
       case _HtmlOpenTagToken(:final tag, :final attrs, :final selfClosing):
@@ -1315,6 +1657,19 @@ ParseHtmlResult parseHtmlToBlocks(
             hiddenStack.add(tag);
           }
           continue;
+        }
+
+        if (!selfClosing) {
+          styleStack.add(
+            _HtmlStyleFrame(
+              tag: tag,
+              state: _computeNextHtmlStyleState(
+                currentStyleState(),
+                tag,
+                attrs,
+              ),
+            ),
+          );
         }
 
         if (attrs.containsKey('data-d-editor-viewer-block')) {
@@ -1331,7 +1686,9 @@ ParseHtmlResult parseHtmlToBlocks(
           } else if (inListItem) {
             listItemBuffer += '\n';
           } else {
-            inlineBuffer += '\n';
+            inlineRuns.add(
+              _StyledHtmlRun(text: '\n', styles: currentInlineStyles()),
+            );
           }
           continue;
         }
@@ -1501,6 +1858,12 @@ ParseHtmlResult parseHtmlToBlocks(
         }
 
       case _HtmlCloseTagToken(:final tag):
+        for (var i = styleStack.length - 1; i >= 0; i--) {
+          if (styleStack[i].tag == tag) {
+            styleStack.removeRange(i, styleStack.length);
+            break;
+          }
+        }
         if (tag == 'figure') {
           flushFigure();
           continue;

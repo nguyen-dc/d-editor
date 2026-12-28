@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "doc_invalid_mark_duplicate_styles",
+  "blocks": [
+    {
+      "id": "blk_001",
+      "type": "text",
+      "text": "Hello",
+      "marks": [
+        { "start": 0, "end": 5, "styles": ["bold", "bold"] }
+      ]
+    }
+  ]
+}

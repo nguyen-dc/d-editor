@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "doc_invalid_mark_unexpected_field",
+  "blocks": [
+    {
+      "id": "blk_001",
+      "type": "text",
+      "text": "Hello",
+      "marks": [
+        { "start": 0, "end": 5, "styles": ["bold"], "color": "#ff0000" }
+      ]
+    }
+  ]
+}

@@ -1,3 +1,15 @@
+import {
+  applyTextEditWithMarks,
+  concatTextRuns,
+  setStyleInRange,
+  sliceTextMarks,
+  toggleStylesInRange,
+  validateAndNormalizeTextMarks,
+  type ApplyTextEditOptions,
+  type InlineTextStyle,
+  type TextMark,
+} from './marks.js';
+
 export const DOCUMENT_SCHEMA_VERSION = 1 as const;
 
 export const HEADING_LEVELS = [1, 2, 3] as const;
@@ -22,6 +34,7 @@ export interface TextBlock {
   readonly id: string;
   readonly type: 'text';
   readonly text: string;
+  readonly marks?: readonly TextMark[];
 }
 
 export interface ImageBlock {
@@ -98,7 +111,7 @@ export class DocumentValidationError extends Error {
 
 const ENVELOPE_ALLOWED_KEYS = new Set(['schemaVersion', 'id', 'blocks']);
 const HEADING_ALLOWED_KEYS = new Set(['id', 'type', 'level', 'text']);
-const TEXT_ALLOWED_KEYS = new Set(['id', 'type', 'text']);
+const TEXT_ALLOWED_KEYS = new Set(['id', 'type', 'text', 'marks']);
 const IMAGE_ALLOWED_KEYS = new Set(['id', 'type', 'src', 'alt', 'caption']);
 const VALID_HEADING_LEVELS = new Set<number>(HEADING_LEVELS);
 
@@ -191,9 +204,25 @@ export function createHeadingBlock(
   });
 }
 
-export function createTextBlock(id: string, text = ''): TextBlock {
+export function createTextBlock(
+  id: string,
+  text = '',
+  marks?: readonly TextMark[],
+): TextBlock {
   const validId = assertNonEmptyString(id, 'block.id');
   const validText = assertString(text, 'block.text');
+  const validMarks =
+    marks === undefined
+      ? undefined
+      : validateAndNormalizeTextMarks(marks, validText.length, 'block.marks');
+  if (validMarks !== undefined && validMarks.length > 0) {
+    return Object.freeze({
+      id: validId,
+      type: 'text',
+      text: validText,
+      marks: validMarks,
+    });
+  }
   return Object.freeze({
     id: validId,
     type: 'text',
@@ -255,6 +284,9 @@ export function convertTextBlockVariant(
       `Block "${(block as { id?: string }).id ?? 'unknown'}" is not a text-type block.`,
     );
   }
+  if (targetVariant === 'text' && block.type === 'text') {
+    return createTextBlock(block.id, block.text, block.marks);
+  }
   return createBlockFromVariant(block.id, targetVariant, block.text);
 }
 
@@ -277,6 +309,17 @@ export function parseBlock(value: unknown, index: number): EditorBlock {
     case 'text': {
       assertAllowedKeys(value, TEXT_ALLOWED_KEYS, context);
       const text = assertString(value['text'], `${context}.text`);
+      const hasMarks = Object.prototype.hasOwnProperty.call(value, 'marks');
+      const marks = hasMarks
+        ? validateAndNormalizeTextMarks(
+            value['marks'],
+            text.length,
+            `${context}.marks`,
+          )
+        : undefined;
+      if (marks !== undefined && marks.length > 0) {
+        return Object.freeze({ id, type: 'text', text, marks });
+      }
       return Object.freeze({ id, type: 'text', text });
     }
     case 'image': {
@@ -327,7 +370,7 @@ export function cloneBlockWithId(block: EditorBlock, nextId: string): EditorBloc
     case 'heading':
       return createHeadingBlock(validId, block.level, block.text);
     case 'text':
-      return createTextBlock(validId, block.text);
+      return createTextBlock(validId, block.text, block.marks);
     case 'image':
       return createImageBlock(validId, block.src, block.alt, block.caption);
   }
@@ -481,6 +524,13 @@ export function pasteBlocksAtSelection(
   const end = Math.max(start, Math.min(target.selectionEnd, textLen));
   const before = existing.text.slice(0, start);
   const after = existing.text.slice(end);
+  const existingMarks = existing.type === 'text' ? existing.marks : undefined;
+  const beforeMarks =
+    existingMarks !== undefined ? sliceTextMarks(existingMarks, 0, start) : undefined;
+  const afterMarks =
+    existingMarks !== undefined
+      ? sliceTextMarks(existingMarks, end, textLen)
+      : undefined;
   const firstPasted = validatedPasted[0]!;
 
   // Single plain-text block pasted inline (not a preserved structural block)
@@ -493,14 +543,19 @@ export function pasteBlocksAtSelection(
       const newlineIndex = firstPasted.text.indexOf('\n');
       const firstLine = firstPasted.text.slice(0, newlineIndex);
       const rest = firstPasted.text.slice(newlineIndex + 1);
-      const updatedDoc = updateTextBlockContent(
+      const restMarks = sliceTextMarks(
+        firstPasted.marks,
+        newlineIndex + 1,
+        firstPasted.text.length,
+      );
+      const updatedDoc = updateBlock(
         validatedDoc,
         existing.id,
-        `${before}${firstLine}`,
+        createHeadingBlock(existing.id, existing.level, `${before}${firstLine}`),
       );
       const inserted = insertBlocks(
         updatedDoc,
-        [createTextBlock('paste_trailing', `${rest}${after}`)],
+        [createTextBlock('paste_trailing', `${rest}${after}`, restMarks)],
         targetIndex + 1,
       );
       return Object.freeze({
@@ -512,8 +567,33 @@ export function pasteBlocksAtSelection(
       });
     }
 
+    if (existing.type === 'text') {
+      const merged = concatTextRuns([
+        { text: before, marks: beforeMarks },
+        { text: firstPasted.text, marks: firstPasted.marks },
+        { text: after, marks: afterMarks },
+      ]);
+      const updatedDoc = updateTextBlock(
+        validatedDoc,
+        existing.id,
+        merged.text,
+        merged.marks,
+      );
+      return Object.freeze({
+        document: updatedDoc,
+        focusBlockId: existing.id,
+        caretOffset: before.length + firstPasted.text.length,
+        insertedBlockIds: Object.freeze([]),
+        pastedBlockIds: Object.freeze([existing.id]),
+      });
+    }
+
     const mergedText = `${before}${firstPasted.text}${after}`;
-    const updatedDoc = updateTextBlockContent(validatedDoc, existing.id, mergedText);
+    const updatedDoc = updateBlock(
+      validatedDoc,
+      existing.id,
+      createHeadingBlock(existing.id, existing.level, mergedText),
+    );
     return Object.freeze({
       document: updatedDoc,
       focusBlockId: existing.id,
@@ -550,9 +630,14 @@ export function pasteBlocksAtSelection(
       existing.type === 'text' &&
       lastPasted.type === 'text'
     ) {
+      const mergedRun = concatTextRuns([
+        { text: lastPasted.text, marks: lastPasted.marks },
+        { text: after, marks: afterMarks },
+      ]);
       const mergedLast = createTextBlock(
         lastPasted.id,
-        `${lastPasted.text}${after}`,
+        mergedRun.text,
+        mergedRun.marks,
       );
       const combined = [...validatedPasted.slice(0, -1), mergedLast];
       const withoutTarget = removeBlock(validatedDoc, existing.id);
@@ -568,7 +653,14 @@ export function pasteBlocksAtSelection(
       });
     }
 
-    const updatedDoc = updateTextBlockContent(validatedDoc, existing.id, after);
+    const updatedDoc =
+      existing.type === 'text'
+        ? updateTextBlock(validatedDoc, existing.id, after, afterMarks)
+        : updateBlock(
+            validatedDoc,
+            existing.id,
+            createHeadingBlock(existing.id, existing.level, after),
+          );
     const inserted = insertBlocks(updatedDoc, validatedPasted, targetIndex);
     const focusBlockId =
       inserted.insertedBlockIds[inserted.insertedBlockIds.length - 1] ?? null;
@@ -592,10 +684,15 @@ export function pasteBlocksAtSelection(
       existing.type === 'text' &&
       firstPasted.type === 'text'
     ) {
-      const updatedDoc = updateTextBlockContent(
+      const mergedRun = concatTextRuns([
+        { text: before, marks: beforeMarks },
+        { text: firstPasted.text, marks: firstPasted.marks },
+      ]);
+      const updatedDoc = updateTextBlock(
         validatedDoc,
         existing.id,
-        `${before}${firstPasted.text}`,
+        mergedRun.text,
+        mergedRun.marks,
       );
       const remaining = validatedPasted.slice(1);
       const inserted = insertBlocks(updatedDoc, remaining, targetIndex + 1);
@@ -615,7 +712,14 @@ export function pasteBlocksAtSelection(
       });
     }
 
-    const updatedDoc = updateTextBlockContent(validatedDoc, existing.id, before);
+    const updatedDoc =
+      existing.type === 'text'
+        ? updateTextBlock(validatedDoc, existing.id, before, beforeMarks)
+        : updateBlock(
+            validatedDoc,
+            existing.id,
+            createHeadingBlock(existing.id, existing.level, before),
+          );
     const inserted = insertBlocks(updatedDoc, validatedPasted, targetIndex + 1);
     const focusBlockId =
       inserted.insertedBlockIds[inserted.insertedBlockIds.length - 1] ?? null;
@@ -638,17 +742,27 @@ export function pasteBlocksAtSelection(
     existing.type === 'text' &&
     firstPasted.type === 'text'
   ) {
-    const updatedDoc = updateTextBlockContent(
+    const mergedFirst = concatTextRuns([
+      { text: before, marks: beforeMarks },
+      { text: firstPasted.text, marks: firstPasted.marks },
+    ]);
+    const updatedDoc = updateTextBlock(
       validatedDoc,
       existing.id,
-      `${before}${firstPasted.text}`,
+      mergedFirst.text,
+      mergedFirst.marks,
     );
     const remaining = validatedPasted.slice(1);
     const lastRemaining = remaining[remaining.length - 1];
     if (lastRemaining && lastRemaining.type === 'text') {
+      const mergedLastRun = concatTextRuns([
+        { text: lastRemaining.text, marks: lastRemaining.marks },
+        { text: after, marks: afterMarks },
+      ]);
       const mergedLast = createTextBlock(
         lastRemaining.id,
-        `${lastRemaining.text}${after}`,
+        mergedLastRun.text,
+        mergedLastRun.marks,
       );
       const toInsert = [...remaining.slice(0, -1), mergedLast];
       const inserted = insertBlocks(updatedDoc, toInsert, targetIndex + 1);
@@ -666,7 +780,7 @@ export function pasteBlocksAtSelection(
 
     const toInsert: EditorBlock[] = [
       ...remaining,
-      createTextBlock('paste_trailing', after),
+      createTextBlock('paste_trailing', after, afterMarks),
     ];
     const inserted = insertBlocks(updatedDoc, toInsert, targetIndex + 1);
     const lastPastedInsertedIndex = remaining.length - 1;
@@ -691,10 +805,17 @@ export function pasteBlocksAtSelection(
   }
 
   // Structural split mid-paragraph
-  const updatedDoc = updateTextBlockContent(validatedDoc, existing.id, before);
+  const updatedDoc =
+    existing.type === 'text'
+      ? updateTextBlock(validatedDoc, existing.id, before, beforeMarks)
+      : updateBlock(
+          validatedDoc,
+          existing.id,
+          createHeadingBlock(existing.id, existing.level, before),
+        );
   const toInsert: EditorBlock[] = [
     ...validatedPasted,
-    createTextBlock('paste_trailing', after),
+    createTextBlock('paste_trailing', after, afterMarks),
   ];
   const inserted = insertBlocks(updatedDoc, toInsert, targetIndex + 1);
   const focusBlockId =
@@ -775,10 +896,29 @@ export function updateBlock(
   });
 }
 
-export function updateTextBlockContent(
+export function updateTextBlock(
   doc: DocumentEnvelopeV1,
   blockId: string,
   text: string,
+  marks?: readonly TextMark[],
+): DocumentEnvelopeV1 {
+  const validatedDoc = parseDocument(doc);
+  const existing = validatedDoc.blocks.find((item) => item.id === blockId);
+  if (!existing) {
+    throw new DocumentValidationError(`Block "${blockId}" not found.`);
+  }
+  if (existing.type !== 'text') {
+    throw new DocumentValidationError(`Block "${blockId}" is not a plain text block.`);
+  }
+  const validText = assertString(text, 'text');
+  return updateBlock(validatedDoc, blockId, createTextBlock(existing.id, validText, marks));
+}
+
+export function applyTextBlockEdit(
+  doc: DocumentEnvelopeV1,
+  blockId: string,
+  nextText: string,
+  options?: ApplyTextEditOptions,
 ): DocumentEnvelopeV1 {
   const validatedDoc = parseDocument(doc);
   const existing = validatedDoc.blocks.find((item) => item.id === blockId);
@@ -788,13 +928,97 @@ export function updateTextBlockContent(
   if (!isTextBlock(existing)) {
     throw new DocumentValidationError(`Block "${blockId}" is not a text-type block.`);
   }
-  const validText = assertString(text, 'text');
-  const nextBlock = createBlockFromVariant(
-    existing.id,
-    getTextBlockVariant(existing),
+  const validText = assertString(nextText, 'text');
+  if (existing.type === 'heading') {
+    return updateBlock(
+      validatedDoc,
+      blockId,
+      createHeadingBlock(existing.id, existing.level, validText),
+    );
+  }
+  const edited = applyTextEditWithMarks(
+    existing.text,
+    existing.marks,
     validText,
+    options,
   );
-  return updateBlock(validatedDoc, blockId, nextBlock);
+  return updateBlock(
+    validatedDoc,
+    blockId,
+    createTextBlock(existing.id, edited.text, edited.marks),
+  );
+}
+
+export function updateTextBlockContent(
+  doc: DocumentEnvelopeV1,
+  blockId: string,
+  text: string,
+): DocumentEnvelopeV1 {
+  return applyTextBlockEdit(doc, blockId, text);
+}
+
+export function toggleTextBlockStyle(
+  doc: DocumentEnvelopeV1,
+  blockId: string,
+  style: InlineTextStyle,
+  selectionStart: number,
+  selectionEnd: number,
+): DocumentEnvelopeV1 {
+  const validatedDoc = parseDocument(doc);
+  const existing = validatedDoc.blocks.find((item) => item.id === blockId);
+  if (!existing) {
+    throw new DocumentValidationError(`Block "${blockId}" not found.`);
+  }
+  if (existing.type !== 'text') {
+    throw new DocumentValidationError(
+      `Inline styles are only supported on plain text blocks (got "${existing.type}").`,
+    );
+  }
+  const nextMarks = toggleStylesInRange(
+    existing.text.length,
+    existing.marks,
+    style,
+    selectionStart,
+    selectionEnd,
+  );
+  return updateBlock(
+    validatedDoc,
+    blockId,
+    createTextBlock(existing.id, existing.text, nextMarks),
+  );
+}
+
+export function setTextBlockStyle(
+  doc: DocumentEnvelopeV1,
+  blockId: string,
+  style: InlineTextStyle,
+  enabled: boolean,
+  selectionStart: number,
+  selectionEnd: number,
+): DocumentEnvelopeV1 {
+  const validatedDoc = parseDocument(doc);
+  const existing = validatedDoc.blocks.find((item) => item.id === blockId);
+  if (!existing) {
+    throw new DocumentValidationError(`Block "${blockId}" not found.`);
+  }
+  if (existing.type !== 'text') {
+    throw new DocumentValidationError(
+      `Inline styles are only supported on plain text blocks (got "${existing.type}").`,
+    );
+  }
+  const nextMarks = setStyleInRange(
+    existing.text.length,
+    existing.marks,
+    style,
+    enabled,
+    selectionStart,
+    selectionEnd,
+  );
+  return updateBlock(
+    validatedDoc,
+    blockId,
+    createTextBlock(existing.id, existing.text, nextMarks),
+  );
 }
 
 export function updateImageBlock(
@@ -942,11 +1166,22 @@ export function toCanonicalBlockObject(block: EditorBlock): EditorBlock {
         text: block.text,
       };
     case 'text':
-      return {
-        id: block.id,
-        type: 'text',
-        text: block.text,
-      };
+      return block.marks !== undefined && block.marks.length > 0
+        ? {
+            id: block.id,
+            type: 'text',
+            text: block.text,
+            marks: block.marks.map((mark) => ({
+              start: mark.start,
+              end: mark.end,
+              styles: [...mark.styles],
+            })),
+          }
+        : {
+            id: block.id,
+            type: 'text',
+            text: block.text,
+          };
     case 'image':
       return block.caption !== undefined && block.caption.length > 0
         ? {

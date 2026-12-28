@@ -125,7 +125,17 @@ void main() {
         docsRes.blocks,
         equals(<EditorBlock>[
           HeadingBlock(id: 'paste_1', level: 1, text: 'Title'),
-          TextBlock(id: 'paste_2', text: 'Hello world \u2014 ok'),
+          TextBlock(
+            id: 'paste_2',
+            text: 'Hello world \u2014 ok',
+            marks: <TextMark>[
+              TextMark(
+                start: 6,
+                end: 11,
+                styles: const <InlineTextStyle>[InlineTextStyle.bold],
+              ),
+            ],
+          ),
           TextBlock(id: 'paste_3', text: '\u2022 First\n\u2022 Second'),
         ]),
       );
@@ -252,7 +262,17 @@ void main() {
         docsRes.blocks,
         equals(<EditorBlock>[
           HeadingBlock(id: 'paste_1', level: 1, text: 'Title'),
-          TextBlock(id: 'paste_2', text: 'Hello world \u2014 ok'),
+          TextBlock(
+            id: 'paste_2',
+            text: 'Hello world \u2014 ok',
+            marks: <TextMark>[
+              TextMark(
+                start: 6,
+                end: 11,
+                styles: const <InlineTextStyle>[InlineTextStyle.bold],
+              ),
+            ],
+          ),
           TextBlock(id: 'paste_3', text: '\u2022 First\n\u2022 Second'),
         ]),
       );
@@ -368,5 +388,175 @@ void main() {
         expect(parsed.skippedImageCount, equals(0));
       },
     );
+    test('exports and imports bold, italic, underline, and strikethrough inline HTML marks', () {
+      final formatted = createTextBlock(
+        'blk_fmt',
+        'Bold italic under struck',
+        <TextMark>[
+          TextMark(
+            start: 0,
+            end: 4,
+            styles: const <InlineTextStyle>[InlineTextStyle.bold],
+          ),
+          TextMark(
+            start: 5,
+            end: 11,
+            styles: const <InlineTextStyle>[
+              InlineTextStyle.bold,
+              InlineTextStyle.italic,
+            ],
+          ),
+          TextMark(
+            start: 12,
+            end: 17,
+            styles: const <InlineTextStyle>[InlineTextStyle.underline],
+          ),
+          TextMark(
+            start: 18,
+            end: 24,
+            styles: const <InlineTextStyle>[InlineTextStyle.strikethrough],
+          ),
+        ],
+      );
+      final html = blocksToHtml(<EditorBlock>[formatted]);
+      expect(
+        html,
+        contains(
+          '<p><strong>Bold</strong> <strong><em>italic</em></strong> <u>under</u> <s>struck</s></p>',
+        ),
+      );
+
+      final parsedExternal = parseHtmlToBlocks(
+        '<h1><strong>Heading Stays Plain</strong></h1><p><strong>B</strong> <em>I</em> <u>U</u> <del>S</del> <span style="font-weight:700;font-style:italic;text-decoration:underline line-through;">ALL</span> <b style="font-weight:normal;">Plain</b></p>',
+      );
+      expect(parsedExternal.hasStructuredHtml, isTrue);
+      expect(
+        parsedExternal.blocks,
+        equals(<EditorBlock>[
+          HeadingBlock(id: 'paste_1', level: 1, text: 'Heading Stays Plain'),
+          TextBlock(
+            id: 'paste_2',
+            text: 'B I U S ALL Plain',
+            marks: <TextMark>[
+              TextMark(
+                start: 0,
+                end: 1,
+                styles: const <InlineTextStyle>[InlineTextStyle.bold],
+              ),
+              TextMark(
+                start: 2,
+                end: 3,
+                styles: const <InlineTextStyle>[InlineTextStyle.italic],
+              ),
+              TextMark(
+                start: 4,
+                end: 5,
+                styles: const <InlineTextStyle>[InlineTextStyle.underline],
+              ),
+              TextMark(
+                start: 6,
+                end: 7,
+                styles: const <InlineTextStyle>[InlineTextStyle.strikethrough],
+              ),
+              TextMark(
+                start: 8,
+                end: 11,
+                styles: const <InlineTextStyle>[
+                  InlineTextStyle.bold,
+                  InlineTextStyle.italic,
+                  InlineTextStyle.underline,
+                  InlineTextStyle.strikethrough,
+                ],
+              ),
+            ],
+          ),
+        ]),
+      );
+    });
+    test('exports and imports bold, italic, underline, and strikethrough inline HTML marks', () {
+      final formatted = createTextBlock(
+        'blk_fmt',
+        'Bold italic under struck',
+        <TextMark>[
+          TextMark(
+            start: 0,
+            end: 4,
+            styles: const <InlineTextStyle>[InlineTextStyle.bold],
+          ),
+          TextMark(
+            start: 5,
+            end: 11,
+            styles: const <InlineTextStyle>[
+              InlineTextStyle.bold,
+              InlineTextStyle.italic,
+            ],
+          ),
+          TextMark(
+            start: 12,
+            end: 17,
+            styles: const <InlineTextStyle>[InlineTextStyle.underline],
+          ),
+          TextMark(
+            start: 18,
+            end: 24,
+            styles: const <InlineTextStyle>[InlineTextStyle.strikethrough],
+          ),
+        ],
+      );
+      final html = blocksToHtml(<EditorBlock>[formatted]);
+      expect(
+        html,
+        contains(
+          '<p><strong>Bold</strong> <strong><em>italic</em></strong> <u>under</u> <s>struck</s></p>',
+        ),
+      );
+
+      final parsedExternal = parseHtmlToBlocks(
+        '<h1><strong>Heading Stays Plain</strong></h1><p><strong>B</strong> <em>I</em> <u>U</u> <del>S</del> <span style="font-weight:700;font-style:italic;text-decoration:underline line-through;">ALL</span> <b style="font-weight:normal;">Plain</b></p>',
+      );
+      expect(parsedExternal.hasStructuredHtml, isTrue);
+      expect(
+        parsedExternal.blocks,
+        equals(<EditorBlock>[
+          HeadingBlock(id: 'paste_1', level: 1, text: 'Heading Stays Plain'),
+          TextBlock(
+            id: 'paste_2',
+            text: 'B I U S ALL Plain',
+            marks: <TextMark>[
+              TextMark(
+                start: 0,
+                end: 1,
+                styles: const <InlineTextStyle>[InlineTextStyle.bold],
+              ),
+              TextMark(
+                start: 2,
+                end: 3,
+                styles: const <InlineTextStyle>[InlineTextStyle.italic],
+              ),
+              TextMark(
+                start: 4,
+                end: 5,
+                styles: const <InlineTextStyle>[InlineTextStyle.underline],
+              ),
+              TextMark(
+                start: 6,
+                end: 7,
+                styles: const <InlineTextStyle>[InlineTextStyle.strikethrough],
+              ),
+              TextMark(
+                start: 8,
+                end: 11,
+                styles: const <InlineTextStyle>[
+                  InlineTextStyle.bold,
+                  InlineTextStyle.italic,
+                  InlineTextStyle.underline,
+                  InlineTextStyle.strikethrough,
+                ],
+              ),
+            ],
+          ),
+        ]),
+      );
+    });
   });
 }
