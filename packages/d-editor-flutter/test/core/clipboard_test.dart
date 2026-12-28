@@ -277,103 +277,96 @@ void main() {
       );
     });
 
+    test('enforces strictly upload-only policy for pasted HTML images and rejects trackers/XSS', () {
+      const html =
+          '<p>Intro</p>'
+          '<img src="https://pixel.example.com/t.gif" width="1" height="1">'
+          '<img src="javascript:alert(1)" alt="bad">'
+          '<img src="data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=" alt="svg">'
+          '<img src="data:image/png;base64,iVBORw0KGgo=" alt="Data Shot">'
+          '<figure><img src="https://cdn.example.com/pic.png" alt="Remote"><figcaption>Caption text</figcaption></figure>';
+
+      final stripped = parseHtmlToBlocks(html);
+      expect(
+        stripped.blocks,
+        equals(<EditorBlock>[TextBlock(id: 'paste_1', text: 'Intro')]),
+      );
+      expect(stripped.pendingImages, isEmpty);
+      expect(stripped.skippedImageCount, equals(2));
+
+      final dataOnly = parseHtmlToBlocks(html, allowDataUriImageUpload: true);
+      expect(
+        dataOnly.blocks,
+        equals(<EditorBlock>[
+          TextBlock(id: 'paste_1', text: 'Intro'),
+          ImageBlock(id: 'paste_2', alt: 'Data Shot'),
+        ]),
+      );
+      expect(
+        dataOnly.pendingImages,
+        equals(<PendingPastedImage>[
+          const PendingPastedImage(
+            blockIndex: 1,
+            kind: PendingPastedImageKind.dataUri,
+            source: 'data:image/png;base64,iVBORw0KGgo=',
+            alt: 'Data Shot',
+          ),
+        ]),
+      );
+      expect(dataOnly.skippedImageCount, equals(1));
+
+      final both = parseHtmlToBlocks(
+        html,
+        allowDataUriImageUpload: true,
+        allowRemoteImageImport: true,
+      );
+      expect(
+        both.blocks,
+        equals(<EditorBlock>[
+          TextBlock(id: 'paste_1', text: 'Intro'),
+          ImageBlock(id: 'paste_2', alt: 'Data Shot'),
+          ImageBlock(id: 'paste_3', alt: 'Remote', caption: 'Caption text'),
+        ]),
+      );
+      expect(
+        both.pendingImages,
+        equals(<PendingPastedImage>[
+          const PendingPastedImage(
+            blockIndex: 1,
+            kind: PendingPastedImageKind.dataUri,
+            source: 'data:image/png;base64,iVBORw0KGgo=',
+            alt: 'Data Shot',
+          ),
+          const PendingPastedImage(
+            blockIndex: 2,
+            kind: PendingPastedImageKind.remoteUrl,
+            source: 'https://cdn.example.com/pic.png',
+            alt: 'Remote',
+            caption: 'Caption text',
+          ),
+        ]),
+      );
+      expect(both.skippedImageCount, equals(0));
+    });
+
     test(
-      'enforces strictly upload-only policy for pasted HTML images and rejects trackers/XSS',
+      'prefers lossless embedded d-editor fragment inside parseHtmlToBlocks',
       () {
-        const html =
-            '<p>Intro</p>'
-            '<img src="https://pixel.example.com/t.gif" width="1" height="1">'
-            '<img src="javascript:alert(1)" alt="bad">'
-            '<img src="data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=" alt="svg">'
-            '<img src="data:image/png;base64,iVBORw0KGgo=" alt="Data Shot">'
-            '<figure><img src="https://cdn.example.com/pic.png" alt="Remote"><figcaption>Caption text</figcaption></figure>';
-
-        final stripped = parseHtmlToBlocks(html);
-        expect(
-          stripped.blocks,
-          equals(<EditorBlock>[TextBlock(id: 'paste_1', text: 'Intro')]),
-        );
-        expect(stripped.pendingImages, isEmpty);
-        expect(stripped.skippedImageCount, equals(2));
-
-        final dataOnly = parseHtmlToBlocks(
-          html,
-          allowDataUriImageUpload: true,
-        );
-        expect(
-          dataOnly.blocks,
-          equals(<EditorBlock>[
-            TextBlock(id: 'paste_1', text: 'Intro'),
-            ImageBlock(id: 'paste_2', alt: 'Data Shot'),
-          ]),
-        );
-        expect(
-          dataOnly.pendingImages,
-          equals(<PendingPastedImage>[
-            const PendingPastedImage(
-              blockIndex: 1,
-              kind: PendingPastedImageKind.dataUri,
-              source: 'data:image/png;base64,iVBORw0KGgo=',
-              alt: 'Data Shot',
-            ),
-          ]),
-        );
-        expect(dataOnly.skippedImageCount, equals(1));
-
-        final both = parseHtmlToBlocks(
-          html,
-          allowDataUriImageUpload: true,
-          allowRemoteImageImport: true,
-        );
-        expect(
-          both.blocks,
-          equals(<EditorBlock>[
-            TextBlock(id: 'paste_1', text: 'Intro'),
-            ImageBlock(id: 'paste_2', alt: 'Data Shot'),
-            ImageBlock(
-              id: 'paste_3',
-              alt: 'Remote',
-              caption: 'Caption text',
-            ),
-          ]),
-        );
-        expect(
-          both.pendingImages,
-          equals(<PendingPastedImage>[
-            const PendingPastedImage(
-              blockIndex: 1,
-              kind: PendingPastedImageKind.dataUri,
-              source: 'data:image/png;base64,iVBORw0KGgo=',
-              alt: 'Data Shot',
-            ),
-            const PendingPastedImage(
-              blockIndex: 2,
-              kind: PendingPastedImageKind.remoteUrl,
-              source: 'https://cdn.example.com/pic.png',
-              alt: 'Remote',
-              caption: 'Caption text',
-            ),
-          ]),
-        );
-        expect(both.skippedImageCount, equals(0));
+        final blocks = <EditorBlock>[
+          createImageBlock(
+            'blk_1',
+            src: 'https://cdn.example.com/own.jpg',
+            alt: 'Own',
+            caption: 'Cap',
+          ),
+        ];
+        final html = blocksToHtml(blocks);
+        final parsed = parseHtmlToBlocks(html);
+        expect(parsed.fromEditorFragment, isTrue);
+        expect(parsed.blocks, equals(blocks));
+        expect(parsed.pendingImages, isEmpty);
+        expect(parsed.skippedImageCount, equals(0));
       },
     );
-
-    test('prefers lossless embedded d-editor fragment inside parseHtmlToBlocks', () {
-      final blocks = <EditorBlock>[
-        createImageBlock(
-          'blk_1',
-          src: 'https://cdn.example.com/own.jpg',
-          alt: 'Own',
-          caption: 'Cap',
-        ),
-      ];
-      final html = blocksToHtml(blocks);
-      final parsed = parseHtmlToBlocks(html);
-      expect(parsed.fromEditorFragment, isTrue);
-      expect(parsed.blocks, equals(blocks));
-      expect(parsed.pendingImages, isEmpty);
-      expect(parsed.skippedImageCount, equals(0));
-    });
   });
 }

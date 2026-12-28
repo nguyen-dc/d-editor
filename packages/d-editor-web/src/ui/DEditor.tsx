@@ -1,7 +1,9 @@
 import {
+  forwardRef,
   useCallback,
   useEffect,
   useId,
+  useImperativeHandle,
   useLayoutEffect,
   useRef,
   useState,
@@ -12,24 +14,41 @@ import {
   type KeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactElement,
+  type RefObject,
 } from 'react';
 import {
+  DEFAULT_HISTORY_COALESCE_MS,
+  DEFAULT_HISTORY_MAX_ENTRIES,
   DEFAULT_MAX_PASTED_BLOCKS,
+  areDocumentsEqual,
+  clearDocumentHistory,
+  commitHistoryBarrier,
   convertTextBlock,
   createBlockFromVariant,
+  createDocumentHistory,
   createImageBlock,
   duplicateBlock,
   generateNextBlockId,
+  getHistoryStatus,
   getTextBlockVariant,
   insertBlock,
   isImageBlock,
   moveBlock,
   pasteBlocksAtSelection,
+  recordHistoryChange,
+  redoHistory,
   removeBlock,
+  replaceHistoryPresent,
+  undoHistory,
+  updateHistoryConfig,
   updateImageBlock,
   updateTextBlockContent,
   type DocumentEnvelopeV1,
+  type DocumentHistoryState,
   type EditorBlock,
+  type HistorySelection,
+  type HistorySelectionField,
+  type HistoryStatus,
   type ImageBlock,
   type PasteTarget,
   type TextBlockVariant,
@@ -45,6 +64,14 @@ import {
   type ImageUrlImportHandler,
   type WebClipboardReadResult,
 } from './clipboard.js';
+import {
+  areHistoryStatusesEqual,
+  getHistoryCoalesceKey,
+  resolveHistoryBeforeInputAction,
+  resolveHistoryShortcutAction,
+  type DEditorHandle,
+  type DEditorHistoryConfig,
+} from './history.js';
 import {
   computeInsertionIndexFromMidpoints,
   resolveDropTargetIndex,
@@ -71,6 +98,7 @@ export interface DEditorProps {
   readonly onChange?: (nextDocument: DocumentEnvelopeV1) => void;
   readonly image?: DEditorImageConfig;
   readonly clipboard?: DEditorClipboardConfig;
+  readonly history?: DEditorHistoryConfig;
   readonly className?: string;
 }
 
@@ -1121,6 +1149,7 @@ function FloatingTextMenuBar({
 interface FloatingImageMenuBarProps {
   readonly blockId: string;
   readonly altInputId: string;
+  readonly altInputRef: RefObject<HTMLInputElement | null>;
   readonly alt: string;
   readonly hasImage: boolean;
   readonly isUploading: boolean;
@@ -1128,7 +1157,7 @@ interface FloatingImageMenuBarProps {
   readonly hasUploadHandler: boolean;
   readonly disabled: boolean;
   readonly onTriggerUpload: () => void;
-  readonly onAltChange: (nextAlt: string) => void;
+  readonly onAltChange: (nextAlt: string, caretOffset: number | null) => void;
   readonly onCopy: (blockId: string) => void;
   readonly onCut: (blockId: string) => void;
   readonly onDuplicate: (blockId: string) => void;
@@ -1137,6 +1166,7 @@ interface FloatingImageMenuBarProps {
 function FloatingImageMenuBar({
   blockId,
   altInputId,
+  altInputRef,
   alt,
   hasImage,
   isUploading,
@@ -1219,13 +1249,16 @@ function FloatingImageMenuBar({
           Alt
         </label>
         <input
+          ref={altInputRef}
           id={altInputId}
           type="text"
           value={alt}
           disabled={disabled}
           placeholder="Describe image…"
           data-d-editor-image-alt={blockId}
-          onChange={(event) => onAltChange(event.target.value)}
+          onChange={(event) =>
+            onAltChange(event.target.value, event.target.selectionStart)
+          }
           style={{
             minBlockSize: '28px',
             inlineSize: '150px',
@@ -1253,6 +1286,17 @@ function FloatingImageMenuBar({
   );
 }
 
+interface TextChangeMeta {
+  readonly caretOffset?: number | null;
+  readonly forceNewEntry?: boolean;
+}
+
+interface ImageChangeMeta {
+  readonly field?: 'alt' | 'caption';
+  readonly caretOffset?: number | null;
+  readonly fromUpload?: boolean;
+}
+
 interface EditableTextBlockItemProps {
   readonly block: TextLikeBlock;
   readonly idPrefix: string;
@@ -1263,7 +1307,11 @@ interface EditableTextBlockItemProps {
   readonly onFocusBlock: (blockId: string) => void;
   readonly onBlurBlock: (blockId: string) => void;
   readonly onAutoFocusHandled: () => void;
-  readonly onTextChange: (blockId: string, nextText: string) => void;
+  readonly onTextChange: (
+    blockId: string,
+    nextText: string,
+    meta?: TextChangeMeta,
+  ) => void;
   readonly onVariantChange: (blockId: string, nextVariant: TextBlockVariant) => void;
   readonly onEnterInsertTextBlock: (blockId: string) => void;
   readonly onKeyboardDelete: (
@@ -1353,7 +1401,7 @@ function EditableTextBlockItem({
     ) {
       event.preventDefault();
       onCopyBlock(block.id, event.clipboardData);
-      onTextChange(block.id, '');
+      onTextChange(block.id, '', { caretOffset: 0, forceNewEntry: true });
     }
   };
 
@@ -1437,7 +1485,11 @@ function EditableTextBlockItem({
         enterKeyHint="next"
         placeholder={meta.placeholder}
         data-d-editor-text-input={block.id}
-        onChange={(event) => onTextChange(block.id, event.target.value)}
+        onChange={(event) =>
+          onTextChange(block.id, event.target.value, {
+            caretOffset: event.target.selectionStart,
+          })
+        }
         onCopy={handleTextareaCopy}
         onCut={handleTextareaCut}
         onPaste={(event) => onPasteInText(block, event)}
@@ -1492,6 +1544,8 @@ interface EditableImageBlockItemProps {
   readonly idPrefix: string;
   readonly isFocused: boolean;
   readonly shouldAutoFocus: boolean;
+  readonly autoFocusField?: HistorySelectionField | null | undefined;
+  readonly autoFocusCaret?: number | null | undefined;
   readonly disabled: boolean;
   readonly imageConfig: DEditorImageConfig | undefined;
   readonly onImportImageUrl: ImageUrlImportHandler | undefined;
@@ -1500,7 +1554,11 @@ interface EditableImageBlockItemProps {
   readonly onFocusBlock: (blockId: string) => void;
   readonly onBlurBlock: (blockId: string) => void;
   readonly onAutoFocusHandled: () => void;
-  readonly onImageChange: (blockId: string, patch: UpdateImageBlockPatch) => void;
+  readonly onImageChange: (
+    blockId: string,
+    patch: UpdateImageBlockPatch,
+    meta?: ImageChangeMeta,
+  ) => void;
   readonly onKeyboardDelete: (
     blockId: string,
     direction: DeleteFocusDirection,
@@ -1529,6 +1587,8 @@ function EditableImageBlockItem({
   idPrefix,
   isFocused,
   shouldAutoFocus,
+  autoFocusField,
+  autoFocusCaret,
   disabled,
   imageConfig,
   onImportImageUrl,
@@ -1545,6 +1605,8 @@ function EditableImageBlockItem({
   onPasteAfterBlock,
 }: EditableImageBlockItemProps): ReactElement {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const altInputRef = useRef<HTMLInputElement | null>(null);
+  const captionInputRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const activePreviewUrlRef = useRef<string | null>(null);
@@ -1610,11 +1672,34 @@ function EditableImageBlockItem({
   }, [block.src]);
 
   useEffect(() => {
-    if (shouldAutoFocus && containerRef.current) {
+    if (!shouldAutoFocus) {
+      return;
+    }
+    if (autoFocusField === 'alt' && altInputRef.current) {
+      const input = altInputRef.current;
+      input.focus();
+      if (typeof autoFocusCaret === 'number') {
+        const clamped = Math.max(0, Math.min(autoFocusCaret, input.value.length));
+        input.setSelectionRange(clamped, clamped);
+      }
+      onAutoFocusHandled();
+      return;
+    }
+    if (autoFocusField === 'caption' && captionInputRef.current) {
+      const input = captionInputRef.current;
+      input.focus();
+      if (typeof autoFocusCaret === 'number') {
+        const clamped = Math.max(0, Math.min(autoFocusCaret, input.value.length));
+        input.setSelectionRange(clamped, clamped);
+      }
+      onAutoFocusHandled();
+      return;
+    }
+    if (containerRef.current) {
       containerRef.current.focus();
       onAutoFocusHandled();
     }
-  }, [shouldAutoFocus, onAutoFocusHandled]);
+  }, [shouldAutoFocus, autoFocusField, autoFocusCaret, onAutoFocusHandled]);
 
   const handleBlur = (event: FocusEvent<HTMLDivElement>): void => {
     const nextTarget = event.relatedTarget as Node | null;
@@ -1746,7 +1831,7 @@ function EditableImageBlockItem({
       }
 
       setUploadState({ status: 'idle' });
-      onImageChange(block.id, patch);
+      onImageChange(block.id, patch, { fromUpload: true });
     } catch (error: unknown) {
       if (!isMountedRef.current || controller.signal.aborted) {
         return;
@@ -1832,7 +1917,7 @@ function EditableImageBlockItem({
         abortControllerRef.current = null;
       }
       setUploadState({ status: 'idle' });
-      onImageChange(block.id, patch);
+      onImageChange(block.id, patch, { fromUpload: true });
     } catch (error: unknown) {
       if (!isMountedRef.current || controller.signal.aborted) {
         return;
@@ -2025,6 +2110,7 @@ function EditableImageBlockItem({
         <FloatingImageMenuBar
           blockId={block.id}
           altInputId={altInputId}
+          altInputRef={altInputRef}
           alt={block.alt}
           hasImage={displaySrc !== null}
           isUploading={isUploading}
@@ -2032,7 +2118,13 @@ function EditableImageBlockItem({
           hasUploadHandler={hasUploadHandler}
           disabled={disabled}
           onTriggerUpload={triggerFilePicker}
-          onAltChange={(nextAlt) => onImageChange(block.id, { alt: nextAlt })}
+          onAltChange={(nextAlt, caretOffset) =>
+            onImageChange(
+              block.id,
+              { alt: nextAlt },
+              { field: 'alt', caretOffset },
+            )
+          }
           onCopy={(id) => onCopyBlock(id)}
           onCut={(id) => {
             cancelUpload();
@@ -2189,6 +2281,7 @@ function EditableImageBlockItem({
         {isFocused ? (
           <figcaption style={{ marginTop: '6px' }}>
             <textarea
+              ref={captionInputRef}
               aria-label="Image caption"
               value={captionText}
               rows={Math.max(1, captionText.split('\n').length)}
@@ -2196,7 +2289,11 @@ function EditableImageBlockItem({
               placeholder="Add a caption…"
               data-d-editor-image-caption={block.id}
               onChange={(event) =>
-                onImageChange(block.id, { caption: event.target.value })
+                onImageChange(
+                  block.id,
+                  { caption: event.target.value },
+                  { field: 'caption', caretOffset: event.target.selectionStart },
+                )
               }
               style={{
                 ...AUTO_SIZING_TEXTAREA_STYLE,
@@ -2319,6 +2416,7 @@ interface KeyboardGrabSession {
 
 interface PendingFocusBlock {
   readonly blockId: string;
+  readonly field?: HistorySelectionField | null;
   readonly caret?: TextCaretPlacement | number | null;
 }
 
@@ -2328,13 +2426,10 @@ interface PendingFocusBlock {
  * anchored to the component's top-left when focused, and a 6-dot handle on the
  * left lets users drag and drop components to reorder them.
  */
-export function DEditor({
-  document,
-  onChange,
-  image,
-  clipboard,
-  className,
-}: DEditorProps): ReactElement {
+export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
+  { document, onChange, image, clipboard, history, className },
+  ref,
+): ReactElement {
   const idPrefix = useId();
   const editorRef = useRef<HTMLDivElement | null>(null);
   const emptyInsertTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -2351,12 +2446,98 @@ export function DEditor({
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
 
+  const historyEnabled = history?.enabled ?? true;
+  const historyMaxEntries = Math.max(
+    1,
+    Math.trunc(history?.maxEntries ?? DEFAULT_HISTORY_MAX_ENTRIES),
+  );
+  const historyCoalesceMs = Math.max(
+    0,
+    Math.trunc(history?.coalesceMs ?? DEFAULT_HISTORY_COALESCE_MS),
+  );
+  const historyEnabledRef = useRef<boolean>(historyEnabled);
+  historyEnabledRef.current = historyEnabled;
+  const onHistoryStateChangeRef = useRef(history?.onStateChange);
+  onHistoryStateChangeRef.current = history?.onStateChange;
+
+  const historyRef = useRef<DocumentHistoryState | null>(null);
+  if (historyRef.current === null) {
+    historyRef.current = createDocumentHistory(document, {
+      maxEntries: historyMaxEntries,
+      coalesceMs: historyCoalesceMs,
+    });
+  }
+  const lastNotifiedHistoryStatusRef = useRef<HistoryStatus>(
+    getHistoryStatus(historyRef.current),
+  );
+  const pastedUploadBlockIdsRef = useRef<Set<string>>(new Set());
+  const preGrabHistoryRef = useRef<DocumentHistoryState | null>(null);
+  const liveGrabPreviewDocRef = useRef<DocumentEnvelopeV1 | null>(null);
+
+  // Reconcile history synchronously when host replaces `document` externally or changes config.
+  if (
+    !historyEnabled ||
+    (liveGrabPreviewDocRef.current !== null &&
+      areDocumentsEqual(liveGrabPreviewDocRef.current, document))
+  ) {
+    if (!historyEnabled) {
+      if (
+        historyRef.current.past.length > 0 ||
+        historyRef.current.future.length > 0 ||
+        !areDocumentsEqual(historyRef.current.present.document, document)
+      ) {
+        historyRef.current = createDocumentHistory(document, {
+          maxEntries: historyMaxEntries,
+          coalesceMs: historyCoalesceMs,
+        });
+        pastedUploadBlockIdsRef.current.clear();
+      }
+    }
+  } else if (
+    historyRef.current.present.document.id !== document.id ||
+    !areDocumentsEqual(historyRef.current.present.document, document)
+  ) {
+    historyRef.current = createDocumentHistory(document, {
+      maxEntries: historyMaxEntries,
+      coalesceMs: historyCoalesceMs,
+    });
+    pastedUploadBlockIdsRef.current.clear();
+    preGrabHistoryRef.current = null;
+    liveGrabPreviewDocRef.current = null;
+  } else if (
+    historyRef.current.maxEntries !== historyMaxEntries ||
+    historyRef.current.coalesceMs !== historyCoalesceMs
+  ) {
+    historyRef.current = updateHistoryConfig(historyRef.current, {
+      maxEntries: historyMaxEntries,
+      coalesceMs: historyCoalesceMs,
+    });
+  }
+
+  const notifyHistoryStatusIfChanged = useCallback((): void => {
+    const current = historyRef.current;
+    if (!current) {
+      return;
+    }
+    const nextStatus = getHistoryStatus(current);
+    if (!areHistoryStatusesEqual(lastNotifiedHistoryStatusRef.current, nextStatus)) {
+      lastNotifiedHistoryStatusRef.current = nextStatus;
+      onHistoryStateChangeRef.current?.(nextStatus);
+    }
+  }, []);
+
+  useEffect(() => {
+    notifyHistoryStatusIfChanged();
+  }, [document, historyEnabled, historyMaxEntries, historyCoalesceMs, notifyHistoryStatusIfChanged]);
+
   const [openSlotIndex, setOpenSlotIndex] = useState<number | null>(null);
   const [focusedBlockId, setFocusedBlockId] = useState<string | null>(null);
   const [pendingFocusBlock, setPendingFocusBlock] =
     useState<PendingFocusBlock | null>(null);
   const [pendingFocusEmptyTrigger, setPendingFocusEmptyTrigger] =
-    useState<boolean>(false);
+    useState<number>(0);
+  const [pendingFocusEditorRoot, setPendingFocusEditorRoot] =
+    useState<number>(0);
   const [isMobileScrolling, setIsMobileScrolling] = useState<boolean>(false);
   const [draggingBlockId, setDraggingBlockId] = useState<string | null>(null);
   const [keyboardGrab, setKeyboardGrab] = useState<KeyboardGrabSession | null>(null);
@@ -2495,7 +2676,268 @@ export function DEditor({
     return armed;
   };
 
+  const announce = useCallback((message: string): void => {
+    if (announceTimerRef.current !== null) {
+      clearTimeout(announceTimerRef.current);
+      announceTimerRef.current = null;
+    }
+    setLiveAnnouncement('');
+    announceTimerRef.current = setTimeout(() => {
+      announceTimerRef.current = null;
+      setLiveAnnouncement(message);
+    }, 50);
+  }, []);
+
+  const readActiveDomSelection = useCallback((): HistorySelection | null => {
+    if (typeof window === 'undefined') {
+      return null;
+    }
+    const active = window.document.activeElement;
+    if (!(active instanceof HTMLElement)) {
+      return null;
+    }
+    const editorEl = editorRef.current;
+    if (!editorEl || !editorEl.contains(active)) {
+      return null;
+    }
+    const textBlockId = active.getAttribute('data-d-editor-text-input');
+    if (textBlockId && active instanceof HTMLTextAreaElement) {
+      return {
+        blockId: textBlockId,
+        field: 'text',
+        caretOffset: active.selectionStart ?? active.value.length,
+      };
+    }
+    const altBlockId = active.getAttribute('data-d-editor-image-alt');
+    if (altBlockId && active instanceof HTMLInputElement) {
+      return {
+        blockId: altBlockId,
+        field: 'alt',
+        caretOffset: active.selectionStart ?? active.value.length,
+      };
+    }
+    const captionBlockId = active.getAttribute('data-d-editor-image-caption');
+    if (captionBlockId && active instanceof HTMLTextAreaElement) {
+      return {
+        blockId: captionBlockId,
+        field: 'caption',
+        caretOffset: active.selectionStart ?? active.value.length,
+      };
+    }
+    const blockEl = active.closest<HTMLElement>('[data-d-editor-block]');
+    const blockId = blockEl?.getAttribute('data-block-id') ?? null;
+    if (blockId) {
+      return {
+        blockId,
+        field: 'block',
+        caretOffset: null,
+      };
+    }
+    return null;
+  }, []);
+
+  const commitDocumentChange = useCallback(
+    (
+      nextDoc: DocumentEnvelopeV1,
+      options?: {
+        readonly coalesceKey?: string | null;
+        readonly selectionBefore?: HistorySelection | null;
+        readonly selectionAfter?: HistorySelection | null;
+        readonly forceNewEntry?: boolean;
+        readonly amendPresent?: boolean;
+        readonly amendCoalesceKey?: string | null;
+      },
+    ): void => {
+      const changeCallback = onChangeRef.current;
+      if (!changeCallback) {
+        return;
+      }
+      if (historyEnabledRef.current && historyRef.current) {
+        if (options?.amendPresent) {
+          historyRef.current = replaceHistoryPresent(historyRef.current, nextDoc, {
+            coalesceKey: options.amendCoalesceKey ?? null,
+          });
+        } else {
+          const selectionBefore: HistorySelection | null =
+            options && Object.prototype.hasOwnProperty.call(options, 'selectionBefore')
+              ? (options.selectionBefore ?? null)
+              : readActiveDomSelection();
+          const hasSelectionAfter =
+            options !== undefined &&
+            Object.prototype.hasOwnProperty.call(options, 'selectionAfter');
+          historyRef.current = recordHistoryChange(historyRef.current, nextDoc, {
+            coalesceKey: options?.coalesceKey ?? null,
+            timestampMs: Date.now(),
+            selectionBefore,
+            ...(hasSelectionAfter
+              ? { selectionAfter: options.selectionAfter ?? null }
+              : {}),
+            forceNewEntry: options?.forceNewEntry ?? false,
+          });
+        }
+        notifyHistoryStatusIfChanged();
+      }
+      changeCallback(nextDoc);
+    },
+    [notifyHistoryStatusIfChanged, readActiveDomSelection],
+  );
+
+  const dropUploadsRemovedByTransition = useCallback(
+    (prevDoc: DocumentEnvelopeV1, nextDoc: DocumentEnvelopeV1): void => {
+      const nextIds = new Set(nextDoc.blocks.map((item) => item.id));
+      for (const block of prevDoc.blocks) {
+        if (!nextIds.has(block.id)) {
+          dropQueuedUploadsForBlock(block.id);
+        }
+      }
+    },
+    [dropQueuedUploadsForBlock],
+  );
+
+  const applyHistoryTransition = useCallback(
+    (direction: 'undo' | 'redo'): boolean => {
+      const changeCallback = onChangeRef.current;
+      if (
+        !changeCallback ||
+        !historyEnabledRef.current ||
+        !historyRef.current ||
+        pointerDragRef.current !== null
+      ) {
+        return false;
+      }
+
+      if (preGrabHistoryRef.current !== null) {
+        historyRef.current = preGrabHistoryRef.current;
+        preGrabHistoryRef.current = null;
+        liveGrabPreviewDocRef.current = null;
+        setKeyboardGrab(null);
+      }
+
+      const prevDoc = documentRef.current;
+      const result =
+        direction === 'undo'
+          ? undoHistory(historyRef.current)
+          : redoHistory(historyRef.current);
+      if (!result.changed) {
+        return false;
+      }
+
+      historyRef.current = result.state;
+      pastedUploadBlockIdsRef.current.clear();
+      dropUploadsRemovedByTransition(prevDoc, result.document);
+      setOpenSlotIndex(null);
+      setKeyboardGrab(null);
+
+      const sel = result.selection;
+      const restoredBlock =
+        sel?.blockId !== null && sel?.blockId !== undefined
+          ? result.document.blocks.find((item) => item.id === sel.blockId)
+          : undefined;
+
+      if (restoredBlock && sel) {
+        setPendingFocusEmptyTrigger(0);
+        setPendingFocusEditorRoot(0);
+        setFocusedBlockId(restoredBlock.id);
+        setPendingFocusBlock({
+          blockId: restoredBlock.id,
+          field: sel.field,
+          caret: sel.caretOffset,
+        });
+      } else if (result.document.blocks.length === 0) {
+        setFocusedBlockId(null);
+        setPendingFocusBlock(null);
+        setPendingFocusEditorRoot(0);
+        setPendingFocusEmptyTrigger((count) => count + 1);
+      } else {
+        setPendingFocusEmptyTrigger(0);
+        setPendingFocusBlock(null);
+        const keepFocused =
+          focusedBlockId !== null &&
+          result.document.blocks.some((b) => b.id === focusedBlockId);
+        if (!keepFocused) {
+          setFocusedBlockId(null);
+          setPendingFocusEditorRoot((count) => count + 1);
+        }
+      }
+
+      notifyHistoryStatusIfChanged();
+      changeCallback(result.document);
+      announce(direction === 'undo' ? 'Undid last change.' : 'Redid change.');
+      return true;
+    },
+    [
+      announce,
+      dropUploadsRemovedByTransition,
+      focusedBlockId,
+      notifyHistoryStatusIfChanged,
+    ],
+  );
+
+  const handleClearHistory = useCallback((): void => {
+    if (!historyRef.current) {
+      return;
+    }
+    historyRef.current = clearDocumentHistory(historyRef.current, {
+      document: documentRef.current,
+    });
+    pastedUploadBlockIdsRef.current.clear();
+    notifyHistoryStatusIfChanged();
+  }, [notifyHistoryStatusIfChanged]);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      undo: () => applyHistoryTransition('undo'),
+      redo: () => applyHistoryTransition('redo'),
+      clearHistory: () => handleClearHistory(),
+      getHistoryState: () =>
+        historyRef.current
+          ? getHistoryStatus(historyRef.current)
+          : { canUndo: false, canRedo: false, undoDepth: 0, redoDepth: 0 },
+    }),
+    [applyHistoryTransition, handleClearHistory],
+  );
+
+  useEffect(() => {
+    const editorEl = editorRef.current;
+    if (!editorEl) {
+      return;
+    }
+    const handleBeforeInput = (event: Event): void => {
+      if (!historyEnabledRef.current || !onChangeRef.current) {
+        return;
+      }
+      const inputEvent = event as InputEvent;
+      const action = resolveHistoryBeforeInputAction(inputEvent.inputType);
+      if (!action) {
+        return;
+      }
+      inputEvent.preventDefault();
+      applyHistoryTransition(action);
+    };
+    editorEl.addEventListener('beforeinput', handleBeforeInput);
+    return () => {
+      editorEl.removeEventListener('beforeinput', handleBeforeInput);
+    };
+  }, [applyHistoryTransition]);
+
   const handleRootKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (!disabled && historyEnabled) {
+      const historyAction = resolveHistoryShortcutAction({
+        key: event.key,
+        metaKey: event.metaKey,
+        ctrlKey: event.ctrlKey,
+        shiftKey: event.shiftKey,
+        altKey: event.altKey,
+        isComposing: event.nativeEvent.isComposing,
+      });
+      if (historyAction !== null) {
+        event.preventDefault();
+        applyHistoryTransition(historyAction);
+        return;
+      }
+    }
+
     if (
       (event.metaKey || event.ctrlKey) &&
       event.shiftKey &&
@@ -2514,23 +2956,19 @@ export function DEditor({
   };
 
   useEffect(() => {
-    if (pendingFocusEmptyTrigger && document.blocks.length === 0) {
-      emptyInsertTriggerRef.current?.focus();
-      setPendingFocusEmptyTrigger(false);
+    if (pendingFocusEmptyTrigger > 0 && document.blocks.length === 0) {
+      const target = emptyInsertTriggerRef.current ?? editorRef.current;
+      target?.focus({ preventScroll: true });
+      setPendingFocusEmptyTrigger(0);
     }
   }, [pendingFocusEmptyTrigger, document.blocks.length]);
 
-  const announce = useCallback((message: string): void => {
-    if (announceTimerRef.current !== null) {
-      clearTimeout(announceTimerRef.current);
-      announceTimerRef.current = null;
+  useEffect(() => {
+    if (pendingFocusEditorRoot > 0) {
+      editorRef.current?.focus({ preventScroll: true });
+      setPendingFocusEditorRoot(0);
     }
-    setLiveAnnouncement('');
-    announceTimerRef.current = setTimeout(() => {
-      announceTimerRef.current = null;
-      setLiveAnnouncement(message);
-    }, 50);
-  }, []);
+  }, [pendingFocusEditorRoot]);
 
   const clearDropMarker = useCallback((): void => {
     const editorEl = editorRef.current;
@@ -2693,7 +3131,20 @@ export function DEditor({
           targetIndex >= 0 &&
           targetIndex < currentDoc.blocks.length
         ) {
-          onChangeRef.current(moveBlock(currentDoc, session.fromIndex, targetIndex));
+          const movedDoc = moveBlock(currentDoc, session.fromIndex, targetIndex);
+          commitDocumentChange(movedDoc, {
+            coalesceKey: null,
+            selectionBefore: {
+              blockId: session.blockId,
+              field: 'block',
+              caretOffset: null,
+            },
+            selectionAfter: {
+              blockId: session.blockId,
+              field: 'block',
+              caretOffset: null,
+            },
+          });
           announce(
             `Moved ${session.label} to position ${targetIndex + 1} of ${currentDoc.blocks.length}.`,
           );
@@ -2724,7 +3175,7 @@ export function DEditor({
         announce(`Cancelled moving ${session.label}.`);
       }
     },
-    [announce, clearDropMarker, snapshotBlockRects],
+    [announce, clearDropMarker, commitDocumentChange, snapshotBlockRects],
   );
 
   // Cleanup any in-flight drag or announcement timer on unmount
@@ -2854,6 +3305,7 @@ export function DEditor({
     if (!onChange) {
       return;
     }
+    const selectionBefore = readActiveDomSelection();
     const currentDoc = documentRef.current;
     const nextId = generateNextBlockId(currentDoc);
     const nextBlock =
@@ -2862,10 +3314,23 @@ export function DEditor({
         : createBlockFromVariant(nextId, kind, '');
     const nextDoc = insertBlock(currentDoc, nextBlock, index);
     setOpenSlotIndex(null);
-    setPendingFocusEmptyTrigger(false);
+    setPendingFocusEmptyTrigger(0);
+    setPendingFocusEditorRoot(0);
     setFocusedBlockId(nextId);
-    setPendingFocusBlock({ blockId: nextId, caret: 0 });
-    onChange(nextDoc);
+    setPendingFocusBlock({
+      blockId: nextId,
+      field: kind === 'image' ? 'block' : 'text',
+      caret: kind === 'image' ? null : 0,
+    });
+    commitDocumentChange(nextDoc, {
+      coalesceKey: null,
+      selectionBefore,
+      selectionAfter: {
+        blockId: nextId,
+        field: kind === 'image' ? 'block' : 'text',
+        caretOffset: kind === 'image' ? null : 0,
+      },
+    });
   };
 
   const handleInsertTextAfterBlock = (blockId: string): void => {
@@ -2888,31 +3353,143 @@ export function DEditor({
 
   const handleBlurBlock = (blockId: string): void => {
     setFocusedBlockId((current) => (current === blockId ? null : current));
+    if (historyEnabled && historyRef.current) {
+      historyRef.current = commitHistoryBarrier(historyRef.current);
+    }
   };
 
-  const handleTextChange = (blockId: string, nextText: string): void => {
+  const handleTextChange = (
+    blockId: string,
+    nextText: string,
+    meta?: TextChangeMeta,
+  ): void => {
     if (!onChange) {
       return;
     }
-    onChange(updateTextBlockContent(documentRef.current, blockId, nextText));
+    const currentDoc = documentRef.current;
+    const existing = currentDoc.blocks.find((block) => block.id === blockId);
+    const prevLength =
+      existing && !isImageBlock(existing) ? existing.text.length : 0;
+    const nextCaret =
+      meta?.caretOffset !== undefined && meta.caretOffset !== null
+        ? meta.caretOffset
+        : nextText.length;
+    const nextDoc = updateTextBlockContent(currentDoc, blockId, nextText);
+    commitDocumentChange(nextDoc, {
+      coalesceKey: getHistoryCoalesceKey('text', blockId),
+      forceNewEntry: meta?.forceNewEntry ?? false,
+      selectionBefore: {
+        blockId,
+        field: 'text',
+        caretOffset: prevLength,
+      },
+      selectionAfter: {
+        blockId,
+        field: 'text',
+        caretOffset: nextCaret,
+      },
+    });
   };
 
   const handleVariantChange = (blockId: string, nextVariant: TextBlockVariant): void => {
     if (!onChange) {
       return;
     }
-    onChange(convertTextBlock(documentRef.current, blockId, nextVariant));
+    const currentDoc = documentRef.current;
+    const existing = currentDoc.blocks.find((block) => block.id === blockId);
+    const caret = existing && !isImageBlock(existing) ? existing.text.length : null;
+    const sel: HistorySelection = {
+      blockId,
+      field: 'text',
+      caretOffset: caret,
+    };
+    commitDocumentChange(convertTextBlock(currentDoc, blockId, nextVariant), {
+      coalesceKey: null,
+      selectionBefore: sel,
+      selectionAfter: sel,
+    });
   };
 
-  const handleImageChange = (blockId: string, patch: UpdateImageBlockPatch): void => {
+  const handleImageChange = (
+    blockId: string,
+    patch: UpdateImageBlockPatch,
+    meta?: ImageChangeMeta,
+  ): void => {
     if (!onChange) {
       return;
     }
     const currentDoc = documentRef.current;
-    if (!currentDoc.blocks.some((block) => block.id === blockId && isImageBlock(block))) {
+    const existing = currentDoc.blocks.find(
+      (block): block is ImageBlock => block.id === blockId && isImageBlock(block),
+    );
+    if (!existing) {
       return;
     }
-    onChange(updateImageBlock(currentDoc, blockId, patch));
+    const nextDoc = updateImageBlock(currentDoc, blockId, patch);
+
+    if (meta?.fromUpload && pastedUploadBlockIdsRef.current.has(blockId)) {
+      pastedUploadBlockIdsRef.current.delete(blockId);
+      const pasteUploadKey = getHistoryCoalesceKey('paste-upload', blockId);
+      if (
+        historyRef.current &&
+        historyRef.current.present.coalesceKey === pasteUploadKey &&
+        historyRef.current.past.length > 0
+      ) {
+        commitDocumentChange(nextDoc, {
+          amendPresent: true,
+          amendCoalesceKey: null,
+        });
+        return;
+      }
+    }
+
+    if (meta?.field === 'alt') {
+      const nextAlt = patch.alt ?? existing.alt;
+      commitDocumentChange(nextDoc, {
+        coalesceKey: getHistoryCoalesceKey('image-alt', blockId),
+        selectionBefore: {
+          blockId,
+          field: 'alt',
+          caretOffset: existing.alt.length,
+        },
+        selectionAfter: {
+          blockId,
+          field: 'alt',
+          caretOffset: meta.caretOffset ?? nextAlt.length,
+        },
+      });
+      return;
+    }
+
+    if (meta?.field === 'caption') {
+      const prevCaption = existing.caption ?? '';
+      const nextCaption = patch.caption ?? prevCaption;
+      commitDocumentChange(nextDoc, {
+        coalesceKey: getHistoryCoalesceKey('image-caption', blockId),
+        selectionBefore: {
+          blockId,
+          field: 'caption',
+          caretOffset: prevCaption.length,
+        },
+        selectionAfter: {
+          blockId,
+          field: 'caption',
+          caretOffset: meta.caretOffset ?? nextCaption.length,
+        },
+      });
+      return;
+    }
+
+    const blockSel: HistorySelection = {
+      blockId,
+      field: 'block',
+      caretOffset: null,
+    };
+    commitDocumentChange(nextDoc, {
+      coalesceKey: null,
+      selectionBefore: blockSel,
+      selectionAfter: blockSel,
+    });
   };
 
   const handleDragHandlePointerDown = (
@@ -3112,11 +3689,38 @@ export function DEditor({
         return;
       }
       if (isGrabbed) {
+        const baseHistory = preGrabHistoryRef.current;
+        preGrabHistoryRef.current = null;
+        liveGrabPreviewDocRef.current = null;
         setKeyboardGrab(null);
+        if (historyEnabled && baseHistory && historyRef.current) {
+          const finalDoc = documentRef.current;
+          if (!areDocumentsEqual(baseHistory.present.document, finalDoc)) {
+            historyRef.current = recordHistoryChange(baseHistory, finalDoc, {
+              coalesceKey: null,
+              timestampMs: Date.now(),
+              selectionBefore: {
+                blockId: block.id,
+                field: 'block',
+                caretOffset: null,
+              },
+              selectionAfter: {
+                blockId: block.id,
+                field: 'block',
+                caretOffset: null,
+              },
+            });
+            notifyHistoryStatusIfChanged();
+          } else {
+            historyRef.current = baseHistory;
+          }
+        }
         announce(`Dropped ${label} at position ${index + 1} of ${total}.`);
       } else {
         setOpenSlotIndex(null);
         setFocusedBlockId(null);
+        preGrabHistoryRef.current = historyRef.current;
+        liveGrabPreviewDocRef.current = documentRef.current;
         setKeyboardGrab({ blockId: block.id, originIndex: index });
         announce(
           `Grabbed ${label}, position ${index + 1} of ${total}. Use Up and Down arrow keys to move, Space or Enter to drop, Escape to cancel.`,
@@ -3138,7 +3742,9 @@ export function DEditor({
       pendingFlipRectsRef.current = snapshotBlockRects();
       pendingRefocusHandleIdRef.current = block.id;
       ignoringHandleBlurRef.current = true;
-      onChange(moveBlock(documentRef.current, index, nextIndex));
+      const previewDoc = moveBlock(documentRef.current, index, nextIndex);
+      liveGrabPreviewDocRef.current = previewDoc;
+      onChange(previewDoc);
       announce(`Moved ${label} to position ${nextIndex + 1} of ${total}.`);
       return;
     }
@@ -3146,6 +3752,12 @@ export function DEditor({
     if (event.key === 'Escape') {
       event.preventDefault();
       const originIndex = keyboardGrab.originIndex;
+      const baseHistory = preGrabHistoryRef.current;
+      preGrabHistoryRef.current = null;
+      liveGrabPreviewDocRef.current = null;
+      if (baseHistory) {
+        historyRef.current = baseHistory;
+      }
       setKeyboardGrab(null);
       if (originIndex !== index && originIndex >= 0 && originIndex < total) {
         pendingFlipRectsRef.current = snapshotBlockRects();
@@ -3161,6 +3773,25 @@ export function DEditor({
     if (ignoringHandleBlurRef.current) {
       return;
     }
+    if (keyboardGrab?.blockId === blockId) {
+      const baseHistory = preGrabHistoryRef.current;
+      preGrabHistoryRef.current = null;
+      liveGrabPreviewDocRef.current = null;
+      if (historyEnabled && baseHistory && historyRef.current) {
+        const finalDoc = documentRef.current;
+        if (!areDocumentsEqual(baseHistory.present.document, finalDoc)) {
+          historyRef.current = recordHistoryChange(baseHistory, finalDoc, {
+            coalesceKey: null,
+            timestampMs: Date.now(),
+            selectionBefore: { blockId, field: 'block', caretOffset: null },
+            selectionAfter: { blockId, field: 'block', caretOffset: null },
+          });
+          notifyHistoryStatusIfChanged();
+        } else {
+          historyRef.current = baseHistory;
+        }
+      }
+    }
     setKeyboardGrab((current) => (current?.blockId === blockId ? null : current));
   };
 
@@ -3170,14 +3801,31 @@ export function DEditor({
     }
     dropQueuedUploadsForBlock(blockId);
     const currentDoc = documentRef.current;
+    const removedBlock = currentDoc.blocks.find((b) => b.id === blockId);
     const nextDoc = removeBlock(currentDoc, blockId);
     setFocusedBlockId((current) => (current === blockId ? null : current));
     setKeyboardGrab((current) => (current?.blockId === blockId ? null : current));
     if (nextDoc.blocks.length === 0) {
       setPendingFocusBlock(null);
-      setPendingFocusEmptyTrigger(true);
+      setPendingFocusEditorRoot(0);
+      setPendingFocusEmptyTrigger((count) => count + 1);
+    } else {
+      setPendingFocusBlock(null);
+      setPendingFocusEditorRoot((count) => count + 1);
     }
-    onChange(nextDoc);
+    commitDocumentChange(nextDoc, {
+      coalesceKey: null,
+      selectionBefore: removedBlock
+        ? {
+            blockId,
+            field: isImageBlock(removedBlock) ? 'block' : 'text',
+            caretOffset: isImageBlock(removedBlock)
+              ? null
+              : removedBlock.text.length,
+          }
+        : null,
+      selectionAfter: null,
+    });
   };
 
   const handleKeyboardDelete = (
@@ -3193,6 +3841,7 @@ export function DEditor({
     if (deletedIndex === -1) {
       return;
     }
+    const deletedBlock = currentDoc.blocks[deletedIndex]!;
     const focusTarget = resolvePostDeleteFocusTarget(
       currentDoc.blocks,
       deletedIndex,
@@ -3202,20 +3851,44 @@ export function DEditor({
     setOpenSlotIndex(null);
     setKeyboardGrab((current) => (current?.blockId === blockId ? null : current));
 
+    let selectionAfter: HistorySelection | null = null;
     if (focusTarget.kind === 'empty-trigger') {
       setFocusedBlockId(null);
       setPendingFocusBlock(null);
-      setPendingFocusEmptyTrigger(true);
+      setPendingFocusEditorRoot(0);
+      setPendingFocusEmptyTrigger((count) => count + 1);
     } else {
-      setPendingFocusEmptyTrigger(false);
+      setPendingFocusEmptyTrigger(0);
+      setPendingFocusEditorRoot(0);
       setFocusedBlockId(focusTarget.blockId);
+      const targetBlock = nextDoc.blocks.find((b) => b.id === focusTarget.blockId);
+      const targetCaret =
+        targetBlock && !isImageBlock(targetBlock)
+          ? focusTarget.caret === 'end'
+            ? targetBlock.text.length
+            : 0
+          : null;
       setPendingFocusBlock({
         blockId: focusTarget.blockId,
+        field: targetBlock && !isImageBlock(targetBlock) ? 'text' : 'block',
         caret: focusTarget.caret,
       });
+      selectionAfter = {
+        blockId: focusTarget.blockId,
+        field: targetBlock && !isImageBlock(targetBlock) ? 'text' : 'block',
+        caretOffset: targetCaret,
+      };
     }
 
-    onChange(nextDoc);
+    commitDocumentChange(nextDoc, {
+      coalesceKey: null,
+      selectionBefore: {
+        blockId,
+        field: isImageBlock(deletedBlock) ? 'block' : 'text',
+        caretOffset: isImageBlock(deletedBlock) ? null : 0,
+      },
+      selectionAfter,
+    });
   };
 
   const handleCopyBlock = (
@@ -3250,9 +3923,21 @@ export function DEditor({
     setKeyboardGrab((current) => (current?.blockId === blockId ? null : current));
     if (nextDoc.blocks.length === 0) {
       setPendingFocusBlock(null);
-      setPendingFocusEmptyTrigger(true);
+      setPendingFocusEditorRoot(0);
+      setPendingFocusEmptyTrigger((count) => count + 1);
+    } else {
+      setPendingFocusBlock(null);
+      setPendingFocusEditorRoot((count) => count + 1);
     }
-    onChange(nextDoc);
+    commitDocumentChange(nextDoc, {
+      coalesceKey: null,
+      selectionBefore: {
+        blockId,
+        field: isImageBlock(block) ? 'block' : 'text',
+        caretOffset: isImageBlock(block) ? null : block.text.length,
+      },
+      selectionAfter: null,
+    });
     announceStatus('Cut block');
   };
 
@@ -3260,18 +3945,32 @@ export function DEditor({
     if (!onChange) {
       return;
     }
+    const selectionBefore = readActiveDomSelection();
     const result = duplicateBlock(documentRef.current, blockId);
     const cloned = result.document.blocks.find(
       (item) => item.id === result.duplicatedBlockId,
     );
+    const nextField: HistorySelectionField =
+      cloned && !isImageBlock(cloned) ? 'text' : 'block';
+    const nextCaret = cloned && !isImageBlock(cloned) ? cloned.text.length : null;
     setOpenSlotIndex(null);
-    setPendingFocusEmptyTrigger(false);
+    setPendingFocusEmptyTrigger(0);
+    setPendingFocusEditorRoot(0);
     setFocusedBlockId(result.duplicatedBlockId);
     setPendingFocusBlock({
       blockId: result.duplicatedBlockId,
-      caret: cloned && !isImageBlock(cloned) ? cloned.text.length : null,
+      field: nextField,
+      caret: nextCaret,
     });
-    onChange(result.document);
+    commitDocumentChange(result.document, {
+      coalesceKey: null,
+      selectionBefore,
+      selectionAfter: {
+        blockId: result.duplicatedBlockId,
+        field: nextField,
+        caretOffset: nextCaret,
+      },
+    });
     announceStatus('Duplicated block');
   };
 
@@ -3315,6 +4014,7 @@ export function DEditor({
       const placeholders = parsed.imageFiles.map((_, index) =>
         createImageBlock(`paste_img_${index + 1}`, '', ''),
       );
+      const selectionBefore = readActiveDomSelection();
       const result = pasteBlocksAtSelection(
         documentRef.current,
         target,
@@ -3322,15 +4022,36 @@ export function DEditor({
         { preserveSingleBlockType: true },
       );
       setOpenSlotIndex(null);
-      setPendingFocusEmptyTrigger(false);
+      setPendingFocusEmptyTrigger(0);
+      setPendingFocusEditorRoot(0);
       if (result.focusBlockId !== null) {
         setFocusedBlockId(result.focusBlockId);
         setPendingFocusBlock({
           blockId: result.focusBlockId,
+          field: 'block',
           caret: result.caretOffset,
         });
       }
-      onChange(result.document);
+      const singlePastedId =
+        parsed.imageFiles.length === 1 ? (result.pastedBlockIds[0] ?? null) : null;
+      if (singlePastedId !== null) {
+        pastedUploadBlockIdsRef.current.add(singlePastedId);
+      }
+      commitDocumentChange(result.document, {
+        coalesceKey:
+          singlePastedId !== null
+            ? getHistoryCoalesceKey('paste-upload', singlePastedId)
+            : null,
+        selectionBefore,
+        selectionAfter:
+          result.focusBlockId !== null
+            ? {
+                blockId: result.focusBlockId,
+                field: 'block',
+                caretOffset: null,
+              }
+            : null,
+      });
 
       const tasks: Array<{
         readonly blockId: string;
@@ -3368,6 +4089,7 @@ export function DEditor({
       return;
     }
 
+    const selectionBefore = readActiveDomSelection();
     const result = pasteBlocksAtSelection(
       documentRef.current,
       target,
@@ -3375,15 +4097,48 @@ export function DEditor({
       { preserveSingleBlockType: parsed.preserveSingleBlockType },
     );
     setOpenSlotIndex(null);
-    setPendingFocusEmptyTrigger(false);
+    setPendingFocusEmptyTrigger(0);
+    setPendingFocusEditorRoot(0);
+    const focusBlock =
+      result.focusBlockId !== null
+        ? result.document.blocks.find((item) => item.id === result.focusBlockId)
+        : undefined;
+    const focusField: HistorySelectionField | null =
+      focusBlock === undefined
+        ? null
+        : isImageBlock(focusBlock)
+          ? 'block'
+          : 'text';
     if (result.focusBlockId !== null) {
       setFocusedBlockId(result.focusBlockId);
       setPendingFocusBlock({
         blockId: result.focusBlockId,
+        field: focusField,
         caret: result.caretOffset,
       });
     }
-    onChange(result.document);
+    const singlePendingImageBlockId =
+      parsed.blocks.length === 1 && parsed.pendingImages.length === 1
+        ? (result.pastedBlockIds[parsed.pendingImages[0]!.blockIndex] ?? null)
+        : null;
+    if (singlePendingImageBlockId !== null) {
+      pastedUploadBlockIdsRef.current.add(singlePendingImageBlockId);
+    }
+    commitDocumentChange(result.document, {
+      coalesceKey:
+        singlePendingImageBlockId !== null
+          ? getHistoryCoalesceKey('paste-upload', singlePendingImageBlockId)
+          : null,
+      selectionBefore,
+      selectionAfter:
+        result.focusBlockId !== null
+          ? {
+              blockId: result.focusBlockId,
+              field: focusField,
+              caretOffset: result.caretOffset,
+            }
+          : null,
+    });
 
     const tasks: Array<{
       readonly blockId: string;
@@ -3568,6 +4323,7 @@ export function DEditor({
   return (
     <div
       ref={editorRef}
+      tabIndex={disabled ? undefined : -1}
       data-d-editor=""
       data-document-id={document.id}
       data-schema-version={String(document.schemaVersion)}
@@ -3585,6 +4341,7 @@ export function DEditor({
         paddingBlock: `${EDITOR_VERTICAL_PADDING_PX}px`,
         color: '#0f172a',
         overflow: 'visible',
+        outline: 'none',
       }}
     >
       <style>{INSERT_SLOT_STYLES}</style>
@@ -3702,6 +4459,17 @@ export function DEditor({
                     idPrefix={idPrefix}
                     isFocused={activeFocusedId === block.id}
                     shouldAutoFocus={pendingFocusBlock?.blockId === block.id}
+                    autoFocusField={
+                      pendingFocusBlock?.blockId === block.id
+                        ? pendingFocusBlock.field
+                        : undefined
+                    }
+                    autoFocusCaret={
+                      pendingFocusBlock?.blockId === block.id &&
+                      typeof pendingFocusBlock.caret === 'number'
+                        ? pendingFocusBlock.caret
+                        : undefined
+                    }
                     disabled={disabled}
                     imageConfig={image}
                     onImportImageUrl={clipboard?.onImportImageUrl}
@@ -3769,4 +4537,6 @@ export function DEditor({
       )}
     </div>
   );
-}
+});
+
+DEditor.displayName = 'DEditor';

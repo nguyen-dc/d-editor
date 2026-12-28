@@ -12,6 +12,7 @@ const fixturesRoot = path.join(repoRoot, 'spec/fixtures');
 const validDir = path.join(fixturesRoot, 'valid');
 const invalidDir = path.join(fixturesRoot, 'invalid');
 const clipboardCasesPath = path.join(fixturesRoot, 'clipboard/cases.v1.json');
+const historyCasesPath = path.join(fixturesRoot, 'history/cases.v1.json');
 const webEsmCorePath = path.join(repoRoot, 'packages/d-editor-web/dist/core/index.js');
 const webCjsCorePath = path.join(repoRoot, 'packages/d-editor-web/dist/core/index.cjs');
 const flutterPkgDir = path.join(repoRoot, 'packages/d-editor-flutter');
@@ -114,7 +115,111 @@ function runWebFixtures(coreModule, label, validFiles, invalidFiles) {
     });
   }
 
-  return { valid: validOutputs, rejectedInvalid, clipboard: clipboardOutputs };
+  const historyCases = JSON.parse(readFileSync(historyCasesPath, 'utf8'));
+  const historyOutputs = {};
+
+  for (const item of historyCases.cases ?? []) {
+    let state = coreModule.createDocumentHistory(
+      coreModule.parseDocument(item.initialDocument),
+      {
+        maxEntries: item.maxEntries,
+        coalesceMs: item.coalesceMs,
+        selection: item.initialSelection ?? null,
+      },
+    );
+    const trace = [];
+    for (const step of item.steps) {
+      let changed = null;
+      switch (step.op) {
+        case 'record': {
+          const opts = {
+            coalesceKey: step.coalesceKey ?? null,
+            timestampMs: step.timestampMs ?? 0,
+            forceNewEntry: step.forceNewEntry ?? false,
+          };
+          if (Object.prototype.hasOwnProperty.call(step, 'selectionBefore')) {
+            opts.selectionBefore = step.selectionBefore;
+          }
+          if (Object.prototype.hasOwnProperty.call(step, 'selectionAfter')) {
+            opts.selectionAfter = step.selectionAfter;
+          }
+          state = coreModule.recordHistoryChange(
+            state,
+            coreModule.parseDocument(step.document),
+            opts,
+          );
+          break;
+        }
+        case 'replacePresent': {
+          const opts = {};
+          if (Object.prototype.hasOwnProperty.call(step, 'selection')) {
+            opts.selection = step.selection;
+          }
+          if (Object.prototype.hasOwnProperty.call(step, 'coalesceKey')) {
+            opts.coalesceKey = step.coalesceKey;
+          }
+          if (step.timestampMs !== undefined) {
+            opts.timestampMs = step.timestampMs;
+          }
+          state = coreModule.replaceHistoryPresent(
+            state,
+            coreModule.parseDocument(step.document),
+            opts,
+          );
+          break;
+        }
+        case 'barrier':
+          state = coreModule.commitHistoryBarrier(state);
+          break;
+        case 'undo': {
+          const res = coreModule.undoHistory(state);
+          state = res.state;
+          changed = res.changed;
+          break;
+        }
+        case 'redo': {
+          const res = coreModule.redoHistory(state);
+          state = res.state;
+          changed = res.changed;
+          break;
+        }
+        case 'clear': {
+          const opts = {};
+          if (step.document !== undefined) {
+            opts.document = coreModule.parseDocument(step.document);
+          }
+          if (Object.prototype.hasOwnProperty.call(step, 'selection')) {
+            opts.selection = step.selection;
+          }
+          state = coreModule.clearDocumentHistory(state, opts);
+          break;
+        }
+        case 'updateConfig':
+          state = coreModule.updateHistoryConfig(state, {
+            maxEntries: step.maxEntries,
+            coalesceMs: step.coalesceMs,
+          });
+          break;
+        default:
+          throw new Error(`Unsupported history op "${step.op}" in "${item.name}".`);
+      }
+      trace.push({
+        op: step.op,
+        changed,
+        status: coreModule.getHistoryStatus(state),
+        doc: coreModule.serializeDocument(state.present.document),
+        selection: state.present.selection,
+      });
+    }
+    historyOutputs[item.name] = JSON.stringify(trace);
+  }
+
+  return {
+    valid: validOutputs,
+    rejectedInvalid,
+    clipboard: clipboardOutputs,
+    history: historyOutputs,
+  };
 }
 
 function runDartFixtures() {
@@ -193,8 +298,25 @@ async function main() {
     }
   }
 
+  for (const key of Object.keys(esmResult.history).sort()) {
+    const esmOut = esmResult.history[key];
+    const cjsOut = cjsResult.history[key];
+    const dartOut = dartResult.history[key];
+
+    if (esmOut !== cjsOut) {
+      throw new Error(
+        `ESM/CJS history parity mismatch for "${key}":\n  ESM: ${esmOut}\n  CJS: ${cjsOut}`,
+      );
+    }
+    if (esmOut !== dartOut) {
+      throw new Error(
+        `Web/Flutter history parity mismatch for "${key}":\n  Web:     ${esmOut}\n  Flutter: ${dartOut}`,
+      );
+    }
+  }
+
   console.log(
-    `Parity verified: ${validFiles.length} valid fixture(s) and ${Object.keys(esmResult.clipboard).length} clipboard case(s) matched byte-for-byte across Web (ESM + CJS) and Flutter (Dart); ${invalidFiles.length} invalid fixture(s) rejected by all targets.`,
+    `Parity verified: ${validFiles.length} valid fixture(s), ${Object.keys(esmResult.clipboard).length} clipboard case(s), and ${Object.keys(esmResult.history).length} history case(s) matched byte-for-byte across Web (ESM + CJS) and Flutter (Dart); ${invalidFiles.length} invalid fixture(s) rejected by all targets.`,
   );
 }
 

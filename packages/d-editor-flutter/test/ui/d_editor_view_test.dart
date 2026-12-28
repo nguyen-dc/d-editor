@@ -15,6 +15,8 @@ class _EditorTestHost extends StatefulWidget {
     required this.initialDocument,
     this.imageConfig,
     this.clipboardConfig,
+    this.historyConfig,
+    this.historyController,
     this.scrollController,
     this.platform,
     this.onDocChanged,
@@ -24,6 +26,8 @@ class _EditorTestHost extends StatefulWidget {
   final DocumentEnvelopeV1 initialDocument;
   final DEditorImageConfig? imageConfig;
   final DEditorClipboardConfig? clipboardConfig;
+  final DEditorHistoryConfig? historyConfig;
+  final DEditorHistoryController? historyController;
   final ScrollController? scrollController;
   final TargetPlatform? platform;
   final ValueChanged<DocumentEnvelopeV1>? onDocChanged;
@@ -34,6 +38,10 @@ class _EditorTestHost extends StatefulWidget {
 
 class _EditorTestHostState extends State<_EditorTestHost> {
   late DocumentEnvelopeV1 _doc;
+
+  void replaceDocumentExternally(DocumentEnvelopeV1 nextDoc) {
+    setState(() => _doc = nextDoc);
+  }
 
   @override
   void initState() {
@@ -65,6 +73,8 @@ class _EditorTestHostState extends State<_EditorTestHost> {
                 document: _doc,
                 imageConfig: widget.imageConfig,
                 clipboardConfig: widget.clipboardConfig,
+                historyConfig: widget.historyConfig,
+                historyController: widget.historyController,
                 onChanged: (next) {
                   setState(() => _doc = next);
                   widget.onDocChanged?.call(next);
@@ -1581,6 +1591,320 @@ void main() {
 
         expect(latestDoc.blocks.length, equals(1));
         expect(feedbackLog, contains('Image upload is not configured.'));
+      },
+    );
+
+    testWidgets(
+      'supports Undo/Redo across structural edits, typing coalescing, shortcuts, controller, and external resets',
+      (tester) async {
+        final hostKey = GlobalKey<_EditorTestHostState>();
+        final controller = DEditorHistoryController();
+        addTearDown(controller.dispose);
+        final statusEvents = <HistoryStatus>[];
+
+        var latestDoc = insertBlock(
+          createEmptyDocument('doc_history_widget'),
+          createTextBlock('blk_001', 'Hello'),
+        );
+
+        await tester.pumpWidget(
+          _EditorTestHost(
+            key: hostKey,
+            initialDocument: latestDoc,
+            historyController: controller,
+            historyConfig: DEditorHistoryConfig(
+              onStateChanged: statusEvents.add,
+            ),
+            onDocChanged: (next) => latestDoc = next,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(controller.canUndo, isFalse);
+        expect(controller.canRedo, isFalse);
+
+        // 1. Focus text block and type two quick edits within coalesceMs -> coalesced into 1 undo step
+        final inputFinder = find.byKey(
+          const ValueKey<String>('d-editor-input-blk_001'),
+        );
+        await tester.tap(inputFinder);
+        await tester.pumpAndSettle();
+
+        await tester.enterText(inputFinder, 'Hello!');
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.enterText(inputFinder, 'Hello!!');
+        await tester.pumpAndSettle();
+
+        expect((latestDoc.blocks.first as TextBlock).text, equals('Hello!!'));
+        expect(controller.canUndo, isTrue);
+        expect(controller.undoDepth, equals(1));
+
+        // 2. Press Enter to insert a second block (atomic step)
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+
+        expect(latestDoc.blocks.length, equals(2));
+        expect(controller.undoDepth, equals(2));
+
+        // 3. Ctrl+Z inside focused TextField triggers document-level undo (removes inserted block)
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.control);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.control);
+        await tester.pumpAndSettle();
+
+        expect(latestDoc.blocks.length, equals(1));
+        expect((latestDoc.blocks.first as TextBlock).text, equals('Hello!!'));
+        expect(controller.undoDepth, equals(1));
+        expect(controller.redoDepth, equals(1));
+
+        // 4. Cmd+Z undoes the coalesced typing burst back to 'Hello'
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.meta);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.meta);
+        await tester.pumpAndSettle();
+
+        expect((latestDoc.blocks.first as TextBlock).text, equals('Hello'));
+        expect(controller.canUndo, isFalse);
+        expect(controller.redoDepth, equals(2));
+
+        // 5. Ctrl+Y redoes typing burst; Cmd+Shift+Z redoes inserted block
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.control);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyY);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.control);
+        await tester.pumpAndSettle();
+        expect((latestDoc.blocks.first as TextBlock).text, equals('Hello!!'));
+
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.meta);
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.shift);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.shift);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.meta);
+        await tester.pumpAndSettle();
+        expect(latestDoc.blocks.length, equals(2));
+        expect(controller.canRedo, isFalse);
+
+        // 6. Imperative controller undo/redo & clear
+        expect(controller.undo(), isTrue);
+        await tester.pumpAndSettle();
+        expect(latestDoc.blocks.length, equals(1));
+        expect(controller.redo(), isTrue);
+        await tester.pumpAndSettle();
+        expect(latestDoc.blocks.length, equals(2));
+
+        controller.clear();
+        await tester.pumpAndSettle();
+        expect(controller.canUndo, isFalse);
+        expect(controller.canRedo, isFalse);
+
+        // 7. Duplicate block via controller undo check, then external replacement resets history
+        await tester.tap(inputFinder);
+        await tester.pumpAndSettle();
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.control);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyD);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.control);
+        await tester.pumpAndSettle();
+        expect(latestDoc.blocks.length, equals(3));
+        expect(controller.undoDepth, equals(1));
+
+        // External document replacement with SAME document.id resets history
+        final externalSameId = insertBlock(
+          createEmptyDocument('doc_history_widget'),
+          createHeadingBlock('blk_ext', 1, 'Loaded Revision'),
+        );
+        hostKey.currentState!.replaceDocumentExternally(externalSameId);
+        await tester.pumpAndSettle();
+
+        expect(controller.canUndo, isFalse);
+        expect(controller.canRedo, isFalse);
+        expect(statusEvents.last.canUndo, isFalse);
+      },
+    );
+
+    testWidgets(
+      'supports Undo/Redo for image alt (in floating overlay) and caption edits, and respects enabled: false',
+      (tester) async {
+        final controller = DEditorHistoryController();
+        addTearDown(controller.dispose);
+
+        var latestDoc = insertBlock(
+          createEmptyDocument('doc_history_img'),
+          createImageBlock(
+            'blk_img_1',
+            src: _testPngDataUri,
+            alt: 'Initial alt',
+            caption: 'Initial cap',
+          ),
+        );
+
+        await tester.pumpWidget(
+          _EditorTestHost(
+            initialDocument: latestDoc,
+            historyController: controller,
+            historyConfig: const DEditorHistoryConfig(coalesceMs: 0),
+            onDocChanged: (next) => latestDoc = next,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Focus image block to reveal floating menu bar with Alt input & caption input
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_img_1')),
+        );
+        await tester.pumpAndSettle();
+
+        final altFinder = find.byKey(
+          const ValueKey<String>('d-editor-image-alt-blk_img_1'),
+        );
+        expect(altFinder, findsOneWidget);
+
+        await tester.tap(altFinder);
+        await tester.pumpAndSettle();
+        await tester.enterText(altFinder, 'Updated alt');
+        await tester.pumpAndSettle();
+        expect(
+          (latestDoc.blocks.first as ImageBlock).alt,
+          equals('Updated alt'),
+        );
+
+        // Ctrl+Z directly inside overlay Alt TextField triggers document undo
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.control);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.control);
+        await tester.pumpAndSettle();
+        expect(
+          (latestDoc.blocks.first as ImageBlock).alt,
+          equals('Initial alt'),
+        );
+
+        // Edit caption and undo via controller
+        final captionFinder = find.byKey(
+          const ValueKey<String>('d-editor-image-caption-blk_img_1'),
+        );
+        await tester.tap(captionFinder);
+        await tester.pumpAndSettle();
+        await tester.enterText(captionFinder, 'New caption');
+        await tester.pumpAndSettle();
+        expect(
+          (latestDoc.blocks.first as ImageBlock).caption,
+          equals('New caption'),
+        );
+
+        expect(controller.undo(), isTrue);
+        await tester.pumpAndSettle();
+        expect(
+          (latestDoc.blocks.first as ImageBlock).caption,
+          equals('Initial cap'),
+        );
+
+        // Disabled history does not record steps
+        final disabledController = DEditorHistoryController();
+        addTearDown(disabledController.dispose);
+        var disabledDoc = insertBlock(
+          createEmptyDocument('doc_history_disabled'),
+          createTextBlock('blk_001', 'A'),
+        );
+        await tester.pumpWidget(
+          _EditorTestHost(
+            key: const ValueKey<String>('disabled-history-host'),
+            initialDocument: disabledDoc,
+            historyController: disabledController,
+            historyConfig: const DEditorHistoryConfig(enabled: false),
+            onDocChanged: (next) => disabledDoc = next,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('d-editor-input-blk_001')),
+          'AB',
+        );
+        await tester.pumpAndSettle();
+        expect((disabledDoc.blocks.first as TextBlock).text, equals('AB'));
+        expect(disabledController.canUndo, isFalse);
+        expect(disabledController.undo(), isFalse);
+      },
+    );
+
+    testWidgets(
+      'keeps focus inside editor after undoing to baseline (empty and non-empty) so keyboard Redo works immediately',
+      (tester) async {
+        // Case A: Non-empty document -> insert via + Insert slot (selectionBefore == null) -> Undo to baseline -> Redo via shortcut
+        var docA = insertBlock(
+          createEmptyDocument('doc_focus_retain_non_empty'),
+          createTextBlock('blk_001', 'Baseline'),
+        );
+        await tester.pumpWidget(
+          _EditorTestHost(
+            key: const ValueKey<String>('focus-retain-a'),
+            initialDocument: docA,
+            platform: TargetPlatform.macOS,
+            onDocChanged: (next) => docA = next,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-insert-trigger-1')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-picker-1-text')),
+        );
+        await tester.pumpAndSettle();
+        expect(docA.blocks.length, equals(2));
+
+        // Undo the only edit (returns to baseline with selection == null)
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.control);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.control);
+        await tester.pumpAndSettle();
+        expect(docA.blocks.length, equals(1));
+
+        // Immediately Redo via keyboard shortcut without clicking the editor again
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.control);
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.shift);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.shift);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.control);
+        await tester.pumpAndSettle();
+        expect(docA.blocks.length, equals(2));
+
+        // Case B: Empty document -> insert first block -> Undo back to empty (0 blocks) -> Redo via shortcut
+        var docB = createEmptyDocument('doc_focus_retain_empty');
+        await tester.pumpWidget(
+          _EditorTestHost(
+            key: const ValueKey<String>('focus-retain-b'),
+            initialDocument: docB,
+            onDocChanged: (next) => docB = next,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-insert-trigger-0')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-picker-0-text')),
+        );
+        await tester.pumpAndSettle();
+        expect(docB.blocks.length, equals(1));
+
+        // Undo back to 0 blocks
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.meta);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.meta);
+        await tester.pumpAndSettle();
+        expect(docB.blocks, isEmpty);
+
+        // Immediately Redo via keyboard shortcut
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.meta);
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.shift);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.shift);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.meta);
+        await tester.pumpAndSettle();
+        expect(docB.blocks.length, equals(1));
       },
     );
   });

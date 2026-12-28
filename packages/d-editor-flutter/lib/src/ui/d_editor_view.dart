@@ -8,7 +8,9 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/clipboard.dart';
 import '../core/document.dart';
+import '../core/history.dart';
 import 'd_editor_clipboard_config.dart';
+import 'd_editor_history_config.dart';
 import 'd_editor_image_config.dart';
 import 'text_block_meta.dart';
 
@@ -52,6 +54,81 @@ class _CutBlockIntent extends Intent {
 
 class _PasteBlockIntent extends Intent {
   const _PasteBlockIntent();
+}
+
+class _UndoDocumentIntent extends Intent {
+  const _UndoDocumentIntent();
+}
+
+class _RedoDocumentIntent extends Intent {
+  const _RedoDocumentIntent();
+}
+
+class _EditorHistoryShortcuts extends StatelessWidget {
+  const _EditorHistoryShortcuts({
+    required this.enabled,
+    required this.onUndo,
+    required this.onRedo,
+    required this.child,
+  });
+
+  final bool enabled;
+  final VoidCallback onUndo;
+  final VoidCallback onRedo;
+  final Widget child;
+
+  static const Map<ShortcutActivator, Intent> _historyShortcuts =
+      <ShortcutActivator, Intent>{
+        SingleActivator(LogicalKeyboardKey.keyZ, meta: true):
+            _UndoDocumentIntent(),
+        SingleActivator(LogicalKeyboardKey.keyZ, control: true):
+            _UndoDocumentIntent(),
+        SingleActivator(LogicalKeyboardKey.keyZ, meta: true, shift: true):
+            _RedoDocumentIntent(),
+        SingleActivator(LogicalKeyboardKey.keyZ, control: true, shift: true):
+            _RedoDocumentIntent(),
+        SingleActivator(LogicalKeyboardKey.keyY, control: true):
+            _RedoDocumentIntent(),
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    if (!enabled) {
+      return child;
+    }
+    return Shortcuts(
+      shortcuts: _historyShortcuts,
+      child: Actions(
+        actions: <Type, Action<Intent>>{
+          _UndoDocumentIntent: CallbackAction<_UndoDocumentIntent>(
+            onInvoke: (_) {
+              onUndo();
+              return null;
+            },
+          ),
+          _RedoDocumentIntent: CallbackAction<_RedoDocumentIntent>(
+            onInvoke: (_) {
+              onRedo();
+              return null;
+            },
+          ),
+          UndoTextIntent: CallbackAction<UndoTextIntent>(
+            onInvoke: (_) {
+              onUndo();
+              return null;
+            },
+          ),
+          RedoTextIntent: CallbackAction<RedoTextIntent>(
+            onInvoke: (_) {
+              onRedo();
+              return null;
+            },
+          ),
+        },
+        child: child,
+      ),
+    );
+  }
 }
 
 enum _InsertSlotVisibilityMode {
@@ -143,6 +220,8 @@ class DEditorView extends StatefulWidget {
     this.onChanged,
     this.imageConfig,
     this.clipboardConfig,
+    this.historyConfig,
+    this.historyController,
     super.key,
   });
 
@@ -150,6 +229,8 @@ class DEditorView extends StatefulWidget {
   final ValueChanged<DocumentEnvelopeV1>? onChanged;
   final DEditorImageConfig? imageConfig;
   final DEditorClipboardConfig? clipboardConfig;
+  final DEditorHistoryConfig? historyConfig;
+  final DEditorHistoryController? historyController;
 
   @override
   State<DEditorView> createState() => _DEditorViewState();
@@ -157,6 +238,7 @@ class DEditorView extends StatefulWidget {
 
 class _DEditorViewState extends State<DEditorView> {
   final GlobalKey _editorStackKey = GlobalKey();
+  final FocusNode _editorRootFocusNode = FocusNode(debugLabel: 'd-editor-root');
   final FocusNode _emptyInsertTriggerFocusNode = FocusNode(
     debugLabel: 'd-editor-empty-insert-trigger',
   );
@@ -169,9 +251,30 @@ class _DEditorViewState extends State<DEditorView> {
       <String, TextEditingController>{};
   final Map<String, FocusNode> _focusNodes = <String, FocusNode>{};
   final Map<String, VoidCallback> _focusListeners = <String, VoidCallback>{};
+  final Map<String, FocusNode> _altFocusNodes = <String, FocusNode>{};
+  final Map<String, VoidCallback> _altFocusListeners = <String, VoidCallback>{};
+  final Map<String, FocusNode> _captionFocusNodes = <String, FocusNode>{};
+  final Map<String, VoidCallback> _captionFocusListeners =
+      <String, VoidCallback>{};
   final FocusNode _emptyFocusNode = FocusNode(
     debugLabel: 'd-editor-empty-canvas',
   );
+
+  late DocumentHistoryState _historyState;
+  late HistoryStatus _lastNotifiedHistoryStatus;
+  final Set<String> _pastedUploadBlockIds = <String>{};
+
+  bool get _historyEnabled => widget.historyConfig?.enabled ?? true;
+
+  int get _historyMaxEntries {
+    final raw = widget.historyConfig?.maxEntries ?? defaultHistoryMaxEntries;
+    return raw < 1 ? 1 : raw;
+  }
+
+  int get _historyCoalesceMs {
+    final raw = widget.historyConfig?.coalesceMs ?? defaultHistoryCoalesceMs;
+    return raw < 0 ? 0 : raw;
+  }
 
   int? _openSlotIndex;
   String? _focusedBlockId;
@@ -259,6 +362,18 @@ class _DEditorViewState extends State<DEditorView> {
   @override
   void initState() {
     super.initState();
+    _historyState = createDocumentHistory(
+      widget.document,
+      maxEntries: _historyMaxEntries,
+      coalesceMs: _historyCoalesceMs,
+    );
+    _lastNotifiedHistoryStatus = getHistoryStatus(_historyState);
+    widget.historyController?.attach(
+      onUndo: _performUndo,
+      onRedo: _performRedo,
+      onClear: _clearHistory,
+      initialStatus: _lastNotifiedHistoryStatus,
+    );
     _syncBlockResources(widget.document);
   }
 
@@ -271,6 +386,53 @@ class _DEditorViewState extends State<DEditorView> {
   @override
   void didUpdateWidget(covariant DEditorView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.historyController, widget.historyController)) {
+      oldWidget.historyController?.detach(expectedOnUndo: _performUndo);
+      widget.historyController?.attach(
+        onUndo: _performUndo,
+        onRedo: _performRedo,
+        onClear: _clearHistory,
+        initialStatus: getHistoryStatus(_historyState),
+      );
+    }
+
+    var historyResetOrUpdated = false;
+    if (!_historyEnabled) {
+      if (_historyState.past.isNotEmpty ||
+          _historyState.future.isNotEmpty ||
+          !areDocumentsEqual(_historyState.present.document, widget.document)) {
+        _historyState = createDocumentHistory(
+          widget.document,
+          maxEntries: _historyMaxEntries,
+          coalesceMs: _historyCoalesceMs,
+        );
+        _pastedUploadBlockIds.clear();
+        historyResetOrUpdated = true;
+      }
+    } else if (_historyState.present.document.id != widget.document.id ||
+        !areDocumentsEqual(_historyState.present.document, widget.document)) {
+      _historyState = createDocumentHistory(
+        widget.document,
+        maxEntries: _historyMaxEntries,
+        coalesceMs: _historyCoalesceMs,
+      );
+      _pastedUploadBlockIds.clear();
+      historyResetOrUpdated = true;
+    } else if (_historyState.maxEntries != _historyMaxEntries ||
+        _historyState.coalesceMs != _historyCoalesceMs) {
+      _historyState = updateHistoryConfig(
+        _historyState,
+        maxEntries: _historyMaxEntries,
+        coalesceMs: _historyCoalesceMs,
+      );
+      historyResetOrUpdated = true;
+    }
+
+    if (historyResetOrUpdated ||
+        !identical(oldWidget.historyController, widget.historyController)) {
+      _publishHistoryStatus(deferNotifications: true);
+    }
+
     _syncBlockResources(widget.document);
     if (_focusedBlockId != null &&
         !widget.document.blocks.any((block) => block.id == _focusedBlockId)) {
@@ -288,6 +450,7 @@ class _DEditorViewState extends State<DEditorView> {
 
   @override
   void dispose() {
+    widget.historyController?.detach(expectedOnUndo: _performUndo);
     _stopAutoScroll();
     _activeDragSession = null;
     _hideScrollSlotsTimer?.cancel();
@@ -301,6 +464,22 @@ class _DEditorViewState extends State<DEditorView> {
       node.dispose();
     }
     _focusNodes.clear();
+    for (final entry in _altFocusListeners.entries) {
+      _altFocusNodes[entry.key]?.removeListener(entry.value);
+    }
+    _altFocusListeners.clear();
+    for (final node in _altFocusNodes.values) {
+      node.dispose();
+    }
+    _altFocusNodes.clear();
+    for (final entry in _captionFocusListeners.entries) {
+      _captionFocusNodes[entry.key]?.removeListener(entry.value);
+    }
+    _captionFocusListeners.clear();
+    for (final node in _captionFocusNodes.values) {
+      node.dispose();
+    }
+    _captionFocusNodes.clear();
     for (final controller in _controllers.values) {
       controller.dispose();
     }
@@ -314,9 +493,343 @@ class _DEditorViewState extends State<DEditorView> {
     }
     _captionControllers.clear();
     _blockRowKeys.clear();
+    _editorRootFocusNode.dispose();
     _emptyInsertTriggerFocusNode.dispose();
     _emptyFocusNode.dispose();
     super.dispose();
+  }
+
+  void _publishHistoryStatus({bool deferNotifications = false}) {
+    final nextStatus = getHistoryStatus(_historyState);
+    final controllerChanged =
+        widget.historyController?.updateStatus(
+          nextStatus,
+          notify: !deferNotifications,
+        ) ??
+        false;
+    final callbackChanged = _lastNotifiedHistoryStatus != nextStatus;
+    _lastNotifiedHistoryStatus = nextStatus;
+
+    if (!callbackChanged && !controllerChanged) {
+      return;
+    }
+
+    if (deferNotifications) {
+      final controller = widget.historyController;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) {
+          return;
+        }
+        if (controllerChanged &&
+            identical(controller, widget.historyController)) {
+          controller?.notifyStatusListeners();
+        }
+        if (callbackChanged) {
+          widget.historyConfig?.onStateChanged?.call(nextStatus);
+        }
+      });
+    } else if (callbackChanged) {
+      widget.historyConfig?.onStateChanged?.call(nextStatus);
+    }
+  }
+
+  HistorySelection? _captureCurrentSelection() {
+    for (final entry in _controllers.entries) {
+      final node = _focusNodes[entry.key];
+      if (node != null && node.hasPrimaryFocus) {
+        final sel = entry.value.selection;
+        final caret = sel.isValid
+            ? sel.baseOffset.clamp(0, entry.value.text.length)
+            : entry.value.text.length;
+        return HistorySelection(
+          blockId: entry.key,
+          field: HistorySelectionField.text,
+          caretOffset: caret,
+        );
+      }
+    }
+    for (final entry in _altControllers.entries) {
+      final node = _altFocusNodes[entry.key];
+      if (node != null && node.hasPrimaryFocus) {
+        final sel = entry.value.selection;
+        final caret = sel.isValid
+            ? sel.baseOffset.clamp(0, entry.value.text.length)
+            : entry.value.text.length;
+        return HistorySelection(
+          blockId: entry.key,
+          field: HistorySelectionField.alt,
+          caretOffset: caret,
+        );
+      }
+    }
+    for (final entry in _captionControllers.entries) {
+      final node = _captionFocusNodes[entry.key];
+      if (node != null && node.hasPrimaryFocus) {
+        final sel = entry.value.selection;
+        final caret = sel.isValid
+            ? sel.baseOffset.clamp(0, entry.value.text.length)
+            : entry.value.text.length;
+        return HistorySelection(
+          blockId: entry.key,
+          field: HistorySelectionField.caption,
+          caretOffset: caret,
+        );
+      }
+    }
+    final focusedId = _focusedBlockId;
+    if (focusedId != null &&
+        widget.document.blocks.any((block) => block.id == focusedId)) {
+      final block = widget.document.blocks.firstWhere(
+        (item) => item.id == focusedId,
+      );
+      if (block is TextLikeBlock) {
+        final controller = _controllers[focusedId];
+        final caret = controller != null && controller.selection.isValid
+            ? controller.selection.baseOffset.clamp(0, controller.text.length)
+            : block.text.length;
+        return HistorySelection(
+          blockId: focusedId,
+          field: HistorySelectionField.text,
+          caretOffset: caret,
+        );
+      }
+      return HistorySelection(
+        blockId: focusedId,
+        field: HistorySelectionField.block,
+      );
+    }
+    return null;
+  }
+
+  bool _hasActiveImeComposing() {
+    for (final entry in _controllers.entries) {
+      final node = _focusNodes[entry.key];
+      if (node != null && node.hasPrimaryFocus) {
+        final composing = entry.value.value.composing;
+        return composing.isValid && !composing.isCollapsed;
+      }
+    }
+    for (final entry in _altControllers.entries) {
+      final node = _altFocusNodes[entry.key];
+      if (node != null && node.hasPrimaryFocus) {
+        final composing = entry.value.value.composing;
+        return composing.isValid && !composing.isCollapsed;
+      }
+    }
+    for (final entry in _captionControllers.entries) {
+      final node = _captionFocusNodes[entry.key];
+      if (node != null && node.hasPrimaryFocus) {
+        final composing = entry.value.value.composing;
+        return composing.isValid && !composing.isCollapsed;
+      }
+    }
+    return false;
+  }
+
+  void _commitDocumentChange(
+    DocumentEnvelopeV1 nextDoc, {
+    String? coalesceKey,
+    HistorySelection? selectionBefore,
+    bool hasSelectionBefore = false,
+    HistorySelection? selectionAfter,
+    bool hasSelectionAfter = false,
+    bool forceNewEntry = false,
+    bool amendPresent = false,
+    String? amendCoalesceKey,
+  }) {
+    final callback = widget.onChanged;
+    if (callback == null) {
+      return;
+    }
+    if (_historyEnabled) {
+      if (amendPresent) {
+        _historyState = replaceHistoryPresent(
+          _historyState,
+          nextDoc,
+          coalesceKey: amendCoalesceKey,
+        );
+      } else {
+        final resolvedBefore = hasSelectionBefore
+            ? selectionBefore
+            : _captureCurrentSelection();
+        final timestampMs = DateTime.now().millisecondsSinceEpoch;
+        if (hasSelectionAfter) {
+          _historyState = recordHistoryChange(
+            _historyState,
+            nextDoc,
+            coalesceKey: coalesceKey,
+            timestampMs: timestampMs,
+            selectionBefore: resolvedBefore,
+            selectionAfter: selectionAfter,
+            forceNewEntry: forceNewEntry,
+          );
+        } else {
+          _historyState = recordHistoryChange(
+            _historyState,
+            nextDoc,
+            coalesceKey: coalesceKey,
+            timestampMs: timestampMs,
+            selectionBefore: resolvedBefore,
+            forceNewEntry: forceNewEntry,
+          );
+        }
+      }
+      _publishHistoryStatus();
+    }
+    callback(nextDoc);
+  }
+
+  void _restoreHistorySelection(
+    DocumentEnvelopeV1 nextDoc,
+    HistorySelection? selection,
+  ) {
+    final blockId = selection?.blockId;
+    EditorBlock? restoredBlock;
+    if (blockId != null) {
+      for (final block in nextDoc.blocks) {
+        if (block.id == blockId) {
+          restoredBlock = block;
+          break;
+        }
+      }
+    }
+
+    if (restoredBlock == null) {
+      setState(() {
+        _openSlotIndex = null;
+        _focusedBlockId = null;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) {
+          return;
+        }
+        if (nextDoc.blocks.isEmpty &&
+            _emptyInsertTriggerFocusNode.context != null) {
+          _emptyInsertTriggerFocusNode.requestFocus();
+        } else {
+          _editorRootFocusNode.requestFocus();
+        }
+      });
+      return;
+    }
+
+    final targetId = restoredBlock.id;
+    final field = selection?.field;
+    final caret = selection?.caretOffset;
+    setState(() {
+      _openSlotIndex = null;
+      _focusedBlockId = targetId;
+    });
+
+    void focusFieldNode(
+      FocusNode? node,
+      TextEditingController? controller, {
+      bool allowRetry = false,
+    }) {
+      if (node != null && node.context != null) {
+        node.requestFocus();
+        if (controller != null && caret != null) {
+          final clamped = caret.clamp(0, controller.text.length);
+          controller.selection = TextSelection.collapsed(offset: clamped);
+        }
+        return;
+      }
+      if (allowRetry) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) {
+            return;
+          }
+          focusFieldNode(node, controller);
+        });
+        return;
+      }
+      if (_focusNodes[targetId]?.context != null) {
+        _focusNodes[targetId]!.requestFocus();
+      } else {
+        _editorRootFocusNode.requestFocus();
+      }
+    }
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) {
+        return;
+      }
+      switch (field) {
+        case HistorySelectionField.text:
+          focusFieldNode(_focusNodes[targetId], _controllers[targetId]);
+        case HistorySelectionField.alt:
+          focusFieldNode(
+            _altFocusNodes[targetId],
+            _altControllers[targetId],
+            allowRetry: true,
+          );
+        case HistorySelectionField.caption:
+          focusFieldNode(
+            _captionFocusNodes[targetId],
+            _captionControllers[targetId],
+            allowRetry: true,
+          );
+        case HistorySelectionField.block:
+        case null:
+          focusFieldNode(_focusNodes[targetId], null);
+      }
+    });
+  }
+
+  bool _applyHistoryTransition({
+    required bool isUndo,
+    bool ignoreWhenComposing = false,
+  }) {
+    final callback = widget.onChanged;
+    if (callback == null || !_historyEnabled || _draggingBlockId != null) {
+      return false;
+    }
+    if (ignoreWhenComposing && _hasActiveImeComposing()) {
+      return false;
+    }
+    final prevDoc = widget.document;
+    final result = isUndo
+        ? undoHistory(_historyState)
+        : redoHistory(_historyState);
+    if (!result.changed) {
+      return false;
+    }
+
+    _historyState = result.state;
+    _pastedUploadBlockIds.clear();
+
+    final nextIds = result.document.blocks.map((block) => block.id).toSet();
+    for (final block in prevDoc.blocks) {
+      if (!nextIds.contains(block.id)) {
+        _dropQueuedUploadsForBlock(block.id);
+      }
+    }
+
+    _publishHistoryStatus();
+    callback(result.document);
+    _restoreHistorySelection(result.document, result.selection);
+    return true;
+  }
+
+  bool _performUndo() => _applyHistoryTransition(isUndo: true);
+
+  bool _performRedo() => _applyHistoryTransition(isUndo: false);
+
+  void _performShortcutUndo() {
+    _applyHistoryTransition(isUndo: true, ignoreWhenComposing: true);
+  }
+
+  void _performShortcutRedo() {
+    _applyHistoryTransition(isUndo: false, ignoreWhenComposing: true);
+  }
+
+  void _clearHistory() {
+    _historyState = clearDocumentHistory(
+      _historyState,
+      document: widget.document,
+    );
+    _pastedUploadBlockIds.clear();
+    _publishHistoryStatus();
   }
 
   void _syncScrollPosition() {
@@ -427,16 +940,67 @@ class _DEditorViewState extends State<DEditorView> {
         return;
       }
       if (node.hasFocus && _focusedBlockId != blockId) {
+        _historyState = commitHistoryBarrier(_historyState);
         setState(() {
           _focusedBlockId = blockId;
           _openSlotIndex = null;
         });
+      } else if (!node.hasFocus) {
+        _historyState = commitHistoryBarrier(_historyState);
       }
     }
 
     node.addListener(listener);
     _focusNodes[blockId] = node;
     _focusListeners[blockId] = listener;
+  }
+
+  void _ensureImageFieldFocusNodes(String blockId) {
+    if (!_altFocusNodes.containsKey(blockId)) {
+      final altNode = FocusNode(debugLabel: 'd-editor-image-alt-$blockId');
+      void altListener() {
+        if (!mounted) {
+          return;
+        }
+        if (altNode.hasFocus && _focusedBlockId != blockId) {
+          _historyState = commitHistoryBarrier(_historyState);
+          setState(() {
+            _focusedBlockId = blockId;
+            _openSlotIndex = null;
+          });
+        } else if (!altNode.hasFocus) {
+          _historyState = commitHistoryBarrier(_historyState);
+        }
+      }
+
+      altNode.addListener(altListener);
+      _altFocusNodes[blockId] = altNode;
+      _altFocusListeners[blockId] = altListener;
+    }
+
+    if (!_captionFocusNodes.containsKey(blockId)) {
+      final captionNode = FocusNode(
+        debugLabel: 'd-editor-image-caption-$blockId',
+      );
+      void captionListener() {
+        if (!mounted) {
+          return;
+        }
+        if (captionNode.hasFocus && _focusedBlockId != blockId) {
+          _historyState = commitHistoryBarrier(_historyState);
+          setState(() {
+            _focusedBlockId = blockId;
+            _openSlotIndex = null;
+          });
+        } else if (!captionNode.hasFocus) {
+          _historyState = commitHistoryBarrier(_historyState);
+        }
+      }
+
+      captionNode.addListener(captionListener);
+      _captionFocusNodes[blockId] = captionNode;
+      _captionFocusListeners[blockId] = captionListener;
+    }
   }
 
   KeyEventResult _handleBlockKeyEvent(
@@ -565,6 +1129,7 @@ class _DEditorViewState extends State<DEditorView> {
         _syncController(_controllers, block.id, block.text);
       } else if (block is ImageBlock) {
         activeImageIds.add(block.id);
+        _ensureImageFieldFocusNodes(block.id);
         _syncController(_altControllers, block.id, block.alt);
         _syncController(_captionControllers, block.id, block.caption ?? '');
       }
@@ -585,6 +1150,22 @@ class _DEditorViewState extends State<DEditorView> {
     for (final id in staleImageIds) {
       _altControllers.remove(id)?.dispose();
       _captionControllers.remove(id)?.dispose();
+      final altListener = _altFocusListeners.remove(id);
+      final altNode = _altFocusNodes.remove(id);
+      if (altNode != null) {
+        if (altListener != null) {
+          altNode.removeListener(altListener);
+        }
+        altNode.dispose();
+      }
+      final captionListener = _captionFocusListeners.remove(id);
+      final captionNode = _captionFocusNodes.remove(id);
+      if (captionNode != null) {
+        if (captionListener != null) {
+          captionNode.removeListener(captionListener);
+        }
+        captionNode.dispose();
+      }
     }
 
     final staleFocusIds = _focusNodes.keys
@@ -633,12 +1214,26 @@ class _DEditorViewState extends State<DEditorView> {
       ),
       _InsertableComponent.image => createImageBlock(nextId),
     };
+    final selectionBefore = _captureCurrentSelection();
     final nextDoc = insertBlock(widget.document, nextBlock, index: index);
+    final isImage = kind == _InsertableComponent.image;
     setState(() {
       _openSlotIndex = null;
       _focusedBlockId = nextId;
     });
-    callback(nextDoc);
+    _commitDocumentChange(
+      nextDoc,
+      selectionBefore: selectionBefore,
+      hasSelectionBefore: true,
+      selectionAfter: HistorySelection(
+        blockId: nextId,
+        field: isImage
+            ? HistorySelectionField.block
+            : HistorySelectionField.text,
+        caretOffset: isImage ? null : 0,
+      ),
+      hasSelectionAfter: true,
+    );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) {
         return;
@@ -649,6 +1244,7 @@ class _DEditorViewState extends State<DEditorView> {
 
   void _handleFocusBlock(String blockId) {
     if (_focusedBlockId != blockId || _openSlotIndex != null) {
+      _historyState = commitHistoryBarrier(_historyState);
       setState(() {
         _focusedBlockId = blockId;
         _openSlotIndex = null;
@@ -661,27 +1257,79 @@ class _DEditorViewState extends State<DEditorView> {
     if (_focusedBlockId != blockId) {
       return;
     }
+    _historyState = commitHistoryBarrier(_historyState);
     _focusNodes[blockId]?.unfocus();
+    _altFocusNodes[blockId]?.unfocus();
+    _captionFocusNodes[blockId]?.unfocus();
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
       _focusedBlockId = null;
     });
   }
 
-  void _handleTextChanged(String blockId, String nextText) {
-    final callback = widget.onChanged;
-    if (callback == null) {
+  void _handleTextChanged(
+    String blockId,
+    String nextText, {
+    bool forceNewEntry = false,
+  }) {
+    if (widget.onChanged == null) {
       return;
     }
-    callback(updateTextBlockContent(widget.document, blockId, nextText));
+    TextLikeBlock? existing;
+    for (final block in widget.document.blocks) {
+      if (block.id == blockId && block is TextLikeBlock) {
+        existing = block;
+        break;
+      }
+    }
+    final prevLen = existing?.text.length ?? 0;
+    final controller = _controllers[blockId];
+    final nextCaret = controller != null && controller.selection.isValid
+        ? controller.selection.baseOffset.clamp(0, nextText.length)
+        : nextText.length;
+    final nextDoc = updateTextBlockContent(widget.document, blockId, nextText);
+    _commitDocumentChange(
+      nextDoc,
+      coalesceKey: 'text:$blockId',
+      forceNewEntry: forceNewEntry,
+      selectionBefore: HistorySelection(
+        blockId: blockId,
+        field: HistorySelectionField.text,
+        caretOffset: prevLen,
+      ),
+      hasSelectionBefore: true,
+      selectionAfter: HistorySelection(
+        blockId: blockId,
+        field: HistorySelectionField.text,
+        caretOffset: nextCaret,
+      ),
+      hasSelectionAfter: true,
+    );
   }
 
   void _handleVariantChanged(String blockId, TextBlockVariant nextVariant) {
-    final callback = widget.onChanged;
-    if (callback == null) {
+    if (widget.onChanged == null) {
       return;
     }
-    callback(convertTextBlock(widget.document, blockId, nextVariant));
+    TextLikeBlock? existing;
+    for (final block in widget.document.blocks) {
+      if (block.id == blockId && block is TextLikeBlock) {
+        existing = block;
+        break;
+      }
+    }
+    final sel = HistorySelection(
+      blockId: blockId,
+      field: HistorySelectionField.text,
+      caretOffset: existing?.text.length,
+    );
+    _commitDocumentChange(
+      convertTextBlock(widget.document, blockId, nextVariant),
+      selectionBefore: sel,
+      hasSelectionBefore: true,
+      selectionAfter: sel,
+      hasSelectionAfter: true,
+    );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) {
         return;
@@ -695,25 +1343,97 @@ class _DEditorViewState extends State<DEditorView> {
     String? src,
     String? alt,
     String? caption,
+    bool fromUpload = false,
   }) {
-    final callback = widget.onChanged;
-    if (callback == null) {
+    if (widget.onChanged == null) {
       return;
     }
-    final exists = widget.document.blocks.any(
-      (block) => block.id == blockId && block is ImageBlock,
+    ImageBlock? existing;
+    for (final block in widget.document.blocks) {
+      if (block.id == blockId && block is ImageBlock) {
+        existing = block;
+        break;
+      }
+    }
+    if (existing == null) {
+      return;
+    }
+    final nextDoc = updateImageBlock(
+      widget.document,
+      blockId,
+      src: src,
+      alt: alt,
+      caption: caption,
     );
-    if (!exists) {
+
+    if (fromUpload && _pastedUploadBlockIds.remove(blockId)) {
+      final pasteKey = 'paste-upload:$blockId';
+      if (_historyState.present.coalesceKey == pasteKey &&
+          _historyState.past.isNotEmpty) {
+        _commitDocumentChange(nextDoc, amendPresent: true);
+        return;
+      }
+    }
+
+    if (!fromUpload && alt != null && src == null && caption == null) {
+      final controller = _altControllers[blockId];
+      final nextCaret = controller != null && controller.selection.isValid
+          ? controller.selection.baseOffset.clamp(0, alt.length)
+          : alt.length;
+      _commitDocumentChange(
+        nextDoc,
+        coalesceKey: 'image-alt:$blockId',
+        selectionBefore: HistorySelection(
+          blockId: blockId,
+          field: HistorySelectionField.alt,
+          caretOffset: existing.alt.length,
+        ),
+        hasSelectionBefore: true,
+        selectionAfter: HistorySelection(
+          blockId: blockId,
+          field: HistorySelectionField.alt,
+          caretOffset: nextCaret,
+        ),
+        hasSelectionAfter: true,
+      );
       return;
     }
-    callback(
-      updateImageBlock(
-        widget.document,
-        blockId,
-        src: src,
-        alt: alt,
-        caption: caption,
-      ),
+
+    if (!fromUpload && caption != null && src == null && alt == null) {
+      final prevCaption = existing.caption ?? '';
+      final controller = _captionControllers[blockId];
+      final nextCaret = controller != null && controller.selection.isValid
+          ? controller.selection.baseOffset.clamp(0, caption.length)
+          : caption.length;
+      _commitDocumentChange(
+        nextDoc,
+        coalesceKey: 'image-caption:$blockId',
+        selectionBefore: HistorySelection(
+          blockId: blockId,
+          field: HistorySelectionField.caption,
+          caretOffset: prevCaption.length,
+        ),
+        hasSelectionBefore: true,
+        selectionAfter: HistorySelection(
+          blockId: blockId,
+          field: HistorySelectionField.caption,
+          caretOffset: nextCaret,
+        ),
+        hasSelectionAfter: true,
+      );
+      return;
+    }
+
+    final blockSel = HistorySelection(
+      blockId: blockId,
+      field: HistorySelectionField.block,
+    );
+    _commitDocumentChange(
+      nextDoc,
+      selectionBefore: blockSel,
+      hasSelectionBefore: true,
+      selectionAfter: blockSel,
+      hasSelectionAfter: true,
     );
   }
 
@@ -914,6 +1634,7 @@ class _DEditorViewState extends State<DEditorView> {
   void _finishBlockDrag() {
     final fromIndex = _dragFromIndex;
     final insertionIndex = _dropInsertionIndex;
+    final movedBlockId = _draggingBlockId;
     final callback = widget.onChanged;
 
     _clearDragState();
@@ -929,14 +1650,32 @@ class _DEditorViewState extends State<DEditorView> {
         fromIndex < widget.document.blocks.length &&
         targetIndex >= 0 &&
         targetIndex < widget.document.blocks.length) {
-      callback(moveBlock(widget.document, fromIndex, targetIndex));
+      final sel = movedBlockId != null
+          ? HistorySelection(
+              blockId: movedBlockId,
+              field: HistorySelectionField.block,
+            )
+          : null;
+      _commitDocumentChange(
+        moveBlock(widget.document, fromIndex, targetIndex),
+        selectionBefore: sel,
+        hasSelectionBefore: true,
+        selectionAfter: sel,
+        hasSelectionAfter: true,
+      );
     }
   }
 
   void _handleRemove(String blockId) {
-    final callback = widget.onChanged;
-    if (callback == null) {
+    if (widget.onChanged == null) {
       return;
+    }
+    EditorBlock? removed;
+    for (final block in widget.document.blocks) {
+      if (block.id == blockId) {
+        removed = block;
+        break;
+      }
     }
     _dropQueuedUploadsForBlock(blockId);
     final nextDoc = removeBlock(widget.document, blockId);
@@ -950,23 +1689,39 @@ class _DEditorViewState extends State<DEditorView> {
         }
       });
     }
-    callback(nextDoc);
-    if (nextDoc.blocks.isEmpty) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) {
-          return;
-        }
+    _commitDocumentChange(
+      nextDoc,
+      selectionBefore: removed != null
+          ? HistorySelection(
+              blockId: blockId,
+              field: removed is TextLikeBlock
+                  ? HistorySelectionField.text
+                  : HistorySelectionField.block,
+              caretOffset: removed is TextLikeBlock
+                  ? removed.text.length
+                  : null,
+            )
+          : null,
+      hasSelectionBefore: true,
+      hasSelectionAfter: true,
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) {
+        return;
+      }
+      if (nextDoc.blocks.isEmpty) {
         _emptyInsertTriggerFocusNode.requestFocus();
-      });
-    }
+      } else {
+        _editorRootFocusNode.requestFocus();
+      }
+    });
   }
 
   void _handleRemoveBlockWithFocus(
     String blockId, {
     required _DeleteFocusDirection direction,
   }) {
-    final callback = widget.onChanged;
-    if (callback == null) {
+    if (widget.onChanged == null) {
       return;
     }
     final deletedIndex = widget.document.blocks.indexWhere(
@@ -975,6 +1730,14 @@ class _DEditorViewState extends State<DEditorView> {
     if (deletedIndex == -1) {
       return;
     }
+    final deletedBlock = widget.document.blocks[deletedIndex];
+    final selectionBefore = HistorySelection(
+      blockId: blockId,
+      field: deletedBlock is TextLikeBlock
+          ? HistorySelectionField.text
+          : HistorySelectionField.block,
+      caretOffset: deletedBlock is TextLikeBlock ? 0 : null,
+    );
     _dropQueuedUploadsForBlock(blockId);
     final nextDoc = removeBlock(widget.document, blockId);
     _focusNodes[blockId]?.unfocus();
@@ -986,7 +1749,12 @@ class _DEditorViewState extends State<DEditorView> {
           _hoveredBlockId = null;
         }
       });
-      callback(nextDoc);
+      _commitDocumentChange(
+        nextDoc,
+        selectionBefore: selectionBefore,
+        hasSelectionBefore: true,
+        hasSelectionAfter: true,
+      );
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) {
           return;
@@ -1002,6 +1770,11 @@ class _DEditorViewState extends State<DEditorView> {
               ? deletedIndex
               : nextDoc.blocks.length - 1);
     final targetBlock = nextDoc.blocks[targetIndex];
+    final targetCaret = targetBlock is TextLikeBlock
+        ? (direction == _DeleteFocusDirection.previous
+              ? targetBlock.text.length
+              : 0)
+        : null;
 
     setState(() {
       _openSlotIndex = null;
@@ -1010,7 +1783,19 @@ class _DEditorViewState extends State<DEditorView> {
         _hoveredBlockId = null;
       }
     });
-    callback(nextDoc);
+    _commitDocumentChange(
+      nextDoc,
+      selectionBefore: selectionBefore,
+      hasSelectionBefore: true,
+      selectionAfter: HistorySelection(
+        blockId: targetBlock.id,
+        field: targetBlock is TextLikeBlock
+            ? HistorySelectionField.text
+            : HistorySelectionField.block,
+        caretOffset: targetCaret,
+      ),
+      hasSelectionAfter: true,
+    );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) {
         return;
@@ -1082,15 +1867,26 @@ class _DEditorViewState extends State<DEditorView> {
         _focusedBlockId = null;
       });
     }
-    callback(removeBlock(widget.document, blockId));
+    _commitDocumentChange(
+      removeBlock(widget.document, blockId),
+      selectionBefore: HistorySelection(
+        blockId: blockId,
+        field: target is TextLikeBlock
+            ? HistorySelectionField.text
+            : HistorySelectionField.block,
+        caretOffset: target is TextLikeBlock ? target.text.length : null,
+      ),
+      hasSelectionBefore: true,
+      hasSelectionAfter: true,
+    );
     _emitFeedback('Cut block');
   }
 
   void _handleDuplicateBlock(String blockId) {
-    final callback = widget.onChanged;
-    if (callback == null) {
+    if (widget.onChanged == null) {
       return;
     }
+    final selectionBefore = _captureCurrentSelection();
     final result = duplicateBlock(widget.document, blockId);
     final duplicatedId = result.duplicatedBlockId;
     EditorBlock? cloned;
@@ -1105,7 +1901,19 @@ class _DEditorViewState extends State<DEditorView> {
       _openSlotIndex = null;
       _focusedBlockId = duplicatedId;
     });
-    callback(result.document);
+    _commitDocumentChange(
+      result.document,
+      selectionBefore: selectionBefore,
+      hasSelectionBefore: true,
+      selectionAfter: HistorySelection(
+        blockId: duplicatedId,
+        field: cloned is TextLikeBlock
+            ? HistorySelectionField.text
+            : HistorySelectionField.block,
+        caretOffset: caretOffset,
+      ),
+      hasSelectionAfter: true,
+    );
     _focusBlockWithCaret(duplicatedId, caretOffset);
     _emitFeedback('Duplicated block');
   }
@@ -1131,8 +1939,7 @@ class _DEditorViewState extends State<DEditorView> {
     List<DEditorPickedImage> images, {
     required bool truncated,
   }) {
-    final callback = widget.onChanged;
-    if (callback == null || images.isEmpty) {
+    if (widget.onChanged == null || images.isEmpty) {
       return;
     }
     if (widget.imageConfig == null) {
@@ -1166,6 +1973,7 @@ class _DEditorViewState extends State<DEditorView> {
       }
     }
 
+    final selectionBefore = _captureCurrentSelection();
     final placeholders = <EditorBlock>[
       for (var i = 0; i < images.length; i++)
         createImageBlock('paste_img_${i + 1}'),
@@ -1184,7 +1992,28 @@ class _DEditorViewState extends State<DEditorView> {
         _focusedBlockId = focusBlockId;
       }
     });
-    callback(result.document);
+    final singlePastedId =
+        images.length == 1 && result.pastedBlockIds.isNotEmpty
+        ? result.pastedBlockIds.first
+        : null;
+    if (singlePastedId != null) {
+      _pastedUploadBlockIds.add(singlePastedId);
+    }
+    _commitDocumentChange(
+      result.document,
+      coalesceKey: singlePastedId != null
+          ? 'paste-upload:$singlePastedId'
+          : null,
+      selectionBefore: selectionBefore,
+      hasSelectionBefore: true,
+      selectionAfter: focusBlockId != null
+          ? HistorySelection(
+              blockId: focusBlockId,
+              field: HistorySelectionField.block,
+            )
+          : null,
+      hasSelectionAfter: true,
+    );
     if (focusBlockId != null) {
       _focusBlockWithCaret(focusBlockId, result.caretOffset);
     }
@@ -1243,127 +2072,6 @@ class _DEditorViewState extends State<DEditorView> {
     _applyPastedImages(BlockPasteTarget(blockId: blockId), <DEditorPickedImage>[
       picked,
     ], truncated: false);
-  }
-
-  void _applyPastedImages(
-    PasteTarget target,
-    List<DEditorPickedImage> images, {
-    required bool truncated,
-  }) {
-    final callback = widget.onChanged;
-    if (callback == null || images.isEmpty) {
-      return;
-    }
-    if (widget.imageConfig == null) {
-      _emitFeedback('Image upload is not configured.');
-      return;
-    }
-
-    // If focused on an empty ImageBlock and pasting a single image, upload into it directly.
-    if (target is BlockPasteTarget && images.length == 1) {
-      ImageBlock? emptyImageTarget;
-      for (final item in widget.document.blocks) {
-        if (item.id == target.blockId &&
-            item is ImageBlock &&
-            item.src.trim().isEmpty) {
-          emptyImageTarget = item;
-          break;
-        }
-      }
-      if (emptyImageTarget != null) {
-        final taskId = _nextUploadTaskId++;
-        _enqueueImageUploadTasks(
-          <({String blockId, _PendingImageUploadTask task})>[
-            (
-              blockId: emptyImageTarget.id,
-              task: _PendingPickedImageTask(id: taskId, image: images.first),
-            ),
-          ],
-        );
-        _emitFeedback('Uploading pasted image…');
-        return;
-      }
-    }
-
-    final placeholders = <EditorBlock>[
-      for (var i = 0; i < images.length; i++)
-        createImageBlock('paste_img_${i + 1}'),
-    ];
-    final result = pasteBlocksAtSelection(
-      widget.document,
-      target,
-      placeholders,
-      preserveSingleBlockType: true,
-    );
-
-    final focusBlockId = result.focusBlockId;
-    setState(() {
-      _openSlotIndex = null;
-      if (focusBlockId != null) {
-        _focusedBlockId = focusBlockId;
-      }
-    });
-    callback(result.document);
-    if (focusBlockId != null) {
-      _focusBlockWithCaret(focusBlockId, result.caretOffset);
-    }
-
-    final tasks = <({String blockId, _PendingImageUploadTask task})>[];
-    for (var i = 0; i < images.length; i++) {
-      final blockId = i < result.pastedBlockIds.length
-          ? result.pastedBlockIds[i]
-          : null;
-      if (blockId != null) {
-        final taskId = _nextUploadTaskId++;
-        tasks.add((
-          blockId: blockId,
-          task: _PendingPickedImageTask(id: taskId, image: images[i]),
-        ));
-      }
-    }
-    _enqueueImageUploadTasks(tasks);
-
-    final count = tasks.length;
-    final baseMsg = count == 1
-        ? 'Uploading pasted image…'
-        : 'Uploading $count pasted images…';
-    _emitFeedback(truncated ? '$baseMsg (limit reached)' : baseMsg);
-  }
-
-  void _handleInsertedKeyboardContent(
-    String blockId,
-    KeyboardInsertedContent content,
-  ) {
-    final bytes = content.data;
-    if (!content.hasData || bytes == null || bytes.isEmpty) {
-      return;
-    }
-    if (!widget.document.blocks.any((item) => item.id == blockId)) {
-      return;
-    }
-    final rawMime = content.mimeType.trim().toLowerCase();
-    final mime = rawMime.startsWith('image/') ? rawMime : 'image/png';
-    if (mime == 'image/svg+xml') {
-      return;
-    }
-    final ext = switch (mime) {
-      'image/jpeg' || 'image/jpg' => '.jpg',
-      'image/gif' => '.gif',
-      'image/webp' => '.webp',
-      'image/heic' => '.heic',
-      'image/heif' => '.heif',
-      _ => '.png',
-    };
-    final picked = DEditorPickedImage(
-      bytes: bytes,
-      fileName: 'pasted-image$ext',
-      mimeType: mime,
-    );
-    _applyPastedImages(
-      BlockPasteTarget(blockId: blockId),
-      <DEditorPickedImage>[picked],
-      truncated: false,
-    );
   }
 
   Future<void> _handlePasteAtTarget(
@@ -1427,6 +2135,7 @@ class _DEditorViewState extends State<DEditorView> {
       return;
     }
 
+    final selectionBefore = _captureCurrentSelection();
     final result = pasteBlocksAtSelection(
       widget.document,
       effectiveTarget,
@@ -1435,13 +2144,49 @@ class _DEditorViewState extends State<DEditorView> {
     );
 
     final focusBlockId = result.focusBlockId;
+    EditorBlock? focusBlock;
+    if (focusBlockId != null) {
+      for (final item in result.document.blocks) {
+        if (item.id == focusBlockId) {
+          focusBlock = item;
+          break;
+        }
+      }
+    }
     setState(() {
       _openSlotIndex = null;
       if (focusBlockId != null) {
         _focusedBlockId = focusBlockId;
       }
     });
-    callback(result.document);
+    final singlePendingImageBlockId =
+        readResult.blocks.length == 1 && readResult.pendingImages.length == 1
+        ? (readResult.pendingImages.first.blockIndex <
+                  result.pastedBlockIds.length
+              ? result.pastedBlockIds[readResult.pendingImages.first.blockIndex]
+              : null)
+        : null;
+    if (singlePendingImageBlockId != null) {
+      _pastedUploadBlockIds.add(singlePendingImageBlockId);
+    }
+    _commitDocumentChange(
+      result.document,
+      coalesceKey: singlePendingImageBlockId != null
+          ? 'paste-upload:$singlePendingImageBlockId'
+          : null,
+      selectionBefore: selectionBefore,
+      hasSelectionBefore: true,
+      selectionAfter: focusBlockId != null
+          ? HistorySelection(
+              blockId: focusBlockId,
+              field: focusBlock is TextLikeBlock
+                  ? HistorySelectionField.text
+                  : HistorySelectionField.block,
+              caretOffset: result.caretOffset,
+            )
+          : null,
+      hasSelectionAfter: true,
+    );
     if (focusBlockId != null) {
       _focusBlockWithCaret(focusBlockId, result.caretOffset);
     }
@@ -1517,178 +2262,204 @@ class _DEditorViewState extends State<DEditorView> {
     final enabled = widget.onChanged != null;
     final visibilityMode = _resolveInsertSlotVisibilityMode(context);
 
-    return Semantics(
-      container: true,
-      explicitChildNodes: true,
-      label: 'd-editor:${doc.id}',
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: _kEditorVerticalPadding),
-        child: doc.blocks.isEmpty
-            ? Shortcuts(
-                shortcuts: const <ShortcutActivator, Intent>{
-                  SingleActivator(LogicalKeyboardKey.keyV, meta: true):
-                      _PasteBlockIntent(),
-                  SingleActivator(LogicalKeyboardKey.keyV, control: true):
-                      _PasteBlockIntent(),
-                  SingleActivator(
-                    LogicalKeyboardKey.keyV,
-                    meta: true,
-                    shift: true,
-                  ): _PastePlainTextIntent(),
-                  SingleActivator(
-                    LogicalKeyboardKey.keyV,
-                    control: true,
-                    shift: true,
-                  ): _PastePlainTextIntent(),
-                },
-                child: Actions(
-                  actions: <Type, Action<Intent>>{
-                    _PasteBlockIntent: CallbackAction<_PasteBlockIntent>(
-                      onInvoke: (_) {
-                        if (enabled) {
-                          unawaited(
-                            _handlePasteAtTarget(
-                              const EmptyPasteTarget(index: 0),
-                            ),
-                          );
-                        }
-                        return null;
-                      },
-                    ),
-                    _PastePlainTextIntent:
-                        CallbackAction<_PastePlainTextIntent>(
+    return _EditorHistoryShortcuts(
+      enabled: enabled && _historyEnabled,
+      onUndo: _performShortcutUndo,
+      onRedo: _performShortcutRedo,
+      child: Focus(
+        focusNode: _editorRootFocusNode,
+        skipTraversal: true,
+        child: Semantics(
+          container: true,
+          explicitChildNodes: true,
+          label: 'd-editor:${doc.id}',
+          child: Padding(
+            padding: const EdgeInsets.symmetric(
+              vertical: _kEditorVerticalPadding,
+            ),
+            child: doc.blocks.isEmpty
+                ? Shortcuts(
+                    shortcuts: const <ShortcutActivator, Intent>{
+                      SingleActivator(LogicalKeyboardKey.keyV, meta: true):
+                          _PasteBlockIntent(),
+                      SingleActivator(LogicalKeyboardKey.keyV, control: true):
+                          _PasteBlockIntent(),
+                      SingleActivator(
+                        LogicalKeyboardKey.keyV,
+                        meta: true,
+                        shift: true,
+                      ): _PastePlainTextIntent(),
+                      SingleActivator(
+                        LogicalKeyboardKey.keyV,
+                        control: true,
+                        shift: true,
+                      ): _PastePlainTextIntent(),
+                    },
+                    child: Actions(
+                      actions: <Type, Action<Intent>>{
+                        _PasteBlockIntent: CallbackAction<_PasteBlockIntent>(
                           onInvoke: (_) {
                             if (enabled) {
                               unawaited(
                                 _handlePasteAtTarget(
                                   const EmptyPasteTarget(index: 0),
-                                  plainTextOnly: true,
                                 ),
                               );
                             }
                             return null;
                           },
                         ),
-                  },
-                  child: Focus(
-                    focusNode: _emptyFocusNode,
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.translucent,
-                      onTap: enabled ? _emptyFocusNode.requestFocus : null,
-                      child: Column(
-                        key: ValueKey<String>('d-editor-${doc.id}'),
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: <Widget>[
-                          Container(
-                            key: const ValueKey<String>('d-editor-empty'),
-                            padding: const EdgeInsets.all(16),
-                            decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(10),
-                              border: Border.all(
-                                color: theme.colorScheme.outlineVariant,
-                              ),
-                              color: theme.colorScheme.surfaceContainerLowest,
+                        _PastePlainTextIntent:
+                            CallbackAction<_PastePlainTextIntent>(
+                              onInvoke: (_) {
+                                if (enabled) {
+                                  unawaited(
+                                    _handlePasteAtTarget(
+                                      const EmptyPasteTarget(index: 0),
+                                      plainTextOnly: true,
+                                    ),
+                                  );
+                                }
+                                return null;
+                              },
                             ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: <Widget>[
-                                Text(
-                                  'Start your document by inserting a component or pasting content.',
-                                  textAlign: TextAlign.center,
-                                  style: theme.textTheme.bodyMedium?.copyWith(
-                                    color: theme.colorScheme.onSurfaceVariant,
+                      },
+                      child: Focus(
+                        focusNode: _emptyFocusNode,
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.translucent,
+                          onTap: enabled ? _emptyFocusNode.requestFocus : null,
+                          child: Column(
+                            key: ValueKey<String>('d-editor-${doc.id}'),
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: <Widget>[
+                              Container(
+                                key: const ValueKey<String>('d-editor-empty'),
+                                padding: const EdgeInsets.all(16),
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(
+                                    color: theme.colorScheme.outlineVariant,
+                                  ),
+                                  color:
+                                      theme.colorScheme.surfaceContainerLowest,
+                                ),
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: <Widget>[
+                                    Text(
+                                      'Start your document by inserting a component or pasting content.',
+                                      textAlign: TextAlign.center,
+                                      style: theme.textTheme.bodyMedium
+                                          ?.copyWith(
+                                            color: theme
+                                                .colorScheme
+                                                .onSurfaceVariant,
+                                          ),
+                                    ),
+                                    const SizedBox(height: 10),
+                                    _InsertSlot(
+                                      index: 0,
+                                      positionLabel: 'first component',
+                                      isOpen: _openSlotIndex == 0,
+                                      enabled: enabled,
+                                      triggerFocusNode:
+                                          _emptyInsertTriggerFocusNode,
+                                      onToggle: _toggleSlot,
+                                      onSelect: _handleInsert,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  )
+                : LayoutBuilder(
+                    builder:
+                        (BuildContext context, BoxConstraints constraints) {
+                          final slotWidth = constraints.hasBoundedWidth
+                              ? constraints.maxWidth
+                              : null;
+                          final isDraggingAnyBlock = _draggingBlockId != null;
+
+                          Widget buildSlotOverlay(
+                            int slotIndex,
+                            String positionLabel, {
+                            double verticalOffset = 0.0,
+                          }) {
+                            if (isDraggingAnyBlock &&
+                                _dropInsertionIndex == slotIndex) {
+                              return _EditorOverlayChild(
+                                paintOrder: 2,
+                                verticalOffset: verticalOffset,
+                                child: _DropIndicatorSlot(
+                                  key: ValueKey<String>(
+                                    'd-editor-drop-indicator-$slotIndex',
                                   ),
                                 ),
-                                const SizedBox(height: 10),
-                                _InsertSlot(
-                                  index: 0,
-                                  positionLabel: 'first component',
-                                  isOpen: _openSlotIndex == 0,
-                                  enabled: enabled,
-                                  triggerFocusNode:
-                                      _emptyInsertTriggerFocusNode,
-                                  onToggle: _toggleSlot,
-                                  onSelect: _handleInsert,
+                              );
+                            }
+                            return _EditorOverlayChild(
+                              verticalOffset: verticalOffset,
+                              child: _CompactInsertSlotTrigger(
+                                index: slotIndex,
+                                positionLabel: positionLabel,
+                                isOpen:
+                                    !isDraggingAnyBlock &&
+                                    _openSlotIndex == slotIndex,
+                                enabled: enabled && !isDraggingAnyBlock,
+                                forceHidden: isDraggingAnyBlock,
+                                visibilityMode: visibilityMode,
+                                isScrollVisible: _isScrollSlotsVisible,
+                                slotWidth: slotWidth,
+                                onToggle: _toggleSlot,
+                                onSelect: _handleInsert,
+                              ),
+                            );
+                          }
+
+                          return KeyedSubtree(
+                            key: ValueKey<String>('d-editor-${doc.id}'),
+                            child: _EditorStack(
+                              key: _editorStackKey,
+                              children: <Widget>[
+                                buildSlotOverlay(
+                                  0,
+                                  'at top',
+                                  verticalOffset: 0.5,
+                                ),
+                                for (
+                                  var i = 0;
+                                  i < doc.blocks.length;
+                                  i++
+                                ) ...<Widget>[
+                                  if (i > 0) ...<Widget>[
+                                    const SizedBox(height: _kHalfBlockStackGap),
+                                    buildSlotOverlay(i, 'between'),
+                                    const SizedBox(height: _kHalfBlockStackGap),
+                                  ],
+                                  _buildDraggableBlockRow(
+                                    block: doc.blocks[i],
+                                    index: i,
+                                    enabled: enabled,
+                                  ),
+                                ],
+                                buildSlotOverlay(
+                                  doc.blocks.length,
+                                  'at bottom',
+                                  verticalOffset: -0.5,
                                 ),
                               ],
                             ),
-                          ),
-                        ],
-                      ),
-                    ),
+                          );
+                        },
                   ),
-                ),
-              )
-            : LayoutBuilder(
-                builder: (BuildContext context, BoxConstraints constraints) {
-                  final slotWidth = constraints.hasBoundedWidth
-                      ? constraints.maxWidth
-                      : null;
-                  final isDraggingAnyBlock = _draggingBlockId != null;
-
-                  Widget buildSlotOverlay(
-                    int slotIndex,
-                    String positionLabel, {
-                    double verticalOffset = 0.0,
-                  }) {
-                    if (isDraggingAnyBlock &&
-                        _dropInsertionIndex == slotIndex) {
-                      return _EditorOverlayChild(
-                        paintOrder: 2,
-                        verticalOffset: verticalOffset,
-                        child: _DropIndicatorSlot(
-                          key: ValueKey<String>(
-                            'd-editor-drop-indicator-$slotIndex',
-                          ),
-                        ),
-                      );
-                    }
-                    return _EditorOverlayChild(
-                      verticalOffset: verticalOffset,
-                      child: _CompactInsertSlotTrigger(
-                        index: slotIndex,
-                        positionLabel: positionLabel,
-                        isOpen:
-                            !isDraggingAnyBlock && _openSlotIndex == slotIndex,
-                        enabled: enabled && !isDraggingAnyBlock,
-                        forceHidden: isDraggingAnyBlock,
-                        visibilityMode: visibilityMode,
-                        isScrollVisible: _isScrollSlotsVisible,
-                        slotWidth: slotWidth,
-                        onToggle: _toggleSlot,
-                        onSelect: _handleInsert,
-                      ),
-                    );
-                  }
-
-                  return KeyedSubtree(
-                    key: ValueKey<String>('d-editor-${doc.id}'),
-                    child: _EditorStack(
-                      key: _editorStackKey,
-                      children: <Widget>[
-                        buildSlotOverlay(0, 'at top', verticalOffset: 0.5),
-                        for (var i = 0; i < doc.blocks.length; i++) ...<Widget>[
-                          if (i > 0) ...<Widget>[
-                            const SizedBox(height: _kHalfBlockStackGap),
-                            buildSlotOverlay(i, 'between'),
-                            const SizedBox(height: _kHalfBlockStackGap),
-                          ],
-                          _buildDraggableBlockRow(
-                            block: doc.blocks[i],
-                            index: i,
-                            enabled: enabled,
-                          ),
-                        ],
-                        buildSlotOverlay(
-                          doc.blocks.length,
-                          'at bottom',
-                          verticalOffset: -0.5,
-                        ),
-                      ],
-                    ),
-                  );
-                },
-              ),
+          ),
+        ),
       ),
     );
   }
@@ -1787,18 +2558,34 @@ class _DEditorViewState extends State<DEditorView> {
         key: ValueKey<String>('d-editor-block-${block.id}'),
         block: block,
         altController: _altControllers[block.id]!,
+        altFocusNode: _altFocusNodes[block.id]!,
         captionController: _captionControllers[block.id]!,
+        captionFocusNode: _captionFocusNodes[block.id]!,
         focusNode: _focusNodes[block.id]!,
         isFocused: _focusedBlockId == block.id,
         enabled: enabled,
+        historyShortcutsEnabled: enabled && _historyEnabled,
+        onUndo: _performShortcutUndo,
+        onRedo: _performShortcutRedo,
         imageConfig: widget.imageConfig,
         onImportImageUrl: widget.clipboardConfig?.onImportImageUrl,
         pendingUploadTask: _activeUploadTasks[block.id],
         onPendingUploadSettled: _handlePendingUploadSettled,
         onFocus: () => _handleFocusBlock(block.id),
         onDismissFocus: () => _handleDismissFocus(block.id),
-        onImageChanged: ({String? src, String? alt, String? caption}) =>
-            _handleImageChanged(block.id, src: src, alt: alt, caption: caption),
+        onImageChanged:
+            ({
+              String? src,
+              String? alt,
+              String? caption,
+              bool fromUpload = false,
+            }) => _handleImageChanged(
+              block.id,
+              src: src,
+              alt: alt,
+              caption: caption,
+              fromUpload: fromUpload,
+            ),
         onCopy: () => unawaited(_handleCopyBlock(block.id)),
         onCut: () => unawaited(_handleCutBlock(block.id)),
         onDuplicate: () => _handleDuplicateBlock(block.id),
@@ -1819,6 +2606,9 @@ class _DEditorViewState extends State<DEditorView> {
       focusNode: _focusNodes[textBlock.id]!,
       isFocused: _focusedBlockId == textBlock.id,
       enabled: enabled,
+      historyShortcutsEnabled: enabled && _historyEnabled,
+      onUndo: _performShortcutUndo,
+      onRedo: _performShortcutRedo,
       onDismissFocus: () => _handleDismissFocus(textBlock.id),
       onTextChanged: _handleTextChanged,
       onVariantChanged: _handleVariantChanged,
@@ -2749,6 +3539,9 @@ class _EditableTextBlockItem extends StatefulWidget {
     required this.focusNode,
     required this.isFocused,
     required this.enabled,
+    required this.historyShortcutsEnabled,
+    required this.onUndo,
+    required this.onRedo,
     required this.onDismissFocus,
     required this.onTextChanged,
     required this.onVariantChanged,
@@ -2766,8 +3559,12 @@ class _EditableTextBlockItem extends StatefulWidget {
   final FocusNode focusNode;
   final bool isFocused;
   final bool enabled;
+  final bool historyShortcutsEnabled;
+  final VoidCallback onUndo;
+  final VoidCallback onRedo;
   final VoidCallback onDismissFocus;
-  final void Function(String blockId, String nextText) onTextChanged;
+  final void Function(String blockId, String nextText, {bool forceNewEntry})
+  onTextChanged;
   final void Function(String blockId, TextBlockVariant nextVariant)
   onVariantChanged;
   final VoidCallback onEnterPressed;
@@ -2853,7 +3650,7 @@ class _EditableTextBlockItemState extends State<_EditableTextBlockItem> {
     if (start == 0 && end == text.length && text.isNotEmpty) {
       widget.onCopy();
       if (isCut && widget.enabled) {
-        widget.onTextChanged(widget.block.id, '');
+        widget.onTextChanged(widget.block.id, '', forceNewEntry: true);
       }
       return;
     }
@@ -2863,7 +3660,7 @@ class _EditableTextBlockItemState extends State<_EditableTextBlockItem> {
     unawaited(Clipboard.setData(ClipboardData(text: selected)));
     if (isCut && widget.enabled) {
       final nextText = '${text.substring(0, start)}${text.substring(end)}';
-      widget.onTextChanged(widget.block.id, nextText);
+      widget.onTextChanged(widget.block.id, nextText, forceNewEntry: true);
       widget.controller.value = widget.controller.value.copyWith(
         text: nextText,
         selection: TextSelection.collapsed(offset: start),
@@ -2890,21 +3687,26 @@ class _EditableTextBlockItemState extends State<_EditableTextBlockItem> {
             offset: const Offset(0, -10),
             child: TapRegion(
               groupId: _tapGroupId,
-              child: _FloatingTextMenuBar(
-                blockId: widget.block.id,
-                variant: variant,
-                label: meta.label,
-                enabled: widget.enabled,
-                onMenuOpenChanged: (isOpen) {
-                  _isMenuOpen = isOpen;
-                },
-                onVariantChanged: (nextVariant) {
-                  _isMenuOpen = false;
-                  widget.onVariantChanged(widget.block.id, nextVariant);
-                },
-                onCopy: widget.onCopy,
-                onCut: widget.onCut,
-                onDuplicate: widget.onDuplicate,
+              child: _EditorHistoryShortcuts(
+                enabled: widget.historyShortcutsEnabled,
+                onUndo: widget.onUndo,
+                onRedo: widget.onRedo,
+                child: _FloatingTextMenuBar(
+                  blockId: widget.block.id,
+                  variant: variant,
+                  label: meta.label,
+                  enabled: widget.enabled,
+                  onMenuOpenChanged: (isOpen) {
+                    _isMenuOpen = isOpen;
+                  },
+                  onVariantChanged: (nextVariant) {
+                    _isMenuOpen = false;
+                    widget.onVariantChanged(widget.block.id, nextVariant);
+                  },
+                  onCopy: widget.onCopy,
+                  onCut: widget.onCut,
+                  onDuplicate: widget.onDuplicate,
+                ),
               ),
             ),
           ),
@@ -3012,10 +3814,15 @@ class _EditableImageBlockItem extends StatefulWidget {
   const _EditableImageBlockItem({
     required this.block,
     required this.altController,
+    required this.altFocusNode,
     required this.captionController,
+    required this.captionFocusNode,
     required this.focusNode,
     required this.isFocused,
     required this.enabled,
+    required this.historyShortcutsEnabled,
+    required this.onUndo,
+    required this.onRedo,
     required this.imageConfig,
     required this.onImportImageUrl,
     required this.pendingUploadTask,
@@ -3032,17 +3839,27 @@ class _EditableImageBlockItem extends StatefulWidget {
 
   final ImageBlock block;
   final TextEditingController altController;
+  final FocusNode altFocusNode;
   final TextEditingController captionController;
+  final FocusNode captionFocusNode;
   final FocusNode focusNode;
   final bool isFocused;
   final bool enabled;
+  final bool historyShortcutsEnabled;
+  final VoidCallback onUndo;
+  final VoidCallback onRedo;
   final DEditorImageConfig? imageConfig;
   final DEditorImageUrlImportCallback? onImportImageUrl;
   final _PendingImageUploadTask? pendingUploadTask;
   final void Function(String blockId, int taskId) onPendingUploadSettled;
   final VoidCallback onFocus;
   final VoidCallback onDismissFocus;
-  final void Function({String? src, String? alt, String? caption})
+  final void Function({
+    String? src,
+    String? alt,
+    String? caption,
+    bool fromUpload,
+  })
   onImageChanged;
   final VoidCallback onCopy;
   final VoidCallback onCut;
@@ -3057,7 +3874,6 @@ class _EditableImageBlockItem extends StatefulWidget {
 class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
   final LayerLink _layerLink = LayerLink();
   final OverlayPortalController _overlayController = OverlayPortalController();
-  final FocusNode _captionFocusNode = FocusNode();
 
   bool _isMenuOpen = false;
   int _uploadCounter = 0;
@@ -3075,7 +3891,6 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
   @override
   void initState() {
     super.initState();
-    _captionFocusNode.addListener(_handleCaptionFocusChanged);
     _scheduleOverlaySync();
     _maybeStartPendingTask();
   }
@@ -3089,15 +3904,7 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
       final onSettled = widget.onPendingUploadSettled;
       scheduleMicrotask(() => onSettled(blockId, pendingTaskId));
     }
-    _captionFocusNode.removeListener(_handleCaptionFocusChanged);
-    _captionFocusNode.dispose();
     super.dispose();
-  }
-
-  void _handleCaptionFocusChanged() {
-    if (_captionFocusNode.hasFocus && !widget.isFocused) {
-      widget.onFocus();
-    }
   }
 
   @override
@@ -3261,7 +4068,7 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
         _errorMessage = null;
         _lastPickedImage = null;
       });
-      widget.onImageChanged(src: result.src, alt: nextAlt);
+      widget.onImageChanged(src: result.src, alt: nextAlt, fromUpload: true);
     } on Object catch (error) {
       if (!mounted || runId != _uploadCounter) {
         return;
@@ -3329,7 +4136,7 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
         _errorMessage = null;
         _lastRemoteUrl = null;
       });
-      widget.onImageChanged(src: result.src, alt: nextAlt);
+      widget.onImageChanged(src: result.src, alt: nextAlt, fromUpload: true);
     } on Object catch (error) {
       if (!mounted || runId != _uploadCounter) {
         return;
@@ -3367,25 +4174,32 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
             offset: const Offset(0, -10),
             child: TapRegion(
               groupId: _tapGroupId,
-              child: _FloatingImageMenuBar(
-                blockId: widget.block.id,
-                altController: widget.altController,
-                hasImage: hasImage,
-                isUploading: _isUploading,
-                canUpload: widget.enabled && hasUploadConfig && !_isUploading,
-                hasUploadConfig: hasUploadConfig,
-                enabled: widget.enabled,
-                onMenuOpenChanged: (isOpen) {
-                  _isMenuOpen = isOpen;
-                },
-                onUploadPressed: _pickAndUpload,
-                onAltChanged: (nextAlt) => widget.onImageChanged(alt: nextAlt),
-                onCopy: widget.onCopy,
-                onCut: () {
-                  _cancelUpload();
-                  widget.onCut();
-                },
-                onDuplicate: widget.onDuplicate,
+              child: _EditorHistoryShortcuts(
+                enabled: widget.historyShortcutsEnabled,
+                onUndo: widget.onUndo,
+                onRedo: widget.onRedo,
+                child: _FloatingImageMenuBar(
+                  blockId: widget.block.id,
+                  altController: widget.altController,
+                  altFocusNode: widget.altFocusNode,
+                  hasImage: hasImage,
+                  isUploading: _isUploading,
+                  canUpload: widget.enabled && hasUploadConfig && !_isUploading,
+                  hasUploadConfig: hasUploadConfig,
+                  enabled: widget.enabled,
+                  onMenuOpenChanged: (isOpen) {
+                    _isMenuOpen = isOpen;
+                  },
+                  onUploadPressed: _pickAndUpload,
+                  onAltChanged: (nextAlt) =>
+                      widget.onImageChanged(alt: nextAlt),
+                  onCopy: widget.onCopy,
+                  onCut: () {
+                    _cancelUpload();
+                    widget.onCut();
+                  },
+                  onDuplicate: widget.onDuplicate,
+                ),
               ),
             ),
           ),
@@ -3556,7 +4370,7 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
                                 'd-editor-image-caption-${widget.block.id}',
                               ),
                               controller: widget.captionController,
-                              focusNode: _captionFocusNode,
+                              focusNode: widget.captionFocusNode,
                               enabled: widget.enabled,
                               minLines: 1,
                               maxLines: null,
@@ -3844,6 +4658,7 @@ class _FloatingImageMenuBar extends StatelessWidget {
   const _FloatingImageMenuBar({
     required this.blockId,
     required this.altController,
+    required this.altFocusNode,
     required this.hasImage,
     required this.isUploading,
     required this.canUpload,
@@ -3859,6 +4674,7 @@ class _FloatingImageMenuBar extends StatelessWidget {
 
   final String blockId;
   final TextEditingController altController;
+  final FocusNode altFocusNode;
   final bool hasImage;
   final bool isUploading;
   final bool canUpload;
@@ -3924,6 +4740,7 @@ class _FloatingImageMenuBar extends StatelessWidget {
               child: TextField(
                 key: ValueKey<String>('d-editor-image-alt-$blockId'),
                 controller: altController,
+                focusNode: altFocusNode,
                 enabled: enabled,
                 style: theme.textTheme.bodySmall,
                 decoration: const InputDecoration(

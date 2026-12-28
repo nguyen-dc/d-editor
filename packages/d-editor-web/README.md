@@ -134,8 +134,10 @@ export async function POST(req: Request) {
 
 ### `DEditorProps`
 - `document: DocumentEnvelopeV1` — Current document state (required).
-- `onChange?: (nextDocument: DocumentEnvelopeV1) => void` — Called whenever blocks are inserted, edited, converted, moved, or removed. Omit to render disabled inputs.
+- `onChange?: (nextDocument: DocumentEnvelopeV1) => void` — Called whenever blocks are inserted, edited, converted, moved, removed, or restored via undo/redo. Omit to render disabled inputs.
 - `image?: DEditorImageConfig` — Optional callback config (`onUpload`, `accept`, `maxSizeBytes`) for choosing and uploading images in `Image` blocks.
+- `clipboard?: DEditorClipboardConfig` — Optional config for Markdown/HTML paste, block caps, image URL re-upload (`onImportImageUrl`), and feedback (`onPasteFeedback`).
+- `history?: DEditorHistoryConfig` — Optional Undo/Redo config (`enabled`, `maxEntries`, `coalesceMs`, `onStateChange`). Attach a React `ref` (`DEditorHandle`) to trigger `undo()`, `redo()`, `clearHistory()`, or read `getHistoryState()` from host toolbar buttons.
 - `className?: string` — Optional CSS class applied to the root container.
 
 ### `DEditorViewerProps`

@@ -33,6 +33,8 @@ class EditorSandboxShell extends StatefulWidget {
 class _EditorSandboxShellState extends State<EditorSandboxShell> {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   final TextEditingController _idController = TextEditingController();
+  final DEditorHistoryController _historyController =
+      DEditorHistoryController();
 
   late SandboxMode _mode;
   DocumentEnvelopeV1? _baseline;
@@ -122,6 +124,7 @@ class _EditorSandboxShellState extends State<EditorSandboxShell> {
 
   @override
   void dispose() {
+    _historyController.dispose();
     _idController.dispose();
     super.dispose();
   }
@@ -275,6 +278,45 @@ class _EditorSandboxShellState extends State<EditorSandboxShell> {
                         });
                       },
                     ),
+                    if (_mode == SandboxMode.edit)
+                      ListenableBuilder(
+                        listenable: _historyController,
+                        builder: (context, _) {
+                          return Wrap(
+                            spacing: 6,
+                            children: <Widget>[
+                              OutlinedButton.icon(
+                                key: const ValueKey<String>(
+                                  'sandbox-undo-button',
+                                ),
+                                onPressed: _historyController.canUndo
+                                    ? _historyController.undo
+                                    : null,
+                                icon: const Icon(Icons.undo, size: 16),
+                                label: Text(
+                                  _historyController.undoDepth > 0
+                                      ? 'Undo (${_historyController.undoDepth})'
+                                      : 'Undo',
+                                ),
+                              ),
+                              OutlinedButton.icon(
+                                key: const ValueKey<String>(
+                                  'sandbox-redo-button',
+                                ),
+                                onPressed: _historyController.canRedo
+                                    ? _historyController.redo
+                                    : null,
+                                icon: const Icon(Icons.redo, size: 16),
+                                label: Text(
+                                  _historyController.redoDepth > 0
+                                      ? 'Redo (${_historyController.redoDepth})'
+                                      : 'Redo',
+                                ),
+                              ),
+                            ],
+                          );
+                        },
+                      ),
                     TextButton(
                       onPressed: _resetFixture,
                       child: const Text('Reset Fixture'),
@@ -315,6 +357,7 @@ class _EditorSandboxShellState extends State<EditorSandboxShell> {
                             document: doc,
                             imageConfig: _sandboxImageConfig,
                             clipboardConfig: _sandboxClipboardConfig,
+                            historyController: _historyController,
                             onChanged: _handleDocumentChanged,
                           )
                         : DEditorViewer(

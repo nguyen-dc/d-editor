@@ -59,6 +59,17 @@ Both `DEditor` (Web) and `DEditorView` (Flutter) support lossless internal and e
 
 ---
 
+### Undo/Redo History (Edit Mode)
+
+Both `DEditor` (Web) and `DEditorView` (Flutter) include deterministic document-level Undo/Redo powered by the pure-core history engine (`createDocumentHistory`, `recordHistoryChange`, `replaceHistoryPresent`, `commitHistoryBarrier`, `undoHistory`, `redoHistory`, `clearDocumentHistory`):
+- **Content-Only Canvas + Host Controls**: Undo/Redo adds zero persistent UI inside the editor canvas. Keyboard shortcuts (`Cmd/Ctrl+Z`, `Cmd/Ctrl+Shift+Z`, `Ctrl+Y`, plus browser `beforeinput` `historyUndo`/`historyRedo` on Web) work out of the box across text inputs, image `alt`/`caption` fields (including inside floating overlays), focused blocks, and the empty canvas. Hosts can mount their own Undo/Redo buttons via `ref` (`DEditorHandle`) + `history.onStateChange` on Web or `DEditorHistoryController` (`ChangeNotifier`) + `historyConfig` on Flutter.
+- **Coalescing & Atomicity**: Consecutive typing in the same block or image `alt`/`caption` field coalesces within a configurable window (`coalesceMs`, default `750ms`) and seals on block blur, block/field switches, structural edits (insert, remove, convert, reorder, duplicate, cut, paste, upload), and after Undo/Redo. Single pasted image placeholders amend in place when their upload completes so a single Undo removes the pasted image cleanly.
+- **Selection & Caret Restoration**: Stepping backward or forward restores the focused block, active field (`text`, `alt`, `caption`, or `block`), and caret offset.
+- **External Document Sync**: History resets automatically whenever `document.id` changes or when the host passes an external `document` that does not structurally match the editor's current present snapshot (e.g., resetting a document or loading another revision).
+- **Read-Only Guarantee**: `DEditorViewer` has zero history state and zero editing controls.
+
+---
+
 ## Planned Components (Roadmap)
 
 Components are scheduled to be built **one at a time**, starting minimal and upgrading later.

@@ -424,4 +424,25 @@ describe('DEditorViewer (read-only mode) SSR safety', () => {
       decodeDataUriToImageFile('data:image/svg+xml;base64,PHN2Zz48L3N2Zz4='),
     ).toBeNull();
   });
+
+  it('renders DEditor with history config cleanly in SSR and keeps canvas free of undo/redo buttons', () => {
+    expect(typeof globalThis.window).toBe('undefined');
+    const doc = buildSampleTextDocument();
+    const html = renderToString(
+      <DEditor
+        document={doc}
+        onChange={() => {}}
+        history={{ maxEntries: 50, coalesceMs: 500, onStateChange: () => {} }}
+      />,
+    );
+
+    expect(html).toContain('data-d-editor=""');
+    expect(html).toContain('tabindex="-1"');
+    expect(html).toContain('data-block-count="4"');
+    expect(html).not.toContain('>Undo<');
+    expect(html).not.toContain('>Redo<');
+
+    const disabledHtml = renderToString(<DEditor document={doc} />);
+    expect(disabledHtml).not.toContain('tabindex="-1"');
+  });
 });
