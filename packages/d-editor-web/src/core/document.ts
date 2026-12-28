@@ -43,12 +43,14 @@ export interface ImageBlock {
   readonly src: string;
   readonly alt: string;
   readonly caption?: string;
+  readonly captionMarks?: readonly TextMark[];
 }
 
 export interface UpdateImageBlockPatch {
   readonly src?: string;
   readonly alt?: string;
   readonly caption?: string;
+  readonly captionMarks?: readonly TextMark[] | undefined;
 }
 
 export type TextLikeBlock = HeadingBlock | TextBlock;
@@ -112,7 +114,14 @@ export class DocumentValidationError extends Error {
 const ENVELOPE_ALLOWED_KEYS = new Set(['schemaVersion', 'id', 'blocks']);
 const HEADING_ALLOWED_KEYS = new Set(['id', 'type', 'level', 'text']);
 const TEXT_ALLOWED_KEYS = new Set(['id', 'type', 'text', 'marks']);
-const IMAGE_ALLOWED_KEYS = new Set(['id', 'type', 'src', 'alt', 'caption']);
+const IMAGE_ALLOWED_KEYS = new Set([
+  'id',
+  'type',
+  'src',
+  'alt',
+  'caption',
+  'captionMarks',
+]);
 const VALID_HEADING_LEVELS = new Set<number>(HEADING_LEVELS);
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -235,19 +244,39 @@ export function createImageBlock(
   src = '',
   alt = '',
   caption?: string,
+  captionMarks?: readonly TextMark[],
 ): ImageBlock {
   const validId = assertNonEmptyString(id, 'block.id');
   const validSrc = assertString(src, 'block.src');
   const validAlt = assertString(alt, 'block.alt');
   const validCaption =
     caption === undefined ? undefined : assertString(caption, 'block.caption');
-  if (validCaption !== undefined && validCaption.length > 0) {
+  const effectiveCaption = validCaption ?? '';
+  const validCaptionMarks =
+    captionMarks === undefined
+      ? undefined
+      : validateAndNormalizeTextMarks(
+          captionMarks,
+          effectiveCaption.length,
+          'block.captionMarks',
+        );
+  if (effectiveCaption.length > 0) {
+    if (validCaptionMarks !== undefined && validCaptionMarks.length > 0) {
+      return Object.freeze({
+        id: validId,
+        type: 'image',
+        src: validSrc,
+        alt: validAlt,
+        caption: effectiveCaption,
+        captionMarks: validCaptionMarks,
+      });
+    }
     return Object.freeze({
       id: validId,
       type: 'image',
       src: validSrc,
       alt: validAlt,
-      caption: validCaption,
+      caption: effectiveCaption,
     });
   }
   return Object.freeze({
@@ -330,8 +359,36 @@ export function parseBlock(value: unknown, index: number): EditorBlock {
       const caption = hasCaption
         ? assertString(value['caption'], `${context}.caption`)
         : undefined;
-      if (caption !== undefined && caption.length > 0) {
-        return Object.freeze({ id, type: 'image', src, alt, caption });
+      const effectiveCaption = caption ?? '';
+      const hasCaptionMarks = Object.prototype.hasOwnProperty.call(
+        value,
+        'captionMarks',
+      );
+      const captionMarks = hasCaptionMarks
+        ? validateAndNormalizeTextMarks(
+            value['captionMarks'],
+            effectiveCaption.length,
+            `${context}.captionMarks`,
+          )
+        : undefined;
+      if (effectiveCaption.length > 0) {
+        if (captionMarks !== undefined && captionMarks.length > 0) {
+          return Object.freeze({
+            id,
+            type: 'image',
+            src,
+            alt,
+            caption: effectiveCaption,
+            captionMarks,
+          });
+        }
+        return Object.freeze({
+          id,
+          type: 'image',
+          src,
+          alt,
+          caption: effectiveCaption,
+        });
       }
       return Object.freeze({ id, type: 'image', src, alt });
     }
@@ -372,7 +429,13 @@ export function cloneBlockWithId(block: EditorBlock, nextId: string): EditorBloc
     case 'text':
       return createTextBlock(validId, block.text, block.marks);
     case 'image':
-      return createImageBlock(validId, block.src, block.alt, block.caption);
+      return createImageBlock(
+        validId,
+        block.src,
+        block.alt,
+        block.caption,
+        block.captionMarks,
+      );
   }
 }
 
@@ -1042,10 +1105,134 @@ export function updateImageBlock(
     patch.caption === undefined
       ? existing.caption
       : assertString(patch.caption, 'caption');
+  const nextCaptionMarks =
+    patch.captionMarks !== undefined
+      ? patch.captionMarks
+      : patch.caption !== undefined
+        ? applyTextEditWithMarks(
+            existing.caption ?? '',
+            existing.captionMarks,
+            nextCaption ?? '',
+          ).marks
+        : existing.captionMarks;
   return updateBlock(
     validatedDoc,
     blockId,
-    createImageBlock(existing.id, nextSrc, nextAlt, nextCaption),
+    createImageBlock(
+      existing.id,
+      nextSrc,
+      nextAlt,
+      nextCaption,
+      nextCaptionMarks,
+    ),
+  );
+}
+
+export function applyImageCaptionEdit(
+  doc: DocumentEnvelopeV1,
+  blockId: string,
+  nextCaption: string,
+  options?: ApplyTextEditOptions,
+): DocumentEnvelopeV1 {
+  const validatedDoc = parseDocument(doc);
+  const existing = validatedDoc.blocks.find((item) => item.id === blockId);
+  if (!existing) {
+    throw new DocumentValidationError(`Block "${blockId}" not found.`);
+  }
+  if (!isImageBlock(existing)) {
+    throw new DocumentValidationError(`Block "${blockId}" is not an image block.`);
+  }
+  const validCaption = assertString(nextCaption, 'caption');
+  const edited = applyTextEditWithMarks(
+    existing.caption ?? '',
+    existing.captionMarks,
+    validCaption,
+    options,
+  );
+  return updateBlock(
+    validatedDoc,
+    blockId,
+    createImageBlock(
+      existing.id,
+      existing.src,
+      existing.alt,
+      edited.text,
+      edited.marks,
+    ),
+  );
+}
+
+export function toggleImageCaptionStyle(
+  doc: DocumentEnvelopeV1,
+  blockId: string,
+  style: InlineTextStyle,
+  selectionStart: number,
+  selectionEnd: number,
+): DocumentEnvelopeV1 {
+  const validatedDoc = parseDocument(doc);
+  const existing = validatedDoc.blocks.find((item) => item.id === blockId);
+  if (!existing) {
+    throw new DocumentValidationError(`Block "${blockId}" not found.`);
+  }
+  if (!isImageBlock(existing)) {
+    throw new DocumentValidationError(`Block "${blockId}" is not an image block.`);
+  }
+  const caption = existing.caption ?? '';
+  const nextMarks = toggleStylesInRange(
+    caption.length,
+    existing.captionMarks,
+    style,
+    selectionStart,
+    selectionEnd,
+  );
+  return updateBlock(
+    validatedDoc,
+    blockId,
+    createImageBlock(
+      existing.id,
+      existing.src,
+      existing.alt,
+      existing.caption,
+      nextMarks,
+    ),
+  );
+}
+
+export function setImageCaptionStyle(
+  doc: DocumentEnvelopeV1,
+  blockId: string,
+  style: InlineTextStyle,
+  enabled: boolean,
+  selectionStart: number,
+  selectionEnd: number,
+): DocumentEnvelopeV1 {
+  const validatedDoc = parseDocument(doc);
+  const existing = validatedDoc.blocks.find((item) => item.id === blockId);
+  if (!existing) {
+    throw new DocumentValidationError(`Block "${blockId}" not found.`);
+  }
+  if (!isImageBlock(existing)) {
+    throw new DocumentValidationError(`Block "${blockId}" is not an image block.`);
+  }
+  const caption = existing.caption ?? '';
+  const nextMarks = setStyleInRange(
+    caption.length,
+    existing.captionMarks,
+    style,
+    enabled,
+    selectionStart,
+    selectionEnd,
+  );
+  return updateBlock(
+    validatedDoc,
+    blockId,
+    createImageBlock(
+      existing.id,
+      existing.src,
+      existing.alt,
+      existing.caption,
+      nextMarks,
+    ),
   );
 }
 
@@ -1183,20 +1370,35 @@ export function toCanonicalBlockObject(block: EditorBlock): EditorBlock {
             text: block.text,
           };
     case 'image':
-      return block.caption !== undefined && block.caption.length > 0
-        ? {
+      if (block.caption !== undefined && block.caption.length > 0) {
+        if (block.captionMarks !== undefined && block.captionMarks.length > 0) {
+          return {
             id: block.id,
             type: 'image',
             src: block.src,
             alt: block.alt,
             caption: block.caption,
-          }
-        : {
-            id: block.id,
-            type: 'image',
-            src: block.src,
-            alt: block.alt,
+            captionMarks: block.captionMarks.map((mark) => ({
+              start: mark.start,
+              end: mark.end,
+              styles: [...mark.styles],
+            })),
           };
+        }
+        return {
+          id: block.id,
+          type: 'image',
+          src: block.src,
+          alt: block.alt,
+          caption: block.caption,
+        };
+      }
+      return {
+        id: block.id,
+        type: 'image',
+        src: block.src,
+        alt: block.alt,
+      };
   }
 }
 

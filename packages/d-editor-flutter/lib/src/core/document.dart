@@ -27,6 +27,7 @@ const Set<String> _imageAllowedKeys = <String>{
   'src',
   'alt',
   'caption',
+  'captionMarks',
 };
 
 const Set<int> _validHeadingLevels = <int>{1, 2, 3};
@@ -92,7 +93,20 @@ sealed class EditorBlock {
         final caption = input.containsKey('caption')
             ? _assertString(input['caption'], '$context.caption')
             : null;
-        return ImageBlock(id: id, src: src, alt: alt, caption: caption);
+        final captionMarks = input.containsKey('captionMarks')
+            ? validateAndNormalizeTextMarks(
+                input['captionMarks'],
+                (caption ?? '').length,
+                '$context.captionMarks',
+              )
+            : const <TextMark>[];
+        return ImageBlock(
+          id: id,
+          src: src,
+          alt: alt,
+          caption: caption,
+          captionMarks: captionMarks,
+        );
       default:
         throw DocumentValidationException(
           'Unsupported block type "$rawType" in $context.',
@@ -201,16 +215,27 @@ final class TextBlock extends TextLikeBlock {
 }
 
 /// Image block referencing an uploaded media URL with accessible alternative
-/// text and an optional visible caption.
+/// text, an optional visible caption, and optional inline caption formatting.
 final class ImageBlock extends EditorBlock {
-  ImageBlock({required super.id, this.src = '', this.alt = '', String? caption})
-    : caption = (caption == null || caption.isEmpty) ? null : caption {
+  ImageBlock({
+    required super.id,
+    this.src = '',
+    this.alt = '',
+    String? caption,
+    List<TextMark> captionMarks = const <TextMark>[],
+  }) : caption = (caption == null || caption.isEmpty) ? null : caption,
+       captionMarks = validateProgrammaticTextMarks(
+         captionMarks,
+         (caption == null || caption.isEmpty) ? 0 : caption.length,
+         'block.captionMarks',
+       ) {
     _assertNonEmptyString(id, 'block.id');
   }
 
   final String src;
   final String alt;
   final String? caption;
+  final List<TextMark> captionMarks;
 
   @override
   String get type => 'image';
@@ -224,6 +249,10 @@ final class ImageBlock extends EditorBlock {
       'src': src,
       'alt': alt,
       if (caption != null && caption!.isNotEmpty) 'caption': caption,
+      if (caption != null && caption!.isNotEmpty && captionMarks.isNotEmpty)
+        'captionMarks': captionMarks
+            .map((mark) => mark.toJson())
+            .toList(growable: false),
     };
   }
 
@@ -236,15 +265,17 @@ final class ImageBlock extends EditorBlock {
         other.id == id &&
         other.src == src &&
         other.alt == alt &&
-        other.caption == caption;
+        other.caption == caption &&
+        areTextMarksEqual(other.captionMarks, captionMarks);
   }
 
   @override
-  int get hashCode => Object.hash(type, id, src, alt, caption);
+  int get hashCode =>
+      Object.hash(type, id, src, alt, caption, Object.hashAll(captionMarks));
 
   @override
   String toString() =>
-      'ImageBlock(id: $id, src: $src, alt: $alt, caption: $caption)';
+      'ImageBlock(id: $id, src: $src, alt: $alt, caption: $caption, captionMarks: $captionMarks)';
 }
 
 /// Versioned document envelope matching `spec/schema/document.v1.schema.json`.
@@ -380,8 +411,15 @@ ImageBlock createImageBlock(
   String src = '',
   String alt = '',
   String? caption,
+  List<TextMark> captionMarks = const <TextMark>[],
 }) {
-  return ImageBlock(id: id, src: src, alt: alt, caption: caption);
+  return ImageBlock(
+    id: id,
+    src: src,
+    alt: alt,
+    caption: caption,
+    captionMarks: captionMarks,
+  );
 }
 
 /// Creates a text-type block from [variant].
@@ -519,6 +557,7 @@ EditorBlock cloneBlockWithId(EditorBlock block, String nextId) {
       src: block.src,
       alt: block.alt,
       caption: block.caption,
+      captionMarks: block.captionMarks,
     ),
   };
 }
@@ -1207,14 +1246,16 @@ DocumentEnvelopeV1 setTextBlockStyle(
   );
 }
 
-/// Updates the `src`, `alt`, and/or `caption` fields of the [ImageBlock]
-/// matching [blockId]. Passing an empty `caption` clears it.
+/// Updates the `src`, `alt`, `caption`, and/or `captionMarks` fields of the
+/// [ImageBlock] matching [blockId]. Passing an empty `caption` clears both
+/// caption and marks.
 DocumentEnvelopeV1 updateImageBlock(
   DocumentEnvelopeV1 doc,
   String blockId, {
   String? src,
   String? alt,
   String? caption,
+  List<TextMark>? captionMarks,
 }) {
   final targetIndex = doc.blocks.indexWhere((item) => item.id == blockId);
   if (targetIndex == -1) {
@@ -1226,13 +1267,145 @@ DocumentEnvelopeV1 updateImageBlock(
       'Block "$blockId" is not an image block.',
     );
   }
+  final nextCaption = caption ?? existing.caption;
+  final nextCaptionMarks =
+      captionMarks ??
+      (caption != null
+          ? applyTextEditWithMarks(
+              existing.caption ?? '',
+              existing.captionMarks,
+              caption,
+            ).marks
+          : existing.captionMarks);
   final updated = ImageBlock(
     id: existing.id,
     src: src ?? existing.src,
     alt: alt ?? existing.alt,
-    caption: caption ?? existing.caption,
+    caption: nextCaption,
+    captionMarks: nextCaptionMarks,
   );
   return updateBlock(doc, blockId, updated);
+}
+
+/// Applies an inline caption edit on the [ImageBlock] matching [blockId],
+/// shifting/preserving `captionMarks` and applying optional [activeStyles].
+DocumentEnvelopeV1 applyImageCaptionEdit(
+  DocumentEnvelopeV1 doc,
+  String blockId,
+  String nextCaption, {
+  int? caretAfter,
+  List<InlineTextStyle>? activeStyles,
+}) {
+  final targetIndex = doc.blocks.indexWhere((item) => item.id == blockId);
+  if (targetIndex == -1) {
+    throw DocumentValidationException('Block "$blockId" not found.');
+  }
+  final existing = doc.blocks[targetIndex];
+  if (existing is! ImageBlock) {
+    throw DocumentValidationException(
+      'Block "$blockId" is not an image block.',
+    );
+  }
+  final edited = applyTextEditWithMarks(
+    existing.caption ?? '',
+    existing.captionMarks,
+    nextCaption,
+    caretAfter: caretAfter,
+    activeStyles: activeStyles,
+  );
+  return updateBlock(
+    doc,
+    blockId,
+    ImageBlock(
+      id: existing.id,
+      src: existing.src,
+      alt: existing.alt,
+      caption: edited.text,
+      captionMarks: edited.marks,
+    ),
+  );
+}
+
+/// Toggles [style] across `[selectionStart, selectionEnd)` on the caption of
+/// the [ImageBlock] matching [blockId].
+DocumentEnvelopeV1 toggleImageCaptionStyle(
+  DocumentEnvelopeV1 doc,
+  String blockId,
+  InlineTextStyle style,
+  int selectionStart,
+  int selectionEnd,
+) {
+  final targetIndex = doc.blocks.indexWhere((item) => item.id == blockId);
+  if (targetIndex == -1) {
+    throw DocumentValidationException('Block "$blockId" not found.');
+  }
+  final existing = doc.blocks[targetIndex];
+  if (existing is! ImageBlock) {
+    throw DocumentValidationException(
+      'Block "$blockId" is not an image block.',
+    );
+  }
+  final caption = existing.caption ?? '';
+  final nextMarks = toggleStylesInRange(
+    caption.length,
+    existing.captionMarks,
+    style,
+    selectionStart,
+    selectionEnd,
+  );
+  return updateBlock(
+    doc,
+    blockId,
+    ImageBlock(
+      id: existing.id,
+      src: existing.src,
+      alt: existing.alt,
+      caption: existing.caption,
+      captionMarks: nextMarks,
+    ),
+  );
+}
+
+/// Explicitly enables or disables [style] across `[selectionStart, selectionEnd)`
+/// on the caption of the [ImageBlock] matching [blockId].
+DocumentEnvelopeV1 setImageCaptionStyle(
+  DocumentEnvelopeV1 doc,
+  String blockId,
+  InlineTextStyle style, {
+  required bool enabled,
+  required int selectionStart,
+  required int selectionEnd,
+}) {
+  final targetIndex = doc.blocks.indexWhere((item) => item.id == blockId);
+  if (targetIndex == -1) {
+    throw DocumentValidationException('Block "$blockId" not found.');
+  }
+  final existing = doc.blocks[targetIndex];
+  if (existing is! ImageBlock) {
+    throw DocumentValidationException(
+      'Block "$blockId" is not an image block.',
+    );
+  }
+  final caption = existing.caption ?? '';
+  final nextMarks = setStyleInRange(
+    caption.length,
+    existing.captionMarks,
+    style,
+    enabled: enabled,
+    selectionStart: selectionStart,
+    selectionEnd: selectionEnd,
+  );
+  return updateBlock(
+    doc,
+    blockId,
+    ImageBlock(
+      id: existing.id,
+      src: existing.src,
+      alt: existing.alt,
+      caption: existing.caption,
+      captionMarks: nextMarks,
+    ),
+  );
 }
 
 /// Converts the text-type block matching [blockId] to [targetVariant] while

@@ -407,7 +407,7 @@ String blocksToHtml(List<EditorBlock> blocks) {
             : '';
         final caption = block.caption;
         final captionTag = caption != null && caption.isNotEmpty
-            ? '<figcaption>${escapeHtml(caption).replaceAll('\n', '<br>')}</figcaption>'
+            ? '<figcaption>${renderInlineMarksHtml(caption, block.captionMarks)}</figcaption>'
             : '';
         parts.add('<figure>$imgTag$captionTag</figure>');
     }
@@ -1374,7 +1374,7 @@ ParseHtmlResult parseHtmlToBlocks(
   _FigureImage? figureImage;
   var figureImageSkipped = false;
   var inFigcaption = false;
-  var figcaptionBuffer = '';
+  var figcaptionRuns = <_StyledHtmlRun>[];
 
   void pushTextBlock(String text, [List<TextMark> marks = const <TextMark>[]]) {
     if (text.isEmpty) {
@@ -1402,6 +1402,7 @@ ParseHtmlResult parseHtmlToBlocks(
     String source,
     String alt, {
     String? caption,
+    List<TextMark> captionMarks = const <TextMark>[],
   }) {
     final blockIndex = allBlocks.length;
     final normalizedCaption = (caption != null && caption.isNotEmpty)
@@ -1412,6 +1413,9 @@ ParseHtmlResult parseHtmlToBlocks(
         'paste_${blockIndex + 1}',
         alt: alt,
         caption: normalizedCaption,
+        captionMarks: normalizedCaption != null
+            ? captionMarks
+            : const <TextMark>[],
       ),
     );
     pendingImages.add(
@@ -1512,10 +1516,9 @@ ParseHtmlResult parseHtmlToBlocks(
     if (!inFigure) {
       return;
     }
-    final caption = _normalizeHtmlInlineText(
-      figcaptionBuffer,
+    final normalizedCaption = _normalizeHtmlInlineRuns(
+      figcaptionRuns,
       preformatted: false,
-      singleLine: false,
     );
     final currentFigureImage = figureImage;
     if (currentFigureImage != null) {
@@ -1523,16 +1526,21 @@ ParseHtmlResult parseHtmlToBlocks(
         currentFigureImage.kind,
         currentFigureImage.source,
         currentFigureImage.alt,
-        caption: caption.isNotEmpty ? caption : null,
+        caption: normalizedCaption.text.isNotEmpty
+            ? normalizedCaption.text
+            : null,
+        captionMarks: normalizedCaption.text.isNotEmpty
+            ? normalizedCaption.marks
+            : const <TextMark>[],
       );
-    } else if (!figureImageSkipped && caption.isNotEmpty) {
-      pushTextBlock(caption);
+    } else if (!figureImageSkipped && normalizedCaption.text.isNotEmpty) {
+      pushTextBlock(normalizedCaption.text, normalizedCaption.marks);
     }
     inFigure = false;
     figureImage = null;
     figureImageSkipped = false;
     inFigcaption = false;
-    figcaptionBuffer = '';
+    figcaptionRuns = <_StyledHtmlRun>[];
   }
 
   void handleImageTag(Map<String, String> attrs) {
@@ -1629,7 +1637,9 @@ ParseHtmlResult parseHtmlToBlocks(
             ? decoded
             : decoded.replaceAll(_collapseHtmlSourceWsPattern, ' ');
         if (inFigcaption) {
-          figcaptionBuffer += chunk;
+          figcaptionRuns.add(
+            _StyledHtmlRun(text: chunk, styles: currentInlineStyles()),
+          );
         } else if (inFigure) {
           // Ignore raw whitespace between <img> and <figcaption> inside <figure>
         } else if (inTableCell) {
@@ -1678,7 +1688,9 @@ ParseHtmlResult parseHtmlToBlocks(
 
         if (tag == 'br') {
           if (inFigcaption) {
-            figcaptionBuffer += '\n';
+            figcaptionRuns.add(
+              _StyledHtmlRun(text: '\n', styles: currentInlineStyles()),
+            );
           } else if (inTableCell) {
             tableCellBuffer += ' ';
           } else if (activeHeadingLevel != null) {
@@ -1716,7 +1728,7 @@ ParseHtmlResult parseHtmlToBlocks(
           figureImage = null;
           figureImageSkipped = false;
           inFigcaption = false;
-          figcaptionBuffer = '';
+          figcaptionRuns = <_StyledHtmlRun>[];
           continue;
         }
 
@@ -1845,8 +1857,10 @@ ParseHtmlResult parseHtmlToBlocks(
             continue;
           }
           if (inFigcaption) {
-            if (figcaptionBuffer.trim().isNotEmpty) {
-              figcaptionBuffer += '\n';
+            if (figcaptionRuns.any((run) => run.text.trim().isNotEmpty)) {
+              figcaptionRuns.add(
+                _StyledHtmlRun(text: '\n', styles: currentInlineStyles()),
+              );
             }
             continue;
           }

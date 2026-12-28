@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
   DocumentValidationError,
+  applyImageCaptionEdit,
   applyTextBlockEdit,
   applyTextEditWithMarks,
   concatTextRuns,
   convertTextBlock,
   createEmptyDocument,
   createHeadingBlock,
+  createImageBlock,
   createTextBlock,
   deserializeDocument,
   getActiveTextStylesAtSelection,
@@ -14,12 +16,15 @@ import {
   normalizeTextMarks,
   pasteBlocksAtSelection,
   serializeDocument,
+  setImageCaptionStyle,
   setStyleInRange,
   setTextBlockStyle,
   sliceTextMarks,
   splitTextWithMarks,
+  toggleImageCaptionStyle,
   toggleStylesInRange,
   toggleTextBlockStyle,
+  type ImageBlock,
   type TextBlock,
 } from '../../src/core/index.js';
 
@@ -271,5 +276,53 @@ describe('d-editor-web inline text marks', () => {
         { start: 11, end: 16, styles: ['bold', 'italic'] },
       ],
     });
+  });
+
+  it('supports inline Bold/Italic/Underline/Strikethrough marks on image captions', () => {
+    let doc = insertBlock(
+      createEmptyDocument('doc_img_cap'),
+      createImageBlock(
+        'blk_img',
+        'https://cdn.example.com/a.png',
+        'Photo',
+        'Sunset over ridge',
+      ),
+    );
+
+    doc = toggleImageCaptionStyle(doc, 'blk_img', 'bold', 0, 6);
+    doc = toggleImageCaptionStyle(doc, 'blk_img', 'italic', 0, 6);
+    doc = setImageCaptionStyle(doc, 'blk_img', 'underline', true, 12, 17);
+    doc = toggleImageCaptionStyle(doc, 'blk_img', 'strikethrough', 12, 17);
+    expect((doc.blocks[0] as ImageBlock).captionMarks).toEqual([
+      { start: 0, end: 6, styles: ['bold', 'italic'] },
+      { start: 12, end: 17, styles: ['underline', 'strikethrough'] },
+    ]);
+
+    // Typing inside caption shifts marks and applies pending typing styles
+    doc = applyImageCaptionEdit(doc, 'blk_img', 'Sunset glow over ridge', {
+      caretAfter: 11,
+      activeStyles: ['bold'],
+    });
+    expect((doc.blocks[0] as ImageBlock).captionMarks).toEqual([
+      { start: 0, end: 6, styles: ['bold', 'italic'] },
+      { start: 6, end: 11, styles: ['bold'] },
+      { start: 17, end: 22, styles: ['underline', 'strikethrough'] },
+    ]);
+
+    // Clearing caption omits both caption and captionMarks in canonical JSON
+    doc = applyImageCaptionEdit(doc, 'blk_img', '');
+    expect(doc.blocks[0]).toEqual({
+      id: 'blk_img',
+      type: 'image',
+      src: 'https://cdn.example.com/a.png',
+      alt: 'Photo',
+    });
+
+    // Rejects captionMarks when caption is unset/empty
+    expect(() =>
+      createImageBlock('blk_bad', 'https://cdn.example.com/a.png', 'Alt', '', [
+        { start: 0, end: 1, styles: ['bold'] },
+      ]),
+    ).toThrow(DocumentValidationError);
   });
 });

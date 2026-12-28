@@ -1954,6 +1954,9 @@ void main() {
         await tester.tap(textInputFinder);
         await tester.pumpAndSettle();
 
+        final selectionMenuFinder = find.byKey(
+          const ValueKey<String>('d-editor-selection-menu-blk_txt'),
+        );
         final boldBtn = find.byKey(
           const ValueKey<String>('d-editor-format-bold-blk_txt'),
         );
@@ -1966,12 +1969,15 @@ void main() {
         final strikeBtn = find.byKey(
           const ValueKey<String>('d-editor-format-strikethrough-blk_txt'),
         );
-        expect(boldBtn, findsOneWidget);
-        expect(italicBtn, findsOneWidget);
-        expect(underlineBtn, findsOneWidget);
-        expect(strikeBtn, findsOneWidget);
+        // Collapsed caret: top-left block bar is shown, selection format menu is hidden
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-floating-menu-blk_txt')),
+          findsOneWidget,
+        );
+        expect(selectionMenuFinder, findsNothing);
+        expect(boldBtn, findsNothing);
 
-        // 3. Select "world" [6, 11) and toggle Bold + Underline + Strikethrough via toolbar buttons
+        // 3. Select "world" [6, 11): floating selection bar appears directly above selected text
         final textField = tester.widget<TextField>(textInputFinder);
         final richController =
             textField.controller! as DRichTextEditingController;
@@ -1980,6 +1986,17 @@ void main() {
           extentOffset: 11,
         );
         await tester.pumpAndSettle();
+
+        expect(selectionMenuFinder, findsOneWidget);
+        expect(boldBtn, findsOneWidget);
+        expect(italicBtn, findsOneWidget);
+        expect(underlineBtn, findsOneWidget);
+        expect(strikeBtn, findsOneWidget);
+        // Selection menu floats above the selected text
+        expect(
+          tester.getBottomLeft(selectionMenuFinder).dy,
+          lessThanOrEqualTo(tester.getTopLeft(textInputFinder).dy),
+        );
 
         await tester.tap(boldBtn);
         await tester.pumpAndSettle();
@@ -2077,10 +2094,18 @@ void main() {
           ]),
         );
 
-        // 7. Collapsed-caret pending typing style toggle (multi-char + toggle off)
+        // 7. Collapsing selection hides selection menu, restores block bar, and Cmd+I toggles typing style
         richController.selection = const TextSelection.collapsed(offset: 0);
         await tester.pumpAndSettle();
-        await tester.tap(italicBtn);
+        expect(selectionMenuFinder, findsNothing);
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-floating-menu-blk_txt')),
+          findsOneWidget,
+        );
+
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.meta);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyI);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.meta);
         await tester.pumpAndSettle();
 
         // Simulate typing "!" then "?" at index 0..2 while Italic stays on
@@ -2117,23 +2142,6 @@ void main() {
           ),
         );
 
-        richController.value = const TextEditingValue(
-          text: '!?Hello world',
-          selection: TextSelection.collapsed(offset: 2),
-        );
-        tester.widget<TextField>(textInputFinder).onChanged?.call('!?Hello world');
-        await tester.pumpAndSettle();
-        expect(
-          (latestDoc.blocks[1] as TextBlock).marks.first,
-          equals(
-            TextMark(
-              start: 0,
-              end: 2,
-              styles: const <InlineTextStyle>[InlineTextStyle.italic],
-            ),
-          ),
-        );
-
         // 8. Converting formatted Plain text to Heading strips inline marks
         await tester.tap(
           find.byKey(const ValueKey<String>('d-editor-type-blk_txt')),
@@ -2144,6 +2152,140 @@ void main() {
         expect(
           latestDoc.blocks[1],
           equals(HeadingBlock(id: 'blk_txt', level: 2, text: '!?Hello world')),
+        );
+      },
+    );
+
+    testWidgets(
+      'supports Bold/Italic/Underline/Strikethrough shortcuts on Image caption without showing a floating selection menu',
+      (tester) async {
+        final historyController = DEditorHistoryController();
+        addTearDown(historyController.dispose);
+
+        var latestDoc = insertBlock(
+          createEmptyDocument('doc_img_cap_fmt'),
+          createImageBlock(
+            'blk_img',
+            src: _testPngDataUri,
+            alt: 'Sunset',
+            caption: 'Morning light',
+          ),
+        );
+
+        await tester.pumpWidget(
+          _EditorTestHost(
+            initialDocument: latestDoc,
+            historyController: historyController,
+            onDocChanged: (next) => latestDoc = next,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Focus image block to reveal caption field
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_img')),
+        );
+        await tester.pumpAndSettle();
+
+        final captionFinder = find.byKey(
+          const ValueKey<String>('d-editor-image-caption-blk_img'),
+        );
+        expect(captionFinder, findsOneWidget);
+
+        await tester.tap(captionFinder);
+        await tester.pumpAndSettle();
+
+        final captionController =
+            tester.widget<TextField>(captionFinder).controller!
+                as DRichTextEditingController;
+
+        // Highlight "Morning" [0, 7): NO floating selection menu should appear for captions
+        captionController.selection = const TextSelection(
+          baseOffset: 0,
+          extentOffset: 7,
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-selection-menu-blk_img-caption')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-format-bold-blk_img-caption')),
+          findsNothing,
+        );
+
+        // Toggle Bold via Cmd+B, Italic via Cmd+I, Underline via Cmd+U, Strikethrough via Cmd+Shift+X
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.meta);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyB);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.meta);
+        await tester.pumpAndSettle();
+
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.meta);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyI);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.meta);
+        await tester.pumpAndSettle();
+
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.meta);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyU);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.meta);
+        await tester.pumpAndSettle();
+
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.meta);
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.shift);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyX);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.shift);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.meta);
+        await tester.pumpAndSettle();
+
+        expect(
+          (latestDoc.blocks.first as ImageBlock).captionMarks,
+          equals(<TextMark>[
+            TextMark(
+              start: 0,
+              end: 7,
+              styles: const <InlineTextStyle>[
+                InlineTextStyle.bold,
+                InlineTextStyle.italic,
+                InlineTextStyle.underline,
+                InlineTextStyle.strikethrough,
+              ],
+            ),
+          ]),
+        );
+
+        // Undo removes strikethrough cleanly
+        expect(historyController.undo(), isTrue);
+        await tester.pumpAndSettle();
+        expect(
+          (latestDoc.blocks.first as ImageBlock).captionMarks.first.styles,
+          equals(const <InlineTextStyle>[
+            InlineTextStyle.bold,
+            InlineTextStyle.italic,
+            InlineTextStyle.underline,
+          ]),
+        );
+
+        // Collapsed caret + Cmd+B applies bold to newly typed caption text
+        captionController.selection = const TextSelection.collapsed(offset: 13);
+        await tester.pumpAndSettle();
+
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.meta);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyB);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.meta);
+        await tester.pumpAndSettle();
+
+        await tester.enterText(captionFinder, 'Morning light!');
+        await tester.pumpAndSettle();
+        expect(
+          (latestDoc.blocks.first as ImageBlock).captionMarks.last,
+          equals(
+            TextMark(
+              start: 13,
+              end: 14,
+              styles: const <InlineTextStyle>[InlineTextStyle.bold],
+            ),
+          ),
         );
       },
     );

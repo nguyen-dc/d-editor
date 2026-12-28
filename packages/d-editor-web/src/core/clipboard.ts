@@ -307,7 +307,7 @@ export function blocksToHtml(blocks: readonly EditorBlock[]): string {
           : '';
         const captionTag =
           block.caption !== undefined && block.caption.length > 0
-            ? `<figcaption>${escapeHtml(block.caption).replace(/\n/g, '<br>')}</figcaption>`
+            ? `<figcaption>${renderInlineMarksHtml(block.caption, block.captionMarks)}</figcaption>`
             : '';
         return `<figure>${imgTag}${captionTag}</figure>`;
       }
@@ -1225,7 +1225,7 @@ export function parseHtmlToBlocks(
   } | null = null;
   let figureImageSkipped = false;
   let inFigcaption = false;
-  let figcaptionBuffer = '';
+  let figcaptionRuns: StyledHtmlRun[] = [];
 
   const pushTextBlock = (text: string, marks?: readonly TextMark[]): void => {
     if (text.length === 0) {
@@ -1251,6 +1251,7 @@ export function parseHtmlToBlocks(
     source: string,
     alt: string,
     caption?: string,
+    captionMarks?: readonly TextMark[],
   ): void => {
     const blockIndex = allBlocks.length;
     const normalizedCaption =
@@ -1261,6 +1262,7 @@ export function parseHtmlToBlocks(
         '',
         alt,
         normalizedCaption,
+        normalizedCaption !== undefined ? captionMarks : undefined,
       ),
     );
     pendingImages.push(
@@ -1344,22 +1346,23 @@ export function parseHtmlToBlocks(
     if (!inFigure) {
       return;
     }
-    const caption = normalizeHtmlInlineText(figcaptionBuffer, false, false);
+    const normalizedCaption = normalizeHtmlInlineRuns(figcaptionRuns, false);
     if (figureImage !== null) {
       pushPendingImageBlock(
         figureImage.kind,
         figureImage.source,
         figureImage.alt,
-        caption.length > 0 ? caption : undefined,
+        normalizedCaption.text.length > 0 ? normalizedCaption.text : undefined,
+        normalizedCaption.text.length > 0 ? normalizedCaption.marks : undefined,
       );
-    } else if (!figureImageSkipped && caption.length > 0) {
-      pushTextBlock(caption);
+    } else if (!figureImageSkipped && normalizedCaption.text.length > 0) {
+      pushTextBlock(normalizedCaption.text, normalizedCaption.marks);
     }
     inFigure = false;
     figureImage = null;
     figureImageSkipped = false;
     inFigcaption = false;
-    figcaptionBuffer = '';
+    figcaptionRuns = [];
   };
 
   const handleImageTag = (attrs: Record<string, string>): void => {
@@ -1440,7 +1443,7 @@ export function parseHtmlToBlocks(
       const chunk =
         preDepth > 0 ? decoded : decoded.replace(/[\r\n\t\f ]+/g, ' ');
       if (inFigcaption) {
-        figcaptionBuffer += chunk;
+        figcaptionRuns.push({ text: chunk, styles: currentInlineStyles() });
       } else if (inFigure) {
         // Ignore raw whitespace between <img> and <figcaption> inside <figure>
       } else if (inTableCell) {
@@ -1485,7 +1488,7 @@ export function parseHtmlToBlocks(
 
       if (tag === 'br') {
         if (inFigcaption) {
-          figcaptionBuffer += '\n';
+          figcaptionRuns.push({ text: '\n', styles: currentInlineStyles() });
         } else if (inTableCell) {
           tableCellBuffer += ' ';
         } else if (activeHeadingLevel !== null) {
@@ -1521,7 +1524,7 @@ export function parseHtmlToBlocks(
         figureImage = null;
         figureImageSkipped = false;
         inFigcaption = false;
-        figcaptionBuffer = '';
+        figcaptionRuns = [];
         continue;
       }
 
@@ -1646,8 +1649,8 @@ export function parseHtmlToBlocks(
           continue;
         }
         if (inFigcaption) {
-          if (figcaptionBuffer.trim().length > 0) {
-            figcaptionBuffer += '\n';
+          if (figcaptionRuns.some((run) => run.text.trim().length > 0)) {
+            figcaptionRuns.push({ text: '\n', styles: currentInlineStyles() });
           }
           continue;
         }

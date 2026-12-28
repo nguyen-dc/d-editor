@@ -11,6 +11,12 @@ export interface DomSelectionOffsets {
   readonly end: number;
 }
 
+export interface SelectionAnchorRect {
+  readonly centerX: number;
+  readonly top: number;
+  readonly containerWidth: number;
+}
+
 export interface InlineFormatShortcutEventLike {
   readonly key: string;
   readonly ctrlKey: boolean;
@@ -261,6 +267,76 @@ export function getDomSelectionOffsets(root: HTMLElement): DomSelectionOffsets {
     : measureOffsetToBoundary(root, range.endContainer, range.endOffset);
 
   return start <= end ? { start, end } : { start: end, end: start };
+}
+
+/**
+ * Computes the anchor coordinates for a floating formatting bar positioned
+ * centered directly above the top line of a non-collapsed DOM text selection,
+ * relative to `container`. Returns `null` when selection is collapsed or
+ * outside `root`.
+ */
+export function getDomSelectionAnchorRect(
+  root: HTMLElement,
+  container: HTMLElement,
+): SelectionAnchorRect | null {
+  if (typeof window === 'undefined') {
+    return null;
+  }
+  const selection = window.getSelection();
+  if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
+    return null;
+  }
+  const range = selection.getRangeAt(0);
+  if (
+    range.collapsed ||
+    !root.contains(range.startContainer) ||
+    !root.contains(range.endContainer)
+  ) {
+    return null;
+  }
+
+  const containerRect = container.getBoundingClientRect();
+  const rawRects = Array.from(range.getClientRects()).filter(
+    (rect) => rect.width > 0 || rect.height > 0,
+  );
+
+  if (rawRects.length === 0) {
+    const fallback = range.getBoundingClientRect();
+    if (fallback.width === 0 && fallback.height === 0) {
+      return null;
+    }
+    return {
+      centerX: (fallback.left + fallback.right) / 2 - containerRect.left,
+      top: fallback.top - containerRect.top,
+      containerWidth: containerRect.width,
+    };
+  }
+
+  let minTop = rawRects[0]!.top;
+  for (const rect of rawRects) {
+    if (rect.top < minTop) {
+      minTop = rect.top;
+    }
+  }
+
+  let minLeft = Number.POSITIVE_INFINITY;
+  let maxRight = Number.NEGATIVE_INFINITY;
+  for (const rect of rawRects) {
+    if (Math.abs(rect.top - minTop) <= 4) {
+      if (rect.left < minLeft) {
+        minLeft = rect.left;
+      }
+      if (rect.right > maxRight) {
+        maxRight = rect.right;
+      }
+    }
+  }
+
+  return {
+    centerX: (minLeft + maxRight) / 2 - containerRect.left,
+    top: minTop - containerRect.top,
+    containerWidth: containerRect.width,
+  };
 }
 
 function resolveDomPointForOffset(

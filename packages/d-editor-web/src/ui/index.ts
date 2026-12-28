@@ -38,6 +38,7 @@ export {
 } from './imageUpload.js';
 export {
   extractPlainTextFromEditable,
+  getDomSelectionAnchorRect,
   getDomSelectionOffsets,
   renderMarksToEditableHtml,
   renderReadOnlySegments,
@@ -46,4 +47,5 @@ export {
   setDomSelectionOffsets,
   type DomSelectionOffsets,
   type InlineFormatShortcutEventLike,
+  type SelectionAnchorRect,
 } from './richTextDom.js';

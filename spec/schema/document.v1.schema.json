@@ -149,6 +149,13 @@
         "caption": {
           "type": "string",
           "description": "Optional visible caption rendered beneath the image."
+        },
+        "captionMarks": {
+          "type": "array",
+          "description": "Optional normalized inline formatting ranges over caption (omitted in canonical JSON when empty or when caption is unset).",
+          "items": {
+            "$ref": "#/$defs/textMark"
+          }
         }
       }
     }

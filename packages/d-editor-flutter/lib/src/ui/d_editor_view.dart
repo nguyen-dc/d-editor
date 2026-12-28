@@ -255,8 +255,8 @@ class _DEditorViewState extends State<DEditorView> {
       <String, DRichTextEditingController>{};
   final Map<String, TextEditingController> _altControllers =
       <String, TextEditingController>{};
-  final Map<String, TextEditingController> _captionControllers =
-      <String, TextEditingController>{};
+  final Map<String, DRichTextEditingController> _captionControllers =
+      <String, DRichTextEditingController>{};
   final Map<String, FocusNode> _focusNodes = <String, FocusNode>{};
   final Map<String, VoidCallback> _focusListeners = <String, VoidCallback>{};
   final Map<String, FocusNode> _altFocusNodes = <String, FocusNode>{};
@@ -1122,13 +1122,15 @@ class _DEditorViewState extends State<DEditorView> {
     }
   }
 
-  void _syncRichController(String blockId, String text, List<TextMark> marks) {
-    final existing = _controllers[blockId];
+  void _syncRichControllerInMap(
+    Map<String, DRichTextEditingController> map,
+    String blockId,
+    String text,
+    List<TextMark> marks,
+  ) {
+    final existing = map[blockId];
     if (existing == null) {
-      _controllers[blockId] = DRichTextEditingController(
-        text: text,
-        marks: marks,
-      );
+      map[blockId] = DRichTextEditingController(text: text, marks: marks);
     } else {
       existing.setMarks(marks);
       if (existing.text != text) {
@@ -1153,7 +1155,8 @@ class _DEditorViewState extends State<DEditorView> {
 
       if (block is TextLikeBlock) {
         activeTextIds.add(block.id);
-        _syncRichController(
+        _syncRichControllerInMap(
+          _controllers,
           block.id,
           block.text,
           block is TextBlock ? block.marks : const <TextMark>[],
@@ -1162,7 +1165,12 @@ class _DEditorViewState extends State<DEditorView> {
         activeImageIds.add(block.id);
         _ensureImageFieldFocusNodes(block.id);
         _syncController(_altControllers, block.id, block.alt);
-        _syncController(_captionControllers, block.id, block.caption ?? '');
+        _syncRichControllerInMap(
+          _captionControllers,
+          block.id,
+          block.caption ?? '',
+          block.captionMarks,
+        );
       }
     }
 
@@ -1422,6 +1430,7 @@ class _DEditorViewState extends State<DEditorView> {
     String? src,
     String? alt,
     String? caption,
+    List<InlineTextStyle>? captionActiveStyles,
     bool fromUpload = false,
   }) {
     if (widget.onChanged == null) {
@@ -1437,13 +1446,30 @@ class _DEditorViewState extends State<DEditorView> {
     if (existing == null) {
       return;
     }
-    final nextDoc = updateImageBlock(
-      widget.document,
-      blockId,
-      src: src,
-      alt: alt,
-      caption: caption,
-    );
+    final isCaptionOnlyEdit =
+        !fromUpload && caption != null && src == null && alt == null;
+    final captionController = _captionControllers[blockId];
+    final nextCaptionCaret =
+        caption != null &&
+            captionController != null &&
+            captionController.selection.isValid
+        ? captionController.selection.baseOffset.clamp(0, caption.length)
+        : (caption?.length ?? 0);
+    final nextDoc = isCaptionOnlyEdit
+        ? applyImageCaptionEdit(
+            widget.document,
+            blockId,
+            caption,
+            caretAfter: nextCaptionCaret,
+            activeStyles: captionActiveStyles,
+          )
+        : updateImageBlock(
+            widget.document,
+            blockId,
+            src: src,
+            alt: alt,
+            caption: caption,
+          );
 
     if (fromUpload && _pastedUploadBlockIds.remove(blockId)) {
       final pasteKey = 'paste-upload:$blockId';
@@ -1478,12 +1504,8 @@ class _DEditorViewState extends State<DEditorView> {
       return;
     }
 
-    if (!fromUpload && caption != null && src == null && alt == null) {
+    if (isCaptionOnlyEdit) {
       final prevCaption = existing.caption ?? '';
-      final controller = _captionControllers[blockId];
-      final nextCaret = controller != null && controller.selection.isValid
-          ? controller.selection.baseOffset.clamp(0, caption.length)
-          : caption.length;
       _commitDocumentChange(
         nextDoc,
         coalesceKey: 'image-caption:$blockId',
@@ -1496,7 +1518,7 @@ class _DEditorViewState extends State<DEditorView> {
         selectionAfter: HistorySelection(
           blockId: blockId,
           field: HistorySelectionField.caption,
-          caretOffset: nextCaret,
+          caretOffset: nextCaptionCaret,
         ),
         hasSelectionAfter: true,
       );
@@ -1514,6 +1536,47 @@ class _DEditorViewState extends State<DEditorView> {
       selectionAfter: blockSel,
       hasSelectionAfter: true,
     );
+  }
+
+  void _handleToggleImageCaptionStyle(
+    String blockId,
+    InlineTextStyle style,
+    int selectionStart,
+    int selectionEnd,
+  ) {
+    if (widget.onChanged == null) {
+      return;
+    }
+    final nextDoc = toggleImageCaptionStyle(
+      widget.document,
+      blockId,
+      style,
+      selectionStart,
+      selectionEnd,
+    );
+    final sel = HistorySelection(
+      blockId: blockId,
+      field: HistorySelectionField.caption,
+      caretOffset: selectionEnd,
+    );
+    _commitDocumentChange(
+      nextDoc,
+      forceNewEntry: true,
+      selectionBefore: sel,
+      hasSelectionBefore: true,
+      selectionAfter: sel,
+      hasSelectionAfter: true,
+    );
+    final controller = _captionControllers[blockId];
+    if (controller != null) {
+      final len = controller.text.length;
+      final start = selectionStart.clamp(0, len);
+      final end = selectionEnd.clamp(start, len);
+      controller.selection = TextSelection(
+        baseOffset: start,
+        extentOffset: end,
+      );
+    }
   }
 
   void _stopAutoScroll() {
@@ -2657,14 +2720,17 @@ class _DEditorViewState extends State<DEditorView> {
               String? src,
               String? alt,
               String? caption,
+              List<InlineTextStyle>? captionActiveStyles,
               bool fromUpload = false,
             }) => _handleImageChanged(
               block.id,
               src: src,
               alt: alt,
               caption: caption,
+              captionActiveStyles: captionActiveStyles,
               fromUpload: fromUpload,
             ),
+        onToggleCaptionStyle: _handleToggleImageCaptionStyle,
         onCopy: () => unawaited(_handleCopyBlock(block.id)),
         onCut: () => unawaited(_handleCutBlock(block.id)),
         onDuplicate: () => _handleDuplicateBlock(block.id),
@@ -3685,6 +3751,7 @@ class _EditableTextBlockItemState extends State<_EditableTextBlockItem> {
   final ValueNotifier<List<InlineTextStyle>?> _pendingTypingStyles =
       ValueNotifier<List<InlineTextStyle>?>(null);
   bool _isMenuOpen = false;
+  double _textFieldMaxWidth = 0.0;
   late String _lastObservedText;
   late TextSelection _lastObservedSelection;
 
@@ -3862,6 +3929,67 @@ class _EditableTextBlockItemState extends State<_EditableTextBlockItem> {
     }
   }
 
+  Offset _computeSelectionAnchorOffset(
+    BuildContext context,
+    TextStyle baseStyle,
+    int start,
+    int end,
+  ) {
+    final text = widget.controller.text;
+    final clampedStart = start.clamp(0, text.length);
+    final clampedEnd = end.clamp(clampedStart, text.length);
+    final maxWidth = _textFieldMaxWidth > 0
+        ? _textFieldMaxWidth
+        : double.infinity;
+
+    final span = buildFormattedTextSpan(
+      text,
+      widget.controller.marks,
+      baseStyle: DefaultTextStyle.of(context).style.merge(baseStyle),
+    );
+    final painter = TextPainter(
+      text: span,
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+    )..layout(maxWidth: maxWidth);
+
+    final boxes = painter.getBoxesForSelection(
+      TextSelection(baseOffset: clampedStart, extentOffset: clampedEnd),
+    );
+    painter.dispose();
+
+    const barHalfWidth = 68.0;
+    if (boxes.isEmpty) {
+      return const Offset(barHalfWidth, -8.0);
+    }
+
+    var minTop = boxes.first.top;
+    for (final box in boxes) {
+      if (box.top < minTop) {
+        minTop = box.top;
+      }
+    }
+
+    var minLeft = double.infinity;
+    var maxRight = double.negativeInfinity;
+    for (final box in boxes) {
+      if ((box.top - minTop).abs() <= 4.0) {
+        if (box.left < minLeft) {
+          minLeft = box.left;
+        }
+        if (box.right > maxRight) {
+          maxRight = box.right;
+        }
+      }
+    }
+
+    var centerX = (minLeft + maxRight) / 2.0;
+    if (maxWidth.isFinite && maxWidth > barHalfWidth * 2) {
+      centerX = centerX.clamp(barHalfWidth, maxWidth - barHalfWidth);
+    }
+    return Offset(centerX, minTop - 8.0);
+  }
+
   @override
   Widget build(BuildContext context) {
     final variant = getTextBlockVariant(widget.block);
@@ -3871,177 +3999,240 @@ class _EditableTextBlockItemState extends State<_EditableTextBlockItem> {
     return OverlayPortal(
       controller: _overlayController,
       overlayChildBuilder: (overlayContext) {
-        return Positioned(
-          left: 0,
-          top: 0,
-          child: CompositedTransformFollower(
-            link: _layerLink,
-            showWhenUnlinked: false,
-            followerAnchor: Alignment.bottomLeft,
-            offset: const Offset(0, -10),
-            child: TapRegion(
-              groupId: _tapGroupId,
-              child: _EditorHistoryShortcuts(
-                enabled: widget.historyShortcutsEnabled,
-                onUndo: widget.onUndo,
-                onRedo: widget.onRedo,
-                child: _FloatingTextMenuBar(
-                  blockId: widget.block.id,
-                  variant: variant,
-                  label: meta.label,
-                  enabled: widget.enabled,
-                  controller: widget.controller,
-                  pendingTypingStyles: _pendingTypingStyles,
-                  onToggleStyle: isRichText ? _handleToggleStyle : null,
-                  onMenuOpenChanged: (isOpen) {
-                    _isMenuOpen = isOpen;
-                  },
-                  onVariantChanged: (nextVariant) {
-                    _isMenuOpen = false;
-                    widget.onVariantChanged(widget.block.id, nextVariant);
-                  },
-                  onCopy: widget.onCopy,
-                  onCut: widget.onCut,
-                  onDuplicate: widget.onDuplicate,
+        return ListenableBuilder(
+          listenable: widget.controller,
+          builder: (context, _) {
+            final selection = widget.controller.selection;
+            final textLen = widget.controller.text.length;
+            final rawStart = selection.isValid ? selection.start : 0;
+            final rawEnd = selection.isValid ? selection.end : 0;
+            final selStart = (rawStart < rawEnd ? rawStart : rawEnd).clamp(
+              0,
+              textLen,
+            );
+            final selEnd = (rawStart < rawEnd ? rawEnd : rawStart).clamp(
+              selStart,
+              textLen,
+            );
+            final showSelectionFormatBar =
+                isRichText && widget.enabled && selStart < selEnd;
+
+            if (showSelectionFormatBar) {
+              final anchorOffset = _computeSelectionAnchorOffset(
+                context,
+                meta.textStyle,
+                selStart,
+                selEnd,
+              );
+              final activeStyles = getActiveTextStylesAtSelection(
+                widget.controller.text,
+                widget.controller.marks,
+                selStart,
+                selEnd,
+              );
+              return Positioned(
+                left: 0,
+                top: 0,
+                child: CompositedTransformFollower(
+                  link: _layerLink,
+                  showWhenUnlinked: false,
+                  followerAnchor: Alignment.bottomCenter,
+                  offset: anchorOffset,
+                  child: TapRegion(
+                    groupId: _tapGroupId,
+                    child: _EditorHistoryShortcuts(
+                      enabled: widget.historyShortcutsEnabled,
+                      onUndo: widget.onUndo,
+                      onRedo: widget.onRedo,
+                      child: _FloatingSelectionFormatBar(
+                        blockId: widget.block.id,
+                        enabled: widget.enabled,
+                        activeStyles: activeStyles,
+                        onToggleStyle: _handleToggleStyle,
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            }
+
+            return Positioned(
+              left: 0,
+              top: 0,
+              child: CompositedTransformFollower(
+                link: _layerLink,
+                showWhenUnlinked: false,
+                followerAnchor: Alignment.bottomLeft,
+                offset: const Offset(0, -10),
+                child: TapRegion(
+                  groupId: _tapGroupId,
+                  child: _EditorHistoryShortcuts(
+                    enabled: widget.historyShortcutsEnabled,
+                    onUndo: widget.onUndo,
+                    onRedo: widget.onRedo,
+                    child: _FloatingTextMenuBar(
+                      blockId: widget.block.id,
+                      variant: variant,
+                      label: meta.label,
+                      enabled: widget.enabled,
+                      onMenuOpenChanged: (isOpen) {
+                        _isMenuOpen = isOpen;
+                      },
+                      onVariantChanged: (nextVariant) {
+                        _isMenuOpen = false;
+                        widget.onVariantChanged(widget.block.id, nextVariant);
+                      },
+                      onCopy: widget.onCopy,
+                      onCut: widget.onCut,
+                      onDuplicate: widget.onDuplicate,
+                    ),
+                  ),
                 ),
               ),
-            ),
-          ),
+            );
+          },
         );
       },
       child: CompositedTransformTarget(
         link: _layerLink,
-        child: TapRegion(
-          groupId: _tapGroupId,
-          onTapOutside: (_) {
-            if (!_isMenuOpen && widget.isFocused) {
-              widget.onDismissFocus();
-            }
-          },
-          child: Shortcuts(
-            shortcuts: <ShortcutActivator, Intent>{
-              const SingleActivator(LogicalKeyboardKey.keyD, meta: true):
-                  const _DuplicateBlockIntent(),
-              const SingleActivator(LogicalKeyboardKey.keyD, control: true):
-                  const _DuplicateBlockIntent(),
-              const SingleActivator(
-                LogicalKeyboardKey.keyV,
-                meta: true,
-                shift: true,
-              ): const _PastePlainTextIntent(),
-              const SingleActivator(
-                LogicalKeyboardKey.keyV,
-                control: true,
-                shift: true,
-              ): const _PastePlainTextIntent(),
-              if (isRichText) ...const <ShortcutActivator, Intent>{
-                SingleActivator(LogicalKeyboardKey.keyB, meta: true):
-                    _ToggleInlineStyleIntent(InlineTextStyle.bold),
-                SingleActivator(LogicalKeyboardKey.keyB, control: true):
-                    _ToggleInlineStyleIntent(InlineTextStyle.bold),
-                SingleActivator(LogicalKeyboardKey.keyI, meta: true):
-                    _ToggleInlineStyleIntent(InlineTextStyle.italic),
-                SingleActivator(LogicalKeyboardKey.keyI, control: true):
-                    _ToggleInlineStyleIntent(InlineTextStyle.italic),
-                SingleActivator(LogicalKeyboardKey.keyU, meta: true):
-                    _ToggleInlineStyleIntent(InlineTextStyle.underline),
-                SingleActivator(LogicalKeyboardKey.keyU, control: true):
-                    _ToggleInlineStyleIntent(InlineTextStyle.underline),
-                SingleActivator(
-                  LogicalKeyboardKey.keyX,
-                  meta: true,
-                  shift: true,
-                ): _ToggleInlineStyleIntent(
-                  InlineTextStyle.strikethrough,
-                ),
-                SingleActivator(
-                  LogicalKeyboardKey.keyX,
-                  control: true,
-                  shift: true,
-                ): _ToggleInlineStyleIntent(
-                  InlineTextStyle.strikethrough,
-                ),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            _textFieldMaxWidth = constraints.maxWidth;
+            return TapRegion(
+              groupId: _tapGroupId,
+              onTapOutside: (_) {
+                if (!_isMenuOpen && widget.isFocused) {
+                  widget.onDismissFocus();
+                }
               },
-            },
-            child: Actions(
-              actions: <Type, Action<Intent>>{
-                _DuplicateBlockIntent: CallbackAction<_DuplicateBlockIntent>(
-                  onInvoke: (_) {
-                    if (widget.enabled) {
-                      widget.onDuplicate();
-                    }
-                    return null;
+              child: Shortcuts(
+                shortcuts: <ShortcutActivator, Intent>{
+                  const SingleActivator(LogicalKeyboardKey.keyD, meta: true):
+                      const _DuplicateBlockIntent(),
+                  const SingleActivator(LogicalKeyboardKey.keyD, control: true):
+                      const _DuplicateBlockIntent(),
+                  const SingleActivator(
+                    LogicalKeyboardKey.keyV,
+                    meta: true,
+                    shift: true,
+                  ): const _PastePlainTextIntent(),
+                  const SingleActivator(
+                    LogicalKeyboardKey.keyV,
+                    control: true,
+                    shift: true,
+                  ): const _PastePlainTextIntent(),
+                  if (isRichText) ...const <ShortcutActivator, Intent>{
+                    SingleActivator(LogicalKeyboardKey.keyB, meta: true):
+                        _ToggleInlineStyleIntent(InlineTextStyle.bold),
+                    SingleActivator(LogicalKeyboardKey.keyB, control: true):
+                        _ToggleInlineStyleIntent(InlineTextStyle.bold),
+                    SingleActivator(LogicalKeyboardKey.keyI, meta: true):
+                        _ToggleInlineStyleIntent(InlineTextStyle.italic),
+                    SingleActivator(LogicalKeyboardKey.keyI, control: true):
+                        _ToggleInlineStyleIntent(InlineTextStyle.italic),
+                    SingleActivator(LogicalKeyboardKey.keyU, meta: true):
+                        _ToggleInlineStyleIntent(InlineTextStyle.underline),
+                    SingleActivator(LogicalKeyboardKey.keyU, control: true):
+                        _ToggleInlineStyleIntent(InlineTextStyle.underline),
+                    SingleActivator(
+                      LogicalKeyboardKey.keyX,
+                      meta: true,
+                      shift: true,
+                    ): _ToggleInlineStyleIntent(
+                      InlineTextStyle.strikethrough,
+                    ),
+                    SingleActivator(
+                      LogicalKeyboardKey.keyX,
+                      control: true,
+                      shift: true,
+                    ): _ToggleInlineStyleIntent(
+                      InlineTextStyle.strikethrough,
+                    ),
                   },
-                ),
-                _ToggleInlineStyleIntent:
-                    CallbackAction<_ToggleInlineStyleIntent>(
-                      onInvoke: (intent) {
-                        _handleToggleStyle(intent.style);
+                },
+                child: Actions(
+                  actions: <Type, Action<Intent>>{
+                    _DuplicateBlockIntent:
+                        CallbackAction<_DuplicateBlockIntent>(
+                          onInvoke: (_) {
+                            if (widget.enabled) {
+                              widget.onDuplicate();
+                            }
+                            return null;
+                          },
+                        ),
+                    _ToggleInlineStyleIntent:
+                        CallbackAction<_ToggleInlineStyleIntent>(
+                          onInvoke: (intent) {
+                            _handleToggleStyle(intent.style);
+                            return null;
+                          },
+                        ),
+                    _PastePlainTextIntent:
+                        CallbackAction<_PastePlainTextIntent>(
+                          onInvoke: (_) {
+                            _triggerPaste(plainTextOnly: true);
+                            return null;
+                          },
+                        ),
+                    PasteTextIntent: CallbackAction<PasteTextIntent>(
+                      onInvoke: (_) {
+                        _triggerPaste(plainTextOnly: false);
                         return null;
                       },
                     ),
-                _PastePlainTextIntent: CallbackAction<_PastePlainTextIntent>(
-                  onInvoke: (_) {
-                    _triggerPaste(plainTextOnly: true);
-                    return null;
+                    CopySelectionTextIntent:
+                        CallbackAction<CopySelectionTextIntent>(
+                          onInvoke: (intent) {
+                            _handleSelectionCopyOrCut(
+                              isCut: intent.collapseSelection,
+                            );
+                            return null;
+                          },
+                        ),
                   },
-                ),
-                PasteTextIntent: CallbackAction<PasteTextIntent>(
-                  onInvoke: (_) {
-                    _triggerPaste(plainTextOnly: false);
-                    return null;
-                  },
-                ),
-                CopySelectionTextIntent:
-                    CallbackAction<CopySelectionTextIntent>(
-                      onInvoke: (intent) {
-                        _handleSelectionCopyOrCut(
-                          isCut: intent.collapseSelection,
-                        );
-                        return null;
-                      },
+                  child: TextField(
+                    key: ValueKey<String>('d-editor-input-${widget.block.id}'),
+                    controller: widget.controller,
+                    focusNode: widget.focusNode,
+                    enabled: widget.enabled,
+                    keyboardType: TextInputType.text,
+                    textInputAction: TextInputAction.next,
+                    minLines: 1,
+                    maxLines: null,
+                    contentInsertionConfiguration: widget.enabled
+                        ? ContentInsertionConfiguration(
+                            allowedMimeTypes: const <String>[
+                              'image/png',
+                              'image/jpeg',
+                              'image/gif',
+                              'image/webp',
+                              'image/heic',
+                              'image/heif',
+                            ],
+                            onContentInserted: widget.onInsertKeyboardContent,
+                          )
+                        : null,
+                    style: meta.textStyle,
+                    decoration: InputDecoration(
+                      hintText: meta.placeholder,
+                      border: InputBorder.none,
+                      isDense: true,
+                      isCollapsed: true,
+                      contentPadding: EdgeInsets.zero,
                     ),
-              },
-              child: TextField(
-                key: ValueKey<String>('d-editor-input-${widget.block.id}'),
-                controller: widget.controller,
-                focusNode: widget.focusNode,
-                enabled: widget.enabled,
-                keyboardType: TextInputType.text,
-                textInputAction: TextInputAction.next,
-                minLines: 1,
-                maxLines: null,
-                contentInsertionConfiguration: widget.enabled
-                    ? ContentInsertionConfiguration(
-                        allowedMimeTypes: const <String>[
-                          'image/png',
-                          'image/jpeg',
-                          'image/gif',
-                          'image/webp',
-                          'image/heic',
-                          'image/heif',
-                        ],
-                        onContentInserted: widget.onInsertKeyboardContent,
-                      )
-                    : null,
-                style: meta.textStyle,
-                decoration: InputDecoration(
-                  hintText: meta.placeholder,
-                  border: InputBorder.none,
-                  isDense: true,
-                  isCollapsed: true,
-                  contentPadding: EdgeInsets.zero,
-                ),
-                onEditingComplete: () {},
-                onSubmitted: (_) => widget.onEnterPressed(),
-                onChanged: (nextText) => widget.onTextChanged(
-                  widget.block.id,
-                  nextText,
-                  activeStyles: _pendingTypingStyles.value,
+                    onEditingComplete: () {},
+                    onSubmitted: (_) => widget.onEnterPressed(),
+                    onChanged: (nextText) => widget.onTextChanged(
+                      widget.block.id,
+                      nextText,
+                      activeStyles: _pendingTypingStyles.value,
+                    ),
+                  ),
                 ),
               ),
-            ),
-          ),
+            );
+          },
         ),
       ),
     );
@@ -4068,6 +4259,7 @@ class _EditableImageBlockItem extends StatefulWidget {
     required this.onFocus,
     required this.onDismissFocus,
     required this.onImageChanged,
+    required this.onToggleCaptionStyle,
     required this.onCopy,
     required this.onCut,
     required this.onDuplicate,
@@ -4078,7 +4270,7 @@ class _EditableImageBlockItem extends StatefulWidget {
   final ImageBlock block;
   final TextEditingController altController;
   final FocusNode altFocusNode;
-  final TextEditingController captionController;
+  final DRichTextEditingController captionController;
   final FocusNode captionFocusNode;
   final FocusNode focusNode;
   final bool isFocused;
@@ -4096,9 +4288,17 @@ class _EditableImageBlockItem extends StatefulWidget {
     String? src,
     String? alt,
     String? caption,
+    List<InlineTextStyle>? captionActiveStyles,
     bool fromUpload,
   })
   onImageChanged;
+  final void Function(
+    String blockId,
+    InlineTextStyle style,
+    int selectionStart,
+    int selectionEnd,
+  )
+  onToggleCaptionStyle;
   final VoidCallback onCopy;
   final VoidCallback onCut;
   final VoidCallback onDuplicate;
@@ -4112,6 +4312,10 @@ class _EditableImageBlockItem extends StatefulWidget {
 class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
   final LayerLink _layerLink = LayerLink();
   final OverlayPortalController _overlayController = OverlayPortalController();
+  final ValueNotifier<List<InlineTextStyle>?> _pendingCaptionTypingStyles =
+      ValueNotifier<List<InlineTextStyle>?>(null);
+  late String _lastObservedCaptionText;
+  late TextSelection _lastObservedCaptionSelection;
 
   bool _isMenuOpen = false;
   int _uploadCounter = 0;
@@ -4129,12 +4333,17 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
   @override
   void initState() {
     super.initState();
+    _lastObservedCaptionText = widget.captionController.text;
+    _lastObservedCaptionSelection = widget.captionController.selection;
+    widget.captionController.addListener(_handleCaptionControllerChanged);
     _scheduleOverlaySync();
     _maybeStartPendingTask();
   }
 
   @override
   void dispose() {
+    widget.captionController.removeListener(_handleCaptionControllerChanged);
+    _pendingCaptionTypingStyles.dispose();
     final pendingTaskId = _activeTaskId;
     _activeTaskId = null;
     if (pendingTaskId != null) {
@@ -4145,11 +4354,78 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
     super.dispose();
   }
 
+  void _handleCaptionControllerChanged() {
+    final nextText = widget.captionController.text;
+    final nextSelection = widget.captionController.selection;
+    if (nextText == _lastObservedCaptionText &&
+        _lastObservedCaptionSelection.isValid &&
+        nextSelection.isValid &&
+        nextSelection != _lastObservedCaptionSelection) {
+      _pendingCaptionTypingStyles.value = null;
+    }
+    _lastObservedCaptionText = nextText;
+    _lastObservedCaptionSelection = nextSelection;
+  }
+
+  void _handleToggleCaptionStyle(InlineTextStyle style) {
+    if (!widget.enabled) {
+      return;
+    }
+    final caption = widget.block.caption ?? '';
+    final selection = widget.captionController.selection;
+    final captionLen = caption.length;
+
+    if (selection.isValid && !selection.isCollapsed) {
+      final rawStart = selection.start < selection.end
+          ? selection.start
+          : selection.end;
+      final rawEnd = selection.start < selection.end
+          ? selection.end
+          : selection.start;
+      final start = rawStart.clamp(0, captionLen);
+      final end = rawEnd.clamp(start, captionLen);
+      if (start < end) {
+        _pendingCaptionTypingStyles.value = null;
+        widget.onToggleCaptionStyle(widget.block.id, style, start, end);
+        widget.captionFocusNode.requestFocus();
+        return;
+      }
+    }
+
+    final caretPos = selection.isValid
+        ? selection.baseOffset.clamp(0, captionLen)
+        : captionLen;
+    final currentBase =
+        _pendingCaptionTypingStyles.value ??
+        getActiveTextStylesAtSelection(
+          caption,
+          widget.block.captionMarks,
+          caretPos,
+          caretPos,
+        );
+    final nextPending = currentBase.contains(style)
+        ? currentBase.where((item) => item != style).toList(growable: false)
+        : sortInlineTextStyles(<InlineTextStyle>[...currentBase, style]);
+    _pendingCaptionTypingStyles.value = nextPending;
+    widget.captionFocusNode.requestFocus();
+  }
+
   @override
   void didUpdateWidget(covariant _EditableImageBlockItem oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.isFocused != widget.isFocused) {
+      if (!widget.isFocused) {
+        _pendingCaptionTypingStyles.value = null;
+      }
       _scheduleOverlaySync();
+    }
+    if (!identical(oldWidget.captionController, widget.captionController)) {
+      oldWidget.captionController.removeListener(
+        _handleCaptionControllerChanged,
+      );
+      _lastObservedCaptionText = widget.captionController.text;
+      _lastObservedCaptionSelection = widget.captionController.selection;
+      widget.captionController.addListener(_handleCaptionControllerChanged);
     }
     if (oldWidget.pendingUploadTask?.id != widget.pendingUploadTask?.id) {
       _maybeStartPendingTask();
@@ -4603,46 +4879,134 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
                             ),
                           if (widget.isFocused) ...<Widget>[
                             const SizedBox(height: 6),
-                            TextField(
-                              key: ValueKey<String>(
-                                'd-editor-image-caption-${widget.block.id}',
+                            Shortcuts(
+                              shortcuts: const <ShortcutActivator, Intent>{
+                                SingleActivator(
+                                  LogicalKeyboardKey.keyB,
+                                  meta: true,
+                                ): _ToggleInlineStyleIntent(
+                                  InlineTextStyle.bold,
+                                ),
+                                SingleActivator(
+                                  LogicalKeyboardKey.keyB,
+                                  control: true,
+                                ): _ToggleInlineStyleIntent(
+                                  InlineTextStyle.bold,
+                                ),
+                                SingleActivator(
+                                  LogicalKeyboardKey.keyI,
+                                  meta: true,
+                                ): _ToggleInlineStyleIntent(
+                                  InlineTextStyle.italic,
+                                ),
+                                SingleActivator(
+                                  LogicalKeyboardKey.keyI,
+                                  control: true,
+                                ): _ToggleInlineStyleIntent(
+                                  InlineTextStyle.italic,
+                                ),
+                                SingleActivator(
+                                  LogicalKeyboardKey.keyU,
+                                  meta: true,
+                                ): _ToggleInlineStyleIntent(
+                                  InlineTextStyle.underline,
+                                ),
+                                SingleActivator(
+                                  LogicalKeyboardKey.keyU,
+                                  control: true,
+                                ): _ToggleInlineStyleIntent(
+                                  InlineTextStyle.underline,
+                                ),
+                                SingleActivator(
+                                  LogicalKeyboardKey.keyX,
+                                  meta: true,
+                                  shift: true,
+                                ): _ToggleInlineStyleIntent(
+                                  InlineTextStyle.strikethrough,
+                                ),
+                                SingleActivator(
+                                  LogicalKeyboardKey.keyX,
+                                  control: true,
+                                  shift: true,
+                                ): _ToggleInlineStyleIntent(
+                                  InlineTextStyle.strikethrough,
+                                ),
+                              },
+                              child: Actions(
+                                actions: <Type, Action<Intent>>{
+                                  _ToggleInlineStyleIntent:
+                                      CallbackAction<_ToggleInlineStyleIntent>(
+                                        onInvoke: (intent) {
+                                          _handleToggleCaptionStyle(
+                                            intent.style,
+                                          );
+                                          return null;
+                                        },
+                                      ),
+                                },
+                                child: TextField(
+                                  key: ValueKey<String>(
+                                    'd-editor-image-caption-${widget.block.id}',
+                                  ),
+                                  controller: widget.captionController,
+                                  focusNode: widget.captionFocusNode,
+                                  enabled: widget.enabled,
+                                  minLines: 1,
+                                  maxLines: null,
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    height: 1.45,
+                                    color: theme.colorScheme.onSurfaceVariant,
+                                  ),
+                                  decoration: const InputDecoration(
+                                    hintText: 'Add a caption…',
+                                    border: InputBorder.none,
+                                    isDense: true,
+                                    isCollapsed: true,
+                                    contentPadding: EdgeInsets.zero,
+                                  ),
+                                  onChanged: (nextCaption) =>
+                                      widget.onImageChanged(
+                                        caption: nextCaption,
+                                        captionActiveStyles:
+                                            _pendingCaptionTypingStyles.value,
+                                      ),
+                                ),
                               ),
-                              controller: widget.captionController,
-                              focusNode: widget.captionFocusNode,
-                              enabled: widget.enabled,
-                              minLines: 1,
-                              maxLines: null,
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                fontSize: 14,
-                                height: 1.45,
-                                color: theme.colorScheme.onSurfaceVariant,
-                              ),
-                              decoration: const InputDecoration(
-                                hintText: 'Add a caption…',
-                                border: InputBorder.none,
-                                isDense: true,
-                                isCollapsed: true,
-                                contentPadding: EdgeInsets.zero,
-                              ),
-                              onChanged: (nextCaption) =>
-                                  widget.onImageChanged(caption: nextCaption),
                             ),
                           ] else if (widget.block.caption != null &&
                               widget.block.caption!.isNotEmpty) ...<Widget>[
                             const SizedBox(height: 6),
-                            Text(
-                              widget.block.caption!,
-                              key: ValueKey<String>(
-                                'd-editor-image-caption-text-${widget.block.id}',
+                            if (widget.block.captionMarks.isEmpty)
+                              Text(
+                                widget.block.caption!,
+                                key: ValueKey<String>(
+                                  'd-editor-image-caption-text-${widget.block.id}',
+                                ),
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  height: 1.45,
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                ),
+                              )
+                            else
+                              Text.rich(
+                                buildFormattedTextSpan(
+                                  widget.block.caption!,
+                                  widget.block.captionMarks,
+                                  baseStyle: TextStyle(
+                                    fontSize: 14,
+                                    height: 1.45,
+                                    color: theme.colorScheme.onSurfaceVariant,
+                                  ),
+                                ),
+                                key: ValueKey<String>(
+                                  'd-editor-image-caption-text-${widget.block.id}',
+                                ),
+                                textAlign: TextAlign.center,
                               ),
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                fontSize: 14,
-                                height: 1.45,
-                                color: theme.colorScheme.onSurfaceVariant,
-                              ),
-                            ),
                           ],
                           if (_errorMessage != null) ...<Widget>[
                             const SizedBox(height: 8),
@@ -4797,56 +5161,125 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
   }
 }
 
+class _FloatingSelectionFormatBar extends StatelessWidget {
+  const _FloatingSelectionFormatBar({
+    required this.blockId,
+    required this.enabled,
+    required this.activeStyles,
+    required this.onToggleStyle,
+  });
+
+  final String blockId;
+  final bool enabled;
+  final List<InlineTextStyle> activeStyles;
+  final ValueChanged<InlineTextStyle> onToggleStyle;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+
+    return Focus(
+      canRequestFocus: false,
+      descendantsAreFocusable: false,
+      child: Material(
+        key: ValueKey<String>('d-editor-selection-menu-$blockId'),
+        elevation: 6,
+        color: theme.colorScheme.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(8),
+          side: BorderSide(color: theme.colorScheme.outlineVariant),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              _InlineFormatButton(
+                key: ValueKey<String>('d-editor-format-bold-$blockId'),
+                label: 'B',
+                semanticLabel: 'Bold',
+                tooltip: 'Bold (Cmd/Ctrl+B)',
+                isActive: activeStyles.contains(InlineTextStyle.bold),
+                enabled: enabled,
+                textStyle: const TextStyle(fontWeight: FontWeight.w700),
+                onPressed: () => onToggleStyle(InlineTextStyle.bold),
+              ),
+              const SizedBox(width: 2),
+              _InlineFormatButton(
+                key: ValueKey<String>('d-editor-format-italic-$blockId'),
+                label: 'I',
+                semanticLabel: 'Italic',
+                tooltip: 'Italic (Cmd/Ctrl+I)',
+                isActive: activeStyles.contains(InlineTextStyle.italic),
+                enabled: enabled,
+                textStyle: const TextStyle(
+                  fontStyle: FontStyle.italic,
+                  fontWeight: FontWeight.w600,
+                ),
+                onPressed: () => onToggleStyle(InlineTextStyle.italic),
+              ),
+              const SizedBox(width: 2),
+              _InlineFormatButton(
+                key: ValueKey<String>('d-editor-format-underline-$blockId'),
+                label: 'U',
+                semanticLabel: 'Underline',
+                tooltip: 'Underline (Cmd/Ctrl+U)',
+                isActive: activeStyles.contains(InlineTextStyle.underline),
+                enabled: enabled,
+                textStyle: const TextStyle(
+                  decoration: TextDecoration.underline,
+                  fontWeight: FontWeight.w600,
+                ),
+                onPressed: () => onToggleStyle(InlineTextStyle.underline),
+              ),
+              const SizedBox(width: 2),
+              _InlineFormatButton(
+                key: ValueKey<String>('d-editor-format-strikethrough-$blockId'),
+                label: 'S',
+                semanticLabel: 'Strikethrough',
+                tooltip: 'Strikethrough (Cmd/Ctrl+Shift+X)',
+                isActive: activeStyles.contains(InlineTextStyle.strikethrough),
+                enabled: enabled,
+                textStyle: const TextStyle(
+                  decoration: TextDecoration.lineThrough,
+                  fontWeight: FontWeight.w600,
+                ),
+                onPressed: () => onToggleStyle(InlineTextStyle.strikethrough),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _FloatingTextMenuBar extends StatelessWidget {
   const _FloatingTextMenuBar({
     required this.blockId,
     required this.variant,
     required this.label,
     required this.enabled,
-    required this.controller,
-    required this.pendingTypingStyles,
     required this.onMenuOpenChanged,
     required this.onVariantChanged,
     required this.onCopy,
     required this.onCut,
     required this.onDuplicate,
-    this.onToggleStyle,
   });
 
   final String blockId;
   final TextBlockVariant variant;
   final String label;
   final bool enabled;
-  final DRichTextEditingController controller;
-  final ValueNotifier<List<InlineTextStyle>?> pendingTypingStyles;
   final ValueChanged<bool> onMenuOpenChanged;
   final ValueChanged<TextBlockVariant> onVariantChanged;
-  final ValueChanged<InlineTextStyle>? onToggleStyle;
   final VoidCallback onCopy;
   final VoidCallback onCut;
   final VoidCallback onDuplicate;
 
-  List<InlineTextStyle> _resolveActiveStyles() {
-    final text = controller.text;
-    final selection = controller.selection;
-    final rawStart = selection.isValid ? selection.start : text.length;
-    final rawEnd = selection.isValid ? selection.end : text.length;
-    final start = (rawStart < rawEnd ? rawStart : rawEnd).clamp(0, text.length);
-    final end = (rawStart < rawEnd ? rawEnd : rawStart).clamp(
-      start,
-      text.length,
-    );
-    if (start == end && pendingTypingStyles.value != null) {
-      return pendingTypingStyles.value!;
-    }
-    return getActiveTextStylesAtSelection(text, controller.marks, start, end);
-  }
-
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final showFormatting =
-        variant == TextBlockVariant.text && onToggleStyle != null;
 
     return Material(
       key: ValueKey<String>('d-editor-floating-menu-$blockId'),
@@ -4894,104 +5327,6 @@ class _FloatingTextMenuBar extends StatelessWidget {
                 ),
               ),
             ),
-            if (showFormatting) ...<Widget>[
-              SizedBox(
-                height: 18,
-                child: VerticalDivider(
-                  width: 8,
-                  color: theme.colorScheme.outlineVariant,
-                ),
-              ),
-              Focus(
-                canRequestFocus: false,
-                descendantsAreFocusable: false,
-                child: ListenableBuilder(
-                  listenable: Listenable.merge(<Listenable>[
-                    controller,
-                    pendingTypingStyles,
-                  ]),
-                  builder: (context, _) {
-                    final activeStyles = _resolveActiveStyles();
-                    return Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        _InlineFormatButton(
-                          key: ValueKey<String>(
-                            'd-editor-format-bold-$blockId',
-                          ),
-                          label: 'B',
-                          semanticLabel: 'Bold',
-                          tooltip: 'Bold (Cmd/Ctrl+B)',
-                          isActive: activeStyles.contains(InlineTextStyle.bold),
-                          enabled: enabled,
-                          textStyle: const TextStyle(
-                            fontWeight: FontWeight.w700,
-                          ),
-                          onPressed: () => onToggleStyle!(InlineTextStyle.bold),
-                        ),
-                        const SizedBox(width: 2),
-                        _InlineFormatButton(
-                          key: ValueKey<String>(
-                            'd-editor-format-italic-$blockId',
-                          ),
-                          label: 'I',
-                          semanticLabel: 'Italic',
-                          tooltip: 'Italic (Cmd/Ctrl+I)',
-                          isActive: activeStyles.contains(
-                            InlineTextStyle.italic,
-                          ),
-                          enabled: enabled,
-                          textStyle: const TextStyle(
-                            fontStyle: FontStyle.italic,
-                            fontWeight: FontWeight.w600,
-                          ),
-                          onPressed: () =>
-                              onToggleStyle!(InlineTextStyle.italic),
-                        ),
-                        const SizedBox(width: 2),
-                        _InlineFormatButton(
-                          key: ValueKey<String>(
-                            'd-editor-format-underline-$blockId',
-                          ),
-                          label: 'U',
-                          semanticLabel: 'Underline',
-                          tooltip: 'Underline (Cmd/Ctrl+U)',
-                          isActive: activeStyles.contains(
-                            InlineTextStyle.underline,
-                          ),
-                          enabled: enabled,
-                          textStyle: const TextStyle(
-                            decoration: TextDecoration.underline,
-                            fontWeight: FontWeight.w600,
-                          ),
-                          onPressed: () =>
-                              onToggleStyle!(InlineTextStyle.underline),
-                        ),
-                        const SizedBox(width: 2),
-                        _InlineFormatButton(
-                          key: ValueKey<String>(
-                            'd-editor-format-strikethrough-$blockId',
-                          ),
-                          label: 'S',
-                          semanticLabel: 'Strikethrough',
-                          tooltip: 'Strikethrough (Cmd/Ctrl+Shift+X)',
-                          isActive: activeStyles.contains(
-                            InlineTextStyle.strikethrough,
-                          ),
-                          enabled: enabled,
-                          textStyle: const TextStyle(
-                            decoration: TextDecoration.lineThrough,
-                            fontWeight: FontWeight.w600,
-                          ),
-                          onPressed: () =>
-                              onToggleStyle!(InlineTextStyle.strikethrough),
-                        ),
-                      ],
-                    );
-                  },
-                ),
-              ),
-            ],
             SizedBox(
               height: 18,
               child: VerticalDivider(

@@ -84,6 +84,12 @@
       "allowDataUriImageUpload": false,
       "allowRemoteImageImport": false,
       "html": "<h2><strong>Bold Heading Stays Plain</strong></h2><p>Mix <strong>bold</strong>, <em>italic</em>, <u>under</u>, <s>struck</s>, and <span style=\"font-weight:700;font-style:italic;text-decoration:underline line-through;\">all four</span> plus <b style=\"font-weight:normal;\">unbolded</b>.</p>"
+    },
+    {
+      "name": "formatted-image-figcaption",
+      "allowDataUriImageUpload": true,
+      "allowRemoteImageImport": false,
+      "html": "<figure><img src=\"data:image/png;base64,iVBORw0KGgo=\" alt=\"Chart\"><figcaption><strong>Q4</strong> <em>revenue</em> summary</figcaption></figure>"
     }
   ]
 }

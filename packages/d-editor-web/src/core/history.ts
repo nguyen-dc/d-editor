@@ -171,7 +171,8 @@ function areBlocksEqual(a: EditorBlock, b: EditorBlock): boolean {
         b.type === 'image' &&
         a.src === b.src &&
         a.alt === b.alt &&
-        (a.caption ?? '') === (b.caption ?? '')
+        (a.caption ?? '') === (b.caption ?? '') &&
+        areTextMarksEqual(a.captionMarks, b.captionMarks)
       );
   }
 }

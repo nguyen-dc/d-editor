@@ -165,7 +165,7 @@ function renderReadOnlyBlock(
               wordBreak: 'break-word',
             }}
           >
-            {block.caption}
+            {renderReadOnlySegments(block.caption, block.captionMarks)}
           </figcaption>
         ) : null}
       </figure>

@@ -223,5 +223,70 @@ void main() {
         expect(find.byType(IconButton), findsNothing);
       },
     );
+
+    testWidgets(
+      'renders formatted image caption marks via Text.rich with zero editing controls',
+      (tester) async {
+        const pngDataUri =
+            'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+        final doc = insertBlock(
+          createEmptyDocument('doc_viewer_img_fmt'),
+          createImageBlock(
+            'blk_img_fmt',
+            src: pngDataUri,
+            alt: 'Photo',
+            caption: 'Bold Struck',
+            captionMarks: <TextMark>[
+              TextMark(
+                start: 0,
+                end: 4,
+                styles: const <InlineTextStyle>[InlineTextStyle.bold],
+              ),
+              TextMark(
+                start: 5,
+                end: 11,
+                styles: const <InlineTextStyle>[
+                  InlineTextStyle.underline,
+                  InlineTextStyle.strikethrough,
+                ],
+              ),
+            ],
+          ),
+        );
+
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: DEditorViewer(document: doc),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final captionWidget = tester.widget<Text>(
+          find.byKey(
+            const ValueKey<String>('d-editor-viewer-image-caption-blk_img_fmt'),
+          ),
+        );
+        final rootSpan = captionWidget.textSpan! as TextSpan;
+        final children = rootSpan.children!.cast<TextSpan>();
+
+        final boldSpan = children.firstWhere((s) => s.text == 'Bold');
+        expect(boldSpan.style?.fontWeight, equals(FontWeight.bold));
+
+        final struckSpan = children.firstWhere((s) => s.text == 'Struck');
+        expect(
+          struckSpan.style?.decoration,
+          equals(
+            TextDecoration.combine(<TextDecoration>[
+              TextDecoration.underline,
+              TextDecoration.lineThrough,
+            ]),
+          ),
+        );
+
+        expect(find.byType(TextField), findsNothing);
+        expect(find.byType(EditableText), findsNothing);
+      },
+    );
   });
 }

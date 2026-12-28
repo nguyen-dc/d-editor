@@ -141,12 +141,27 @@ class _ReadOnlyImageBlock extends StatelessWidget {
       children: <Widget>[
         imageWidget,
         const SizedBox(height: 6),
-        Text(
-          caption,
-          key: ValueKey<String>('d-editor-viewer-image-caption-${block.id}'),
-          textAlign: TextAlign.center,
-          style: TextStyle(fontSize: 14, height: 1.45, color: subtleColor),
-        ),
+        if (block.captionMarks.isEmpty)
+          Text(
+            caption,
+            key: ValueKey<String>('d-editor-viewer-image-caption-${block.id}'),
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 14, height: 1.45, color: subtleColor),
+          )
+        else
+          Text.rich(
+            buildFormattedTextSpan(
+              caption,
+              block.captionMarks,
+              baseStyle: TextStyle(
+                fontSize: 14,
+                height: 1.45,
+                color: subtleColor,
+              ),
+            ),
+            key: ValueKey<String>('d-editor-viewer-image-caption-${block.id}'),
+            textAlign: TextAlign.center,
+          ),
       ],
     );
   }
