@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.3](https://github.com/nguyen-dc/d-editor/compare/v0.1.2...v0.1.3) (2026-12-28)
+
+
+### Features
+
+* add document undo and redo history engine and ui controls ([62fec55](https://github.com/nguyen-dc/d-editor/commit/62fec55b5cacc6dde847498a8d5fe49c51e43eb3))
+* adding Enter/Delete/Backspace buttons behavior. ([6a05a97](https://github.com/nguyen-dc/d-editor/commit/6a05a97da4d59fe2e90e902ba985e06c26248537))
+
 ## [0.1.2](https://github.com/nguyen-dc/d-editor/compare/v0.1.1...v0.1.2) (2026-12-25)
 
 
