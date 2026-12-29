@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.5](https://github.com/nguyen-dc/d-editor/compare/v0.1.4...v0.1.5) (2026-12-29)
+
+
+### Features
+
+* add slash command combobox, keyboard navigation, and responsive padding support ([1fb12a5](https://github.com/nguyen-dc/d-editor/commit/1fb12a55afc6eb63ac6207451456d721f9135ce0))
+* add slash command combobox, keyboard navigation, and responsive… ([6f68a76](https://github.com/nguyen-dc/d-editor/commit/6f68a764d6524f924296133c9e1df9a3c6c5b4ec))
+
 ## [0.1.4](https://github.com/nguyen-dc/d-editor/compare/v0.1.3...v0.1.4) (2026-12-28)
 
 
