@@ -4,6 +4,7 @@ export type HistoryShortcutAction = 'undo' | 'redo' | null;
 
 export type HistoryCoalesceKind =
   | 'text'
+  | 'slash'
   | 'image-alt'
   | 'image-caption'
   | 'paste-upload';

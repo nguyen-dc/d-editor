@@ -16,11 +16,13 @@ import {
   insertBlocks,
   isImageBlock,
   isTextBlock,
+  mergeTextBlockWithPrevious,
   moveBlock,
   parseDocument,
   pasteBlocksAtSelection,
   removeBlock,
   serializeDocument,
+  splitTextBlock,
   updateImageBlock,
   updateTextBlockContent,
 } from '../../src/core/index.js';
@@ -336,5 +338,178 @@ describe('d-editor-web core document serialization and stack operations', () => 
     );
     expect(afterImg.document.blocks.map((b) => b.type)).toEqual(['image', 'text']);
     expect(afterImg.focusBlockId).toBe('blk_002');
+  });
+
+  it('splits headings and formatted plain text blocks at caret or selection range while preserving marks', () => {
+    // 1. Mid-heading split creates a trailing Plain text block while keeping heading level
+    let doc = insertBlock(
+      createEmptyDocument('doc_split'),
+      createHeadingBlock('blk_001', 2, 'Hello World'),
+    );
+    const headingSplit = splitTextBlock(doc, 'blk_001', 5);
+    expect(headingSplit.insertedBlockId).toBe('blk_002');
+    expect(headingSplit.document.blocks).toEqual([
+      { id: 'blk_001', type: 'heading', level: 2, text: 'Hello' },
+      { id: 'blk_002', type: 'text', text: ' World' },
+    ]);
+
+    // 2. Mid-word split inside formatted Plain text slices and shifts inline marks accurately
+    doc = insertBlock(
+      createEmptyDocument('doc_split_marks'),
+      createTextBlock('blk_001', 'Hello bold world', [
+        { start: 6, end: 10, styles: ['bold', 'italic'] },
+        { start: 11, end: 16, styles: ['underline'] },
+      ]),
+    );
+    const markSplit = splitTextBlock(doc, 'blk_001', 8);
+    expect(markSplit.insertedBlockId).toBe('blk_002');
+    expect(markSplit.document.blocks).toEqual([
+      {
+        id: 'blk_001',
+        type: 'text',
+        text: 'Hello bo',
+        marks: [{ start: 6, end: 8, styles: ['bold', 'italic'] }],
+      },
+      {
+        id: 'blk_002',
+        type: 'text',
+        text: 'ld world',
+        marks: [
+          { start: 0, end: 2, styles: ['bold', 'italic'] },
+          { start: 3, end: 8, styles: ['underline'] },
+        ],
+      },
+    ]);
+
+    // 3. Selection range split deletes the highlighted range and splits remaining text/marks
+    const rangeSplit = splitTextBlock(doc, 'blk_001', 5, 11);
+    expect(rangeSplit.document.blocks).toEqual([
+      { id: 'blk_001', type: 'text', text: 'Hello' },
+      {
+        id: 'blk_002',
+        type: 'text',
+        text: 'world',
+        marks: [{ start: 0, end: 5, styles: ['underline'] }],
+      },
+    ]);
+
+    // 4. Split at start (0) moves all text & marks into new Plain text block; split at end inserts empty block
+    const startSplit = splitTextBlock(doc, 'blk_001', 0);
+    expect(startSplit.document.blocks).toEqual([
+      { id: 'blk_001', type: 'text', text: '' },
+      {
+        id: 'blk_002',
+        type: 'text',
+        text: 'Hello bold world',
+        marks: [
+          { start: 6, end: 10, styles: ['bold', 'italic'] },
+          { start: 11, end: 16, styles: ['underline'] },
+        ],
+      },
+    ]);
+
+    const endSplit = splitTextBlock(doc, 'blk_001', 16);
+    expect(endSplit.document.blocks).toEqual([
+      doc.blocks[0],
+      { id: 'blk_002', type: 'text', text: '' },
+    ]);
+
+    // 5. Validation guards reject non-text and missing blocks
+    const imgDoc = insertBlock(
+      createEmptyDocument('doc_split_img'),
+      createImageBlock('blk_img', 'https://cdn.example.com/a.jpg', 'A'),
+    );
+    expect(() => splitTextBlock(imgDoc, 'blk_img', 0)).toThrow(
+      DocumentValidationError,
+    );
+    expect(() => splitTextBlock(imgDoc, 'blk_missing', 0)).toThrow(
+      DocumentValidationError,
+    );
+  });
+
+  it('merges a text-type block into its previous text-type block while preserving marks and caret seam', () => {
+    // 1. Plain text merged into Heading keeps Heading level and returns join caret offset
+    let doc = insertBlock(
+      createEmptyDocument('doc_merge_heading'),
+      createHeadingBlock('blk_001', 1, 'Hello'),
+    );
+    doc = insertBlock(doc, createTextBlock('blk_002', ' World'));
+    const headingMerge = mergeTextBlockWithPrevious(doc, 'blk_002');
+    expect(headingMerge.targetBlockId).toBe('blk_001');
+    expect(headingMerge.caretOffset).toBe(5);
+    expect(headingMerge.document.blocks).toEqual([
+      { id: 'blk_001', type: 'heading', level: 1, text: 'Hello World' },
+    ]);
+
+    // 2. Two formatted Plain text blocks merge and coalesce adjacent identical marks
+    let richDoc = insertBlock(
+      createEmptyDocument('doc_merge_marks'),
+      createTextBlock('blk_001', 'Alpha bo', [
+        { start: 6, end: 8, styles: ['bold'] },
+      ]),
+    );
+    richDoc = insertBlock(
+      richDoc,
+      createTextBlock('blk_002', 'ld omega', [
+        { start: 0, end: 2, styles: ['bold'] },
+        { start: 3, end: 8, styles: ['italic'] },
+      ]),
+    );
+    const richMerge = mergeTextBlockWithPrevious(richDoc, 'blk_002');
+    expect(richMerge.targetBlockId).toBe('blk_001');
+    expect(richMerge.caretOffset).toBe(8);
+    expect(richMerge.document.blocks).toEqual([
+      {
+        id: 'blk_001',
+        type: 'text',
+        text: 'Alpha bold omega',
+        marks: [
+          { start: 6, end: 10, styles: ['bold'] },
+          { start: 11, end: 16, styles: ['italic'] },
+        ],
+      },
+    ]);
+
+    // 3. Heading merged into Plain text preserves Plain text type and existing marks
+    let textHeadingDoc = insertBlock(
+      createEmptyDocument('doc_merge_text_heading'),
+      createTextBlock('blk_001', 'Intro ', [
+        { start: 0, end: 5, styles: ['underline'] },
+      ]),
+    );
+    textHeadingDoc = insertBlock(
+      textHeadingDoc,
+      createHeadingBlock('blk_002', 2, 'Title'),
+    );
+    const textHeadingMerge = mergeTextBlockWithPrevious(
+      textHeadingDoc,
+      'blk_002',
+    );
+    expect(textHeadingMerge.targetBlockId).toBe('blk_001');
+    expect(textHeadingMerge.caretOffset).toBe(6);
+    expect(textHeadingMerge.document.blocks).toEqual([
+      {
+        id: 'blk_001',
+        type: 'text',
+        text: 'Intro Title',
+        marks: [{ start: 0, end: 5, styles: ['underline'] }],
+      },
+    ]);
+
+    // 4. Rejects first block, non-text block, and block preceded by Image
+    expect(() => mergeTextBlockWithPrevious(doc, 'blk_001')).toThrow(
+      DocumentValidationError,
+    );
+    let imgDoc = insertBlock(
+      createEmptyDocument('doc_merge_img'),
+      createImageBlock('blk_img', 'https://cdn.example.com/a.jpg', 'A'),
+    );
+    imgDoc = insertBlock(imgDoc, createTextBlock('blk_txt', 'After image'));
+    expect(() => mergeTextBlockWithPrevious(imgDoc, 'blk_txt')).toThrow(
+      DocumentValidationError,
+    );
+    expect(() => mergeTextBlockWithPrevious(imgDoc, 'blk_img')).toThrow(
+      DocumentValidationError,
+    );
   });
 });

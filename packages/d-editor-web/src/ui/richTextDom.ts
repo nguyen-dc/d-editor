@@ -5,6 +5,10 @@ import {
   type InlineTextStyle,
   type TextMark,
 } from '../core/index.js';
+import {
+  isOffsetOnFirstLogicalLine,
+  isOffsetOnLastLogicalLine,
+} from './keyboardNavigation.js';
 
 export interface DomSelectionOffsets {
   readonly start: number;
@@ -429,6 +433,482 @@ export function setDomSelectionOffsets(
   range.setEnd(endPoint.node, endPoint.offset);
   selection.removeAllRanges();
   selection.addRange(range);
+}
+
+export interface CaretVisualState {
+  readonly isFirstLine: boolean;
+  readonly isLastLine: boolean;
+  readonly clientX: number | null;
+}
+
+interface SimpleRect {
+  readonly top: number;
+  readonly bottom: number;
+  readonly left: number;
+  readonly height: number;
+}
+
+function getComputedLineHeightPx(el: HTMLElement): number {
+  if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') {
+    return 24;
+  }
+  const style = window.getComputedStyle(el);
+  const parsedLine = Number.parseFloat(style.lineHeight);
+  if (Number.isFinite(parsedLine) && parsedLine > 0) {
+    return parsedLine;
+  }
+  const parsedFont = Number.parseFloat(style.fontSize);
+  if (Number.isFinite(parsedFont) && parsedFont > 0) {
+    return parsedFont * 1.4;
+  }
+  return 24;
+}
+
+function getRectFromCollapsedPoint(
+  node: Node,
+  offset: number,
+): SimpleRect | null {
+  if (typeof window === 'undefined') {
+    return null;
+  }
+  const range = window.document.createRange();
+  try {
+    range.setStart(node, offset);
+    range.setEnd(node, offset);
+  } catch {
+    return null;
+  }
+  const rects = range.getClientRects();
+  for (let i = 0; i < rects.length; i += 1) {
+    const r = rects[i]!;
+    if (r.height > 0) {
+      return { top: r.top, bottom: r.bottom, left: r.left, height: r.height };
+    }
+  }
+  const bound = range.getBoundingClientRect();
+  if (bound.height > 0) {
+    return {
+      top: bound.top,
+      bottom: bound.bottom,
+      left: bound.left,
+      height: bound.height,
+    };
+  }
+  return null;
+}
+
+function getCharRectInEditable(
+  root: HTMLElement,
+  charIndex: number,
+): { readonly top: number; readonly bottom: number; readonly left: number; readonly right: number; readonly height: number } | null {
+  if (typeof window === 'undefined') {
+    return null;
+  }
+  const startPt = resolveDomPointForOffset(root, charIndex);
+  const endPt = resolveDomPointForOffset(root, charIndex + 1);
+  const range = window.document.createRange();
+  try {
+    range.setStart(startPt.node, startPt.offset);
+    range.setEnd(endPt.node, endPt.offset);
+  } catch {
+    return null;
+  }
+  const rects = range.getClientRects();
+  for (let i = 0; i < rects.length; i += 1) {
+    const r = rects[i]!;
+    if (r.height > 0) {
+      return {
+        top: r.top,
+        bottom: r.bottom,
+        left: r.left,
+        right: r.right,
+        height: r.height,
+      };
+    }
+  }
+  const bound = range.getBoundingClientRect();
+  if (bound.height > 0) {
+    return {
+      top: bound.top,
+      bottom: bound.bottom,
+      left: bound.left,
+      right: bound.right,
+      height: bound.height,
+    };
+  }
+  return null;
+}
+
+function getEditableCaretRect(
+  root: HTMLElement,
+  text: string,
+  offset: number,
+  lineHeight: number,
+): SimpleRect | null {
+  const clamped = Math.max(0, Math.min(offset, text.length));
+  const rootRect = root.getBoundingClientRect();
+  if (rootRect.height <= 0 || rootRect.width <= 0) {
+    return null;
+  }
+
+  if (text.length === 0) {
+    return {
+      top: rootRect.top,
+      bottom: rootRect.top + lineHeight,
+      left: rootRect.left,
+      height: lineHeight,
+    };
+  }
+
+  if (clamped === text.length && text.endsWith('\n')) {
+    return {
+      top: rootRect.bottom - lineHeight,
+      bottom: rootRect.bottom,
+      left: rootRect.left,
+      height: lineHeight,
+    };
+  }
+
+  const pt = resolveDomPointForOffset(root, clamped);
+  const direct = getRectFromCollapsedPoint(pt.node, pt.offset);
+  if (direct !== null) {
+    return direct;
+  }
+
+  if (clamped < text.length && text[clamped] !== '\n') {
+    const nextChar = getCharRectInEditable(root, clamped);
+    if (nextChar !== null) {
+      return {
+        top: nextChar.top,
+        bottom: nextChar.bottom,
+        left: nextChar.left,
+        height: nextChar.height,
+      };
+    }
+  }
+
+  if (clamped > 0 && text[clamped - 1] !== '\n') {
+    const prevChar = getCharRectInEditable(root, clamped - 1);
+    if (prevChar !== null) {
+      return {
+        top: prevChar.top,
+        bottom: prevChar.bottom,
+        left: prevChar.right,
+        height: prevChar.height,
+      };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Determines whether the collapsed caret at `offset` inside a `contentEditable`
+ * element is on the first and/or last visual line (including soft-wrapped lines)
+ * and returns its horizontal viewport coordinate `clientX`.
+ */
+export function getEditableCaretVisualState(
+  root: HTMLElement,
+  text: string,
+  offset: number,
+): CaretVisualState {
+  const clamped = Math.max(0, Math.min(offset, text.length));
+  if (typeof window === 'undefined') {
+    return {
+      isFirstLine: isOffsetOnFirstLogicalLine(text, clamped),
+      isLastLine: isOffsetOnLastLogicalLine(text, clamped),
+      clientX: null,
+    };
+  }
+
+  const rootRect = root.getBoundingClientRect();
+  if (rootRect.height <= 0 || rootRect.width <= 0) {
+    return {
+      isFirstLine: isOffsetOnFirstLogicalLine(text, clamped),
+      isLastLine: isOffsetOnLastLogicalLine(text, clamped),
+      clientX: null,
+    };
+  }
+
+  if (text.length === 0) {
+    return {
+      isFirstLine: true,
+      isLastLine: true,
+      clientX: rootRect.left,
+    };
+  }
+
+  const lineHeight = getComputedLineHeightPx(root);
+  const caretRect = getEditableCaretRect(root, text, clamped, lineHeight);
+  const firstRect = getEditableCaretRect(root, text, 0, lineHeight);
+  const lastRect = getEditableCaretRect(root, text, text.length, lineHeight);
+
+  if (caretRect === null || firstRect === null || lastRect === null) {
+    return {
+      isFirstLine: isOffsetOnFirstLogicalLine(text, clamped),
+      isLastLine: isOffsetOnLastLogicalLine(text, clamped),
+      clientX: caretRect?.left ?? null,
+    };
+  }
+
+  const tolerance = Math.max(2, lineHeight * 0.5);
+  const isFirstLine = caretRect.top <= firstRect.top + tolerance;
+  const isLastLine =
+    text.endsWith('\n') && clamped < text.length
+      ? false
+      : caretRect.bottom >= lastRect.bottom - tolerance;
+
+  return {
+    isFirstLine,
+    isLastLine,
+    clientX: caretRect.left,
+  };
+}
+
+interface CaretPositionLike {
+  readonly offsetNode: Node;
+  readonly offset: number;
+}
+
+type DocumentWithCaretApis = Document & {
+  caretPositionFromPoint?: (x: number, y: number) => CaretPositionLike | null;
+  caretRangeFromPoint?: (x: number, y: number) => Range | null;
+};
+
+/**
+ * Resolves the character offset on the `'first'` or `'last'` visual line of a
+ * `contentEditable` element closest to `targetClientX`, falling back to `0` or
+ * `text.length` when layout or hit-test APIs are unavailable.
+ */
+export function resolveEditableOffsetAtVisualLine(
+  root: HTMLElement,
+  text: string,
+  edge: 'first' | 'last',
+  targetClientX: number | null,
+): number {
+  const fallback = edge === 'first' ? 0 : text.length;
+  if (text.length === 0 || targetClientX === null || typeof window === 'undefined') {
+    return fallback;
+  }
+
+  const rootRect = root.getBoundingClientRect();
+  if (rootRect.height <= 0 || rootRect.width <= 0) {
+    return fallback;
+  }
+
+  if (edge === 'last' && text.endsWith('\n')) {
+    return text.length;
+  }
+
+  const lineHeight = getComputedLineHeightPx(root);
+  const lineRect = getEditableCaretRect(root, text, fallback, lineHeight);
+  if (lineRect === null) {
+    return fallback;
+  }
+
+  const sampleX = Math.max(
+    rootRect.left + 1,
+    Math.min(targetClientX, rootRect.right - 1),
+  );
+  const sampleY = lineRect.top + lineRect.height / 2;
+
+  const doc = window.document as DocumentWithCaretApis;
+  let hitNode: Node | null = null;
+  let hitOffset = 0;
+
+  if (typeof doc.caretPositionFromPoint === 'function') {
+    const pos = doc.caretPositionFromPoint(sampleX, sampleY);
+    if (pos && root.contains(pos.offsetNode)) {
+      hitNode = pos.offsetNode;
+      hitOffset = pos.offset;
+    }
+  } else if (typeof doc.caretRangeFromPoint === 'function') {
+    const range = doc.caretRangeFromPoint(sampleX, sampleY);
+    if (range && root.contains(range.startContainer)) {
+      hitNode = range.startContainer;
+      hitOffset = range.startOffset;
+    }
+  }
+
+  if (hitNode === null) {
+    return fallback;
+  }
+
+  const resolved = Math.max(
+    0,
+    Math.min(measureOffsetToBoundary(root, hitNode, hitOffset), text.length),
+  );
+  const visual = getEditableCaretVisualState(root, text, resolved);
+  if (edge === 'first' ? visual.isFirstLine : visual.isLastLine) {
+    return resolved;
+  }
+  return fallback;
+}
+
+function withTextareaMirror<T>(
+  textarea: HTMLTextAreaElement,
+  callback: (mirror: HTMLDivElement, textNode: Text, lineHeight: number) => T,
+): T | null {
+  if (typeof window === 'undefined' || !window.document.body) {
+    return null;
+  }
+  const rect = textarea.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) {
+    return null;
+  }
+
+  const computed = window.getComputedStyle(textarea);
+  const lineHeight = getComputedLineHeightPx(textarea);
+  const mirror = window.document.createElement('div');
+  mirror.setAttribute('aria-hidden', 'true');
+  mirror.style.position = 'fixed';
+  mirror.style.left = `${rect.left}px`;
+  mirror.style.top = `${rect.top}px`;
+  mirror.style.width = `${rect.width}px`;
+  mirror.style.boxSizing = computed.boxSizing;
+  mirror.style.padding = computed.padding;
+  mirror.style.border = computed.border;
+  mirror.style.fontFamily = computed.fontFamily;
+  mirror.style.fontSize = computed.fontSize;
+  mirror.style.fontWeight = computed.fontWeight;
+  mirror.style.fontStyle = computed.fontStyle;
+  mirror.style.letterSpacing = computed.letterSpacing;
+  mirror.style.lineHeight = computed.lineHeight;
+  mirror.style.whiteSpace = 'pre-wrap';
+  mirror.style.wordBreak = computed.wordBreak;
+  mirror.style.overflowWrap = computed.overflowWrap;
+  mirror.style.visibility = 'hidden';
+  mirror.style.pointerEvents = 'none';
+  mirror.style.zIndex = '-1';
+
+  const text = textarea.value;
+  const textNode = window.document.createTextNode(text);
+  mirror.appendChild(textNode);
+  if (text.endsWith('\n')) {
+    const sentinel = window.document.createElement('br');
+    sentinel.setAttribute('data-d-editor-sentinel', 'true');
+    mirror.appendChild(sentinel);
+  }
+
+  window.document.body.appendChild(mirror);
+  try {
+    return callback(mirror, textNode, lineHeight);
+  } finally {
+    mirror.remove();
+  }
+}
+
+/**
+ * Determines whether the collapsed caret at `offset` inside a `<textarea>` is
+ * on the first and/or last visual line (accounting for soft wrapping) and
+ * returns its horizontal viewport coordinate `clientX`.
+ */
+export function getTextareaCaretVisualState(
+  textarea: HTMLTextAreaElement,
+  offset: number,
+): CaretVisualState {
+  const text = textarea.value;
+  const clamped = Math.max(0, Math.min(offset, text.length));
+  if (typeof window === 'undefined') {
+    return {
+      isFirstLine: isOffsetOnFirstLogicalLine(text, clamped),
+      isLastLine: isOffsetOnLastLogicalLine(text, clamped),
+      clientX: null,
+    };
+  }
+
+  const rect = textarea.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) {
+    return {
+      isFirstLine: isOffsetOnFirstLogicalLine(text, clamped),
+      isLastLine: isOffsetOnLastLogicalLine(text, clamped),
+      clientX: null,
+    };
+  }
+
+  if (text.length === 0) {
+    return {
+      isFirstLine: true,
+      isLastLine: true,
+      clientX: rect.left,
+    };
+  }
+
+  const measured = withTextareaMirror(textarea, (mirror) =>
+    getEditableCaretVisualState(mirror, text, clamped),
+  );
+  if (measured !== null) {
+    return measured;
+  }
+
+  return {
+    isFirstLine: isOffsetOnFirstLogicalLine(text, clamped),
+    isLastLine: isOffsetOnLastLogicalLine(text, clamped),
+    clientX: null,
+  };
+}
+
+/**
+ * Resolves the character offset on the `'first'` or `'last'` visual line of a
+ * `<textarea>` closest to `targetClientX`.
+ */
+export function resolveTextareaOffsetAtVisualLine(
+  textarea: HTMLTextAreaElement,
+  edge: 'first' | 'last',
+  targetClientX: number | null,
+): number {
+  const text = textarea.value;
+  const fallback = edge === 'first' ? 0 : text.length;
+  if (text.length === 0 || targetClientX === null || typeof window === 'undefined') {
+    return fallback;
+  }
+
+  if (edge === 'last' && text.endsWith('\n')) {
+    return text.length;
+  }
+
+  const measured = withTextareaMirror(textarea, (mirror, textNode, lineHeight) => {
+    const targetRect = getEditableCaretRect(mirror, text, fallback, lineHeight);
+    if (targetRect === null) {
+      return fallback;
+    }
+    const tolerance = Math.max(2, lineHeight * 0.5);
+    let bestOffset = fallback;
+    let bestDistance = Number.POSITIVE_INFINITY;
+
+    const range = window.document.createRange();
+    for (let i = 0; i <= text.length; i += 1) {
+      try {
+        range.setStart(textNode, i);
+        range.setEnd(textNode, i);
+      } catch {
+        continue;
+      }
+      const rects = range.getClientRects();
+      const caretRect =
+        rects.length > 0 && rects[0]!.height > 0
+          ? rects[0]!
+          : range.getBoundingClientRect();
+      if (caretRect.height <= 0) {
+        continue;
+      }
+      const onTargetLine =
+        edge === 'first'
+          ? caretRect.top <= targetRect.top + tolerance
+          : caretRect.bottom >= targetRect.bottom - tolerance;
+      if (!onTargetLine) {
+        continue;
+      }
+      const distance = Math.abs(caretRect.left - targetClientX);
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        bestOffset = i;
+      }
+    }
+    return bestOffset;
+  });
+
+  return measured ?? fallback;
 }
 
 /**

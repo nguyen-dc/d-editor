@@ -5,7 +5,7 @@ import {
   parseDocument,
   type DocumentEnvelopeV1,
 } from '../src/core/index.js';
-import { DEditorViewer } from '../src/ui/index.js';
+import { DEditorViewer, type DEditorPadding } from '../src/ui/index.js';
 import { JsonInspector } from './shared/JsonInspector.js';
 import { marksForSubstrings } from './shared/markHelpers.js';
 import { SAMPLE_LANDSCAPE_SVG_DATA_URI } from './shared/mockMedia.js';
@@ -116,11 +116,34 @@ const FALLBACK_IMAGES_DOC: DocumentEnvelopeV1 = parseDocument({
   ],
 });
 
+type ViewerPaddingPreset = 'default' | 'none' | 'fixed' | 'custom-responsive';
+
+function resolveViewerPadding(
+  preset: ViewerPaddingPreset,
+): DEditorPadding | undefined {
+  switch (preset) {
+    case 'default':
+      return undefined;
+    case 'none':
+      return 0;
+    case 'fixed':
+      return { block: 20, inline: 28 };
+    case 'custom-responsive':
+      return {
+        compact: { block: 12, inline: 8 },
+        medium: { block: 20, inline: 24 },
+        wide: { block: 32, inline: 56 },
+        extraWide: { block: 48, inline: 112 },
+      };
+  }
+}
+
 interface DEditorViewerStoryArgs {
   readonly document: DocumentEnvelopeV1;
   readonly storyTitle: string;
   readonly storyDescription: string;
   readonly emptyMessage: string;
+  readonly paddingPreset: ViewerPaddingPreset;
   readonly className: string;
   readonly showDomAudit: boolean;
 }
@@ -155,6 +178,16 @@ function DEditorViewerShowcase(args: DEditorViewerStoryArgs): ReactElement {
     setAudit({ interactiveControls, semanticHeadings, paragraphs, figures });
   }, [args.document, args.emptyMessage, args.className]);
 
+  const resolvedPadding = resolveViewerPadding(args.paddingPreset);
+  const paddingSnippetLine =
+    args.paddingPreset === 'none'
+      ? '\n      padding={0}'
+      : args.paddingPreset === 'fixed'
+        ? '\n      padding={{ block: 20, inline: 28 }}'
+        : args.paddingPreset === 'custom-responsive'
+          ? '\n      padding={{ compact: { block: 12, inline: 8 }, medium: { block: 20, inline: 24 }, wide: { block: 32, inline: 56 }, extraWide: { block: 48, inline: 112 } }}'
+          : '';
+
   const codeSnippet = `import { deserializeDocument } from '@nguyendc/d-editor/core';
 import { DEditorViewer } from '@nguyendc/d-editor/ui';
 
@@ -163,7 +196,7 @@ export default async function PublishedPost({ rawJson }: { rawJson: string }) {
 
   return (
     <DEditorViewer
-      document={doc}${args.emptyMessage ? `\n      emptyMessage=${JSON.stringify(args.emptyMessage)}` : ''}${args.className ? `\n      className=${JSON.stringify(args.className)}` : ''}
+      document={doc}${paddingSnippetLine}${args.emptyMessage ? `\n      emptyMessage=${JSON.stringify(args.emptyMessage)}` : ''}${args.className ? `\n      className=${JSON.stringify(args.className)}` : ''}
     />
   );
 }`;
@@ -174,7 +207,8 @@ export default async function PublishedPost({ rawJson }: { rawJson: string }) {
   background: #fffdf9;
   border: 1px solid #e7dfd1;
   border-radius: 14px;
-  padding: 32px 36px;
+  --d-editor-padding-block: 32px;
+  --d-editor-padding-inline: 36px;
   line-height: 1.7;
 }`;
 
@@ -219,7 +253,6 @@ export default async function PublishedPost({ rawJson }: { rawJson: string }) {
               args.className
                 ? undefined
                 : {
-                    padding: '20px 24px',
                     borderRadius: '10px',
                     border: `1px solid ${STORY_COLORS.border}`,
                     backgroundColor: '#ffffff',
@@ -228,6 +261,7 @@ export default async function PublishedPost({ rawJson }: { rawJson: string }) {
           >
             <DEditorViewer
               document={args.document}
+              {...(resolvedPadding !== undefined ? { padding: resolvedPadding } : {})}
               {...(args.emptyMessage.length > 0 ? { emptyMessage: args.emptyMessage } : {})}
               {...(args.className.length > 0 ? { className: args.className } : {})}
             />
@@ -285,6 +319,12 @@ const meta: Meta<typeof DEditorViewerShowcase> = {
       control: 'text',
       description: 'Optional fallback text rendered when document.blocks is empty',
     },
+    paddingPreset: {
+      control: 'select',
+      options: ['default', 'none', 'fixed', 'custom-responsive'],
+      description:
+        'padding — container-width responsive outer padding preset (default: compact <640px, medium 640px, wide 960px, extraWide 1300px)',
+    },
     className: {
       control: 'select',
       options: ['', 'd-editorial-viewer', 'd-modern-viewer'],
@@ -301,6 +341,7 @@ const meta: Meta<typeof DEditorViewerShowcase> = {
     storyDescription:
       'Renders completed d-editor documents as clean, accessible semantic HTML with zero editing controls.',
     emptyMessage: 'Nothing published yet.',
+    paddingPreset: 'default',
     className: '',
     showDomAudit: true,
   },

@@ -54,7 +54,7 @@ export const TEXT_BLOCK_VARIANT_META: Readonly<Record<TextBlockVariant, TextBloc
       variant: 'text',
       label: 'Plain text',
       shortLabel: 'Text',
-      placeholder: 'Write plain text…',
+      placeholder: 'Press / or plain text',
       typographyStyle: {
         fontSize: '1rem',
         fontWeight: 400,

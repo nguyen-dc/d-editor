@@ -1236,6 +1236,140 @@ export function setImageCaptionStyle(
   );
 }
 
+export interface SplitTextBlockResult {
+  readonly document: DocumentEnvelopeV1;
+  readonly insertedBlockId: string;
+}
+
+export function splitTextBlock(
+  doc: DocumentEnvelopeV1,
+  blockId: string,
+  selectionStart: number,
+  selectionEnd: number = selectionStart,
+): SplitTextBlockResult {
+  const validatedDoc = parseDocument(doc);
+  const targetIndex = validatedDoc.blocks.findIndex((item) => item.id === blockId);
+  if (targetIndex === -1) {
+    throw new DocumentValidationError(`Block "${blockId}" not found.`);
+  }
+  const existing = validatedDoc.blocks[targetIndex]!;
+  if (!isTextBlock(existing)) {
+    throw new DocumentValidationError(`Block "${blockId}" is not a text-type block.`);
+  }
+  if (!Number.isInteger(selectionStart) || !Number.isInteger(selectionEnd)) {
+    throw new DocumentValidationError('Split selection offsets must be integers.');
+  }
+
+  const textLen = existing.text.length;
+  const rawStart = Math.min(selectionStart, selectionEnd);
+  const rawEnd = Math.max(selectionStart, selectionEnd);
+  const start = Math.max(0, Math.min(rawStart, textLen));
+  const end = Math.max(start, Math.min(rawEnd, textLen));
+
+  const beforeText = existing.text.slice(0, start);
+  const afterText = existing.text.slice(end);
+  const existingMarks = existing.type === 'text' ? existing.marks : undefined;
+  const beforeMarks =
+    existingMarks !== undefined
+      ? sliceTextMarks(existingMarks, 0, start)
+      : undefined;
+  const afterMarks =
+    existingMarks !== undefined
+      ? sliceTextMarks(existingMarks, end, textLen)
+      : undefined;
+
+  const updatedBlock: TextLikeBlock =
+    existing.type === 'text'
+      ? createTextBlock(existing.id, beforeText, beforeMarks)
+      : createHeadingBlock(existing.id, existing.level, beforeText);
+
+  const insertedBlockId = generateNextBlockId(validatedDoc);
+  const insertedBlock = createTextBlock(insertedBlockId, afterText, afterMarks);
+
+  const nextBlocks = [
+    ...validatedDoc.blocks.slice(0, targetIndex),
+    updatedBlock,
+    insertedBlock,
+    ...validatedDoc.blocks.slice(targetIndex + 1),
+  ];
+
+  return Object.freeze({
+    document: Object.freeze({
+      schemaVersion: validatedDoc.schemaVersion,
+      id: validatedDoc.id,
+      blocks: Object.freeze(nextBlocks),
+    }),
+    insertedBlockId,
+  });
+}
+
+export interface MergeTextBlockResult {
+  readonly document: DocumentEnvelopeV1;
+  readonly targetBlockId: string;
+  readonly caretOffset: number;
+}
+
+export function mergeTextBlockWithPrevious(
+  doc: DocumentEnvelopeV1,
+  blockId: string,
+): MergeTextBlockResult {
+  const validatedDoc = parseDocument(doc);
+  const targetIndex = validatedDoc.blocks.findIndex((item) => item.id === blockId);
+  if (targetIndex === -1) {
+    throw new DocumentValidationError(`Block "${blockId}" not found.`);
+  }
+  const existing = validatedDoc.blocks[targetIndex]!;
+  if (!isTextBlock(existing)) {
+    throw new DocumentValidationError(`Block "${blockId}" is not a text-type block.`);
+  }
+  if (targetIndex === 0) {
+    throw new DocumentValidationError(
+      `Block "${blockId}" has no previous block to merge with.`,
+    );
+  }
+  const previous = validatedDoc.blocks[targetIndex - 1]!;
+  if (!isTextBlock(previous)) {
+    throw new DocumentValidationError(
+      `Previous block "${previous.id}" is not a text-type block.`,
+    );
+  }
+
+  const caretOffset = previous.text.length;
+  let mergedBlock: TextLikeBlock;
+  if (previous.type === 'text') {
+    const merged = concatTextRuns([
+      { text: previous.text, marks: previous.marks },
+      {
+        text: existing.text,
+        marks: existing.type === 'text' ? existing.marks : undefined,
+      },
+    ]);
+    mergedBlock = createTextBlock(previous.id, merged.text, merged.marks);
+  } else {
+    mergedBlock = createHeadingBlock(
+      previous.id,
+      previous.level,
+      `${previous.text}${existing.text}`,
+    );
+  }
+
+  const nextBlocks = [
+    ...validatedDoc.blocks.slice(0, targetIndex - 1),
+    mergedBlock,
+    ...validatedDoc.blocks.slice(targetIndex + 1),
+  ];
+
+  return Object.freeze({
+    document: Object.freeze({
+      schemaVersion: validatedDoc.schemaVersion,
+      id: validatedDoc.id,
+      blocks: Object.freeze(nextBlocks),
+    }),
+    targetBlockId: previous.id,
+    caretOffset,
+  });
+}
+
 export function convertTextBlock(
   doc: DocumentEnvelopeV1,
   blockId: string,

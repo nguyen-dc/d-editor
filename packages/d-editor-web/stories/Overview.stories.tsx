@@ -101,7 +101,7 @@ export function PostEditor() {
 
   return (
     <div>
-      <DEditor document={doc} onChange={setDoc} />
+      <DEditor document={doc} onChange={setDoc} autoCreateFirstBlock />
       <button type="button" onClick={handleSave}>Save</button>
     </div>
   );
@@ -294,6 +294,7 @@ function OverviewWorkbench(): ReactElement {
         <SurfaceCard
           title="3. Live Interactive Workbench (DEditor)"
           subtitle="Try hovering the left edge for the 6-dot handle, selecting text to format, inserting blocks between items, or pasting Markdown."
+          padding="0"
           actions={
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
               {pasteFeedback ? <Badge tone="accent">{pasteFeedback}</Badge> : null}
@@ -340,7 +341,6 @@ function OverviewWorkbench(): ReactElement {
                 content: (
                   <div
                     style={{
-                      padding: '16px',
                       borderRadius: '10px',
                       border: `1px solid ${STORY_COLORS.border}`,
                       backgroundColor: STORY_COLORS.pageBg,
@@ -386,6 +386,18 @@ function OverviewWorkbench(): ReactElement {
                 </tr>
               </thead>
               <tbody>
+                <tr>
+                  <td>Insert component via slash combobox</td>
+                  <td>
+                    Type <kbd className="d-story-kbd">/</kbd> in any empty Plain text or Heading block, filter, then{' '}
+                    <kbd className="d-story-kbd">↑</kbd>/<kbd className="d-story-kbd">↓</kbd> +{' '}
+                    <kbd className="d-story-kbd">Enter</kbd> or <kbd className="d-story-kbd">Tab</kbd>
+                  </td>
+                </tr>
+                <tr>
+                  <td>Insert Plain text at top / between / bottom</td>
+                  <td>Click the inline <strong>+ Insert</strong> button</td>
+                </tr>
                 <tr>
                   <td>Open block menu / Drag to reorder</td>
                   <td>Click or drag the left <strong>6-dot handle</strong></td>

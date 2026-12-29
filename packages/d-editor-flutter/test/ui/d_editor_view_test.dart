@@ -13,6 +13,7 @@ const String _testPngDataUri = 'data:image/png;base64,$_testPngBase64';
 class _EditorTestHost extends StatefulWidget {
   const _EditorTestHost({
     required this.initialDocument,
+    this.autoCreateFirstBlock = false,
     this.imageConfig,
     this.clipboardConfig,
     this.historyConfig,
@@ -24,6 +25,7 @@ class _EditorTestHost extends StatefulWidget {
   });
 
   final DocumentEnvelopeV1 initialDocument;
+  final bool autoCreateFirstBlock;
   final DEditorImageConfig? imageConfig;
   final DEditorClipboardConfig? clipboardConfig;
   final DEditorHistoryConfig? historyConfig;
@@ -71,6 +73,7 @@ class _EditorTestHostState extends State<_EditorTestHost> {
               const SizedBox(height: 56),
               DEditorView(
                 document: _doc,
+                autoCreateFirstBlock: widget.autoCreateFirstBlock,
                 imageConfig: widget.imageConfig,
                 clipboardConfig: widget.clipboardConfig,
                 historyConfig: widget.historyConfig,
@@ -243,13 +246,22 @@ void main() {
           ),
         );
 
-        // 1. Insert first component (Heading 1) at index 0 (empty-state CTA is always visible)
+        // 1. Insert first component directly as Plain text at index 0, then convert to Heading 1 via "/" combobox
         await tester.tap(
           find.byKey(const ValueKey<String>('d-editor-insert-trigger-0')),
         );
         await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-picker-0')),
+          findsNothing,
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('d-editor-input-blk_001')),
+          '/',
+        );
+        await tester.pumpAndSettle();
         await tester.tap(
-          find.byKey(const ValueKey<String>('d-editor-picker-0-heading1')),
+          find.byKey(const ValueKey<String>('d-editor-slash-option-heading1')),
         );
         await tester.pumpAndSettle();
 
@@ -263,15 +275,15 @@ void main() {
         scrollController.jumpTo(12);
         await tester.pump(const Duration(milliseconds: 200));
 
-        // 2. Insert Plain text at bottom (index 1)
+        // 2. Insert Plain text directly at bottom (index 1) without showing a picker menu
         await tester.tap(
           find.byKey(const ValueKey<String>('d-editor-insert-trigger-1')),
         );
         await tester.pumpAndSettle();
-        await tester.tap(
-          find.byKey(const ValueKey<String>('d-editor-picker-1-text')),
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-picker-1')),
+          findsNothing,
         );
-        await tester.pumpAndSettle();
 
         await tester.enterText(
           find.byKey(const ValueKey<String>('d-editor-input-blk_002')),
@@ -283,13 +295,22 @@ void main() {
         scrollController.jumpTo(24);
         await tester.pump(const Duration(milliseconds: 200));
 
-        // 3. Insert Heading 2 between Title and Plain text (index 1)
+        // 3. Insert Plain text directly between Title and Plain text (index 1), then convert to Heading 2 via "/" combobox
         await tester.tap(
           find.byKey(const ValueKey<String>('d-editor-insert-trigger-1')),
         );
         await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-picker-1')),
+          findsNothing,
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('d-editor-input-blk_003')),
+          '/',
+        );
+        await tester.pumpAndSettle();
         await tester.tap(
-          find.byKey(const ValueKey<String>('d-editor-picker-1-heading2')),
+          find.byKey(const ValueKey<String>('d-editor-slash-option-heading2')),
         );
         await tester.pumpAndSettle();
 
@@ -390,7 +411,23 @@ void main() {
           expect(triggerRect.center.dy, closeTo(slotRect.center.dy, 0.5));
         }
 
-        // Spacing between consecutive blocks in Edit mode matches Viewer mode exactly (14px)
+        // Zero inter-component stack gap: adjacent padded rows touch edge-to-edge
+        final editRow1 = tester.getRect(
+          find.byKey(const ValueKey<String>('d-editor-row-blk_001')),
+        );
+        final editRow2 = tester.getRect(
+          find.byKey(const ValueKey<String>('d-editor-row-blk_002')),
+        );
+        final viewerRow1 = tester.getRect(
+          find.byKey(const ValueKey<String>('d-editor-viewer-row-blk_001')),
+        );
+        final viewerRow2 = tester.getRect(
+          find.byKey(const ValueKey<String>('d-editor-viewer-row-blk_002')),
+        );
+        expect(editRow2.top - editRow1.bottom, closeTo(0.0, 0.1));
+        expect(viewerRow2.top - viewerRow1.bottom, closeTo(0.0, 0.1));
+
+        // Per-component vertical padding matches across Edit and Viewer (H1 bottom 7 + Text top 4 = 11px)
         final editBlock1 = tester.getRect(
           find.byKey(const ValueKey<String>('d-editor-block-blk_001')),
         );
@@ -407,7 +444,7 @@ void main() {
           editBlock2.top - editBlock1.bottom,
           closeTo(viewerBlock2.top - viewerBlock1.bottom, 0.1),
         );
-        expect(editBlock2.top - editBlock1.bottom, closeTo(14.0, 0.1));
+        expect(editBlock2.top - editBlock1.bottom, closeTo(11.0, 0.1));
 
         double slotOpacity(int slotIndex) {
           final widget = tester.widget<AnimatedOpacity>(
@@ -476,13 +513,18 @@ void main() {
           ),
         );
 
-        // Insert Image block at index 0
+        // Insert first block (Plain text) at index 0, then convert to Image via "/" combobox
         await tester.tap(
           find.byKey(const ValueKey<String>('d-editor-insert-trigger-0')),
         );
         await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('d-editor-input-blk_001')),
+          '/',
+        );
+        await tester.pumpAndSettle();
         await tester.tap(
-          find.byKey(const ValueKey<String>('d-editor-picker-0-image')),
+          find.byKey(const ValueKey<String>('d-editor-slash-option-image')),
         );
         await tester.pumpAndSettle();
 
@@ -675,13 +717,18 @@ void main() {
           ),
         );
 
-        // Insert Image block at index 0
+        // Insert first block (Plain text) at index 0, then convert to Image via "/" combobox
         await tester.tap(
           find.byKey(const ValueKey<String>('d-editor-insert-trigger-0')),
         );
         await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('d-editor-input-blk_001')),
+          '/',
+        );
+        await tester.pumpAndSettle();
         await tester.tap(
-          find.byKey(const ValueKey<String>('d-editor-picker-0-image')),
+          find.byKey(const ValueKey<String>('d-editor-slash-option-image')),
         );
         await tester.pumpAndSettle();
 
@@ -1981,11 +2028,8 @@ void main() {
           find.byKey(const ValueKey<String>('d-editor-insert-trigger-1')),
         );
         await tester.pumpAndSettle();
-        await tester.tap(
-          find.byKey(const ValueKey<String>('d-editor-picker-1-text')),
-        );
-        await tester.pumpAndSettle();
         expect(docA.blocks.length, equals(2));
+        expect(docA.blocks[1], isA<TextBlock>());
 
         // Undo the only edit (returns to baseline with selection == null)
         await tester.sendKeyDownEvent(LogicalKeyboardKey.control);
@@ -2018,11 +2062,8 @@ void main() {
           find.byKey(const ValueKey<String>('d-editor-insert-trigger-0')),
         );
         await tester.pumpAndSettle();
-        await tester.tap(
-          find.byKey(const ValueKey<String>('d-editor-picker-0-text')),
-        );
-        await tester.pumpAndSettle();
         expect(docB.blocks.length, equals(1));
+        expect(docB.blocks.first, isA<TextBlock>());
 
         // Undo back to 0 blocks
         await tester.sendKeyDownEvent(LogicalKeyboardKey.meta);
@@ -2437,6 +2478,1175 @@ void main() {
             ),
           ),
         );
+      },
+    );
+
+    testWidgets(
+      'uses zero inter-component gaps and matches DEditorViewer per-component vertical padding across all block types',
+      (tester) async {
+        var initial = createEmptyDocument('doc_padding_parity');
+        initial = insertBlock(
+          initial,
+          createHeadingBlock('blk_h1', 1, 'Title'),
+        );
+        initial = insertBlock(initial, createTextBlock('blk_t1', 'First body'));
+        initial = insertBlock(
+          initial,
+          createTextBlock('blk_t2', 'Second body'),
+        );
+        initial = insertBlock(
+          initial,
+          createHeadingBlock('blk_h2', 2, 'Section'),
+        );
+        initial = insertBlock(
+          initial,
+          createHeadingBlock('blk_h3', 3, 'Subsection'),
+        );
+        initial = insertBlock(
+          initial,
+          createImageBlock('blk_img', alt: 'Sample placeholder'),
+        );
+
+        await tester.pumpWidget(_EditorTestHost(initialDocument: initial));
+        await tester.pumpAndSettle();
+
+        const ids = <String>[
+          'blk_h1',
+          'blk_t1',
+          'blk_t2',
+          'blk_h2',
+          'blk_h3',
+          'blk_img',
+        ];
+        const expectedGaps = <double>[11.0, 8.0, 29.0, 23.0, 12.0];
+
+        for (var i = 0; i < ids.length - 1; i++) {
+          final idA = ids[i];
+          final idB = ids[i + 1];
+
+          // Adjacent rows touch edge-to-edge (0px gap)
+          final editRowA = tester.getRect(
+            find.byKey(ValueKey<String>('d-editor-row-$idA')),
+          );
+          final editRowB = tester.getRect(
+            find.byKey(ValueKey<String>('d-editor-row-$idB')),
+          );
+          expect(editRowB.top - editRowA.bottom, closeTo(0.0, 0.1));
+
+          // Content-to-content spacing matches DEditorViewer exactly
+          final editBlockA = tester.getRect(
+            find.byKey(ValueKey<String>('d-editor-block-$idA')),
+          );
+          final editBlockB = tester.getRect(
+            find.byKey(ValueKey<String>('d-editor-block-$idB')),
+          );
+          final viewerBlockA = tester.getRect(
+            find.byKey(ValueKey<String>('d-editor-viewer-block-$idA')),
+          );
+          final viewerBlockB = tester.getRect(
+            find.byKey(ValueKey<String>('d-editor-viewer-block-$idB')),
+          );
+
+          final editGap = editBlockB.top - editBlockA.bottom;
+          final viewerGap = viewerBlockB.top - viewerBlockA.bottom;
+          expect(editGap, closeTo(expectedGaps[i], 0.1));
+          expect(viewerGap, closeTo(expectedGaps[i], 0.1));
+        }
+      },
+    );
+
+    testWidgets(
+      'pressing Enter in the middle of Heading or formatted Plain text splits content and marks into the new Plain text block with caret at 0 and atomic Undo',
+      (tester) async {
+        final historyController = DEditorHistoryController();
+        addTearDown(historyController.dispose);
+
+        var initial = createEmptyDocument('doc_enter_split');
+        initial = insertBlock(
+          initial,
+          createHeadingBlock('blk_001', 1, 'Hello World'),
+        );
+        initial = insertBlock(
+          initial,
+          createTextBlock('blk_002', 'Alpha bold omega', <TextMark>[
+            TextMark(
+              start: 6,
+              end: 10,
+              styles: const <InlineTextStyle>[InlineTextStyle.bold],
+            ),
+            TextMark(
+              start: 11,
+              end: 16,
+              styles: const <InlineTextStyle>[InlineTextStyle.italic],
+            ),
+          ]),
+        );
+
+        late DocumentEnvelopeV1 latestDoc;
+        await tester.pumpWidget(
+          _EditorTestHost(
+            initialDocument: initial,
+            historyController: historyController,
+            onDocChanged: (doc) => latestDoc = doc,
+          ),
+        );
+        await tester.pumpAndSettle();
+        latestDoc = initial;
+
+        // 1. Place caret in middle of Heading 1 ("Hello| World") and press Enter
+        final headingFinder = find.byKey(
+          const ValueKey<String>('d-editor-input-blk_001'),
+        );
+        await tester.tap(headingFinder);
+        await tester.pumpAndSettle();
+        final headingController = tester
+            .widget<TextField>(headingFinder)
+            .controller!;
+        headingController.selection = const TextSelection.collapsed(offset: 5);
+        await tester.pumpAndSettle();
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+
+        expect(latestDoc.blocks.length, equals(3));
+        expect(
+          latestDoc.blocks[0],
+          equals(HeadingBlock(id: 'blk_001', level: 1, text: 'Hello')),
+        );
+        expect(
+          latestDoc.blocks[1],
+          equals(TextBlock(id: 'blk_003', text: ' World')),
+        );
+        final splitHeadingNextField = tester.widget<TextField>(
+          find.byKey(const ValueKey<String>('d-editor-input-blk_003')),
+        );
+        expect(splitHeadingNextField.focusNode?.hasFocus, isTrue);
+        expect(
+          splitHeadingNextField.controller?.selection,
+          equals(const TextSelection.collapsed(offset: 0)),
+        );
+
+        // 2. Place caret in middle of bold word in Plain text ("Alpha bo|ld omega") and press Enter
+        final textFinder = find.byKey(
+          const ValueKey<String>('d-editor-input-blk_002'),
+        );
+        await tester.tap(textFinder);
+        await tester.pumpAndSettle();
+        final textController = tester.widget<TextField>(textFinder).controller!;
+        textController.selection = const TextSelection.collapsed(offset: 8);
+        await tester.pumpAndSettle();
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+
+        expect(latestDoc.blocks.length, equals(4));
+        expect(
+          latestDoc.blocks[2],
+          equals(
+            TextBlock(
+              id: 'blk_002',
+              text: 'Alpha bo',
+              marks: <TextMark>[
+                TextMark(
+                  start: 6,
+                  end: 8,
+                  styles: const <InlineTextStyle>[InlineTextStyle.bold],
+                ),
+              ],
+            ),
+          ),
+        );
+        expect(
+          latestDoc.blocks[3],
+          equals(
+            TextBlock(
+              id: 'blk_004',
+              text: 'ld omega',
+              marks: <TextMark>[
+                TextMark(
+                  start: 0,
+                  end: 2,
+                  styles: const <InlineTextStyle>[InlineTextStyle.bold],
+                ),
+                TextMark(
+                  start: 3,
+                  end: 8,
+                  styles: const <InlineTextStyle>[InlineTextStyle.italic],
+                ),
+              ],
+            ),
+          ),
+        );
+        final splitTextNextField = tester.widget<TextField>(
+          find.byKey(const ValueKey<String>('d-editor-input-blk_004')),
+        );
+        expect(splitTextNextField.focusNode?.hasFocus, isTrue);
+        expect(
+          splitTextNextField.controller?.selection,
+          equals(const TextSelection.collapsed(offset: 0)),
+        );
+
+        // Read-only viewer reflects the split text and marks
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-viewer-block-blk_004')),
+          findsOneWidget,
+        );
+
+        // 3. Single Undo restores the pre-split formatted Plain text block atomically
+        expect(historyController.undo(), isTrue);
+        await tester.pumpAndSettle();
+        expect(latestDoc.blocks.length, equals(3));
+        expect(latestDoc.blocks[2], equals(initial.blocks[1]));
+      },
+    );
+
+    testWidgets(
+      'pressing Backspace at caret offset 0 merges text-type content and marks into previous text-type block, places caret at join seam, guards images/selections, and supports atomic Undo',
+      (tester) async {
+        final historyController = DEditorHistoryController();
+        addTearDown(historyController.dispose);
+
+        var initial = createEmptyDocument('doc_backspace_merge');
+        initial = insertBlock(
+          initial,
+          createHeadingBlock('blk_001', 1, 'Hello'),
+        );
+        initial = insertBlock(initial, createTextBlock('blk_002', ' World'));
+        initial = insertBlock(
+          initial,
+          createTextBlock('blk_003', 'Alpha bo', <TextMark>[
+            TextMark(
+              start: 6,
+              end: 8,
+              styles: const <InlineTextStyle>[InlineTextStyle.bold],
+            ),
+          ]),
+        );
+        initial = insertBlock(
+          initial,
+          createTextBlock('blk_004', 'ld omega', <TextMark>[
+            TextMark(
+              start: 0,
+              end: 2,
+              styles: const <InlineTextStyle>[InlineTextStyle.bold],
+            ),
+            TextMark(
+              start: 3,
+              end: 8,
+              styles: const <InlineTextStyle>[InlineTextStyle.italic],
+            ),
+          ]),
+        );
+        initial = insertBlock(
+          initial,
+          createImageBlock('blk_img', alt: 'Divider image'),
+        );
+        initial = insertBlock(
+          initial,
+          createTextBlock('blk_after_img', 'Keep after image'),
+        );
+
+        late DocumentEnvelopeV1 latestDoc;
+        await tester.pumpWidget(
+          _EditorTestHost(
+            initialDocument: initial,
+            historyController: historyController,
+            onDocChanged: (doc) => latestDoc = doc,
+          ),
+        );
+        await tester.pumpAndSettle();
+        latestDoc = initial;
+
+        // 1. Backspace at offset 0 of Plain text ("| World") after Heading 1 ("Hello") merges into Heading 1 with caret at 5
+        final blk2Finder = find.byKey(
+          const ValueKey<String>('d-editor-input-blk_002'),
+        );
+        await tester.tap(blk2Finder);
+        await tester.pumpAndSettle();
+        tester.widget<TextField>(blk2Finder).controller!.selection =
+            const TextSelection.collapsed(offset: 0);
+        await tester.pumpAndSettle();
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+        await tester.pumpAndSettle();
+
+        expect(latestDoc.blocks.length, equals(5));
+        expect(
+          latestDoc.blocks[0],
+          equals(HeadingBlock(id: 'blk_001', level: 1, text: 'Hello World')),
+        );
+        final headingField = tester.widget<TextField>(
+          find.byKey(const ValueKey<String>('d-editor-input-blk_001')),
+        );
+        expect(headingField.focusNode?.hasFocus, isTrue);
+        expect(
+          headingField.controller?.selection,
+          equals(const TextSelection.collapsed(offset: 5)),
+        );
+
+        // 2. Non-collapsed selection starting at 0 does NOT merge into previous block
+        final blk4Finder = find.byKey(
+          const ValueKey<String>('d-editor-input-blk_004'),
+        );
+        await tester.tap(blk4Finder);
+        await tester.pumpAndSettle();
+        tester.widget<TextField>(blk4Finder).controller!.selection =
+            const TextSelection(baseOffset: 0, extentOffset: 2);
+        await tester.pumpAndSettle();
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-input-blk_004')),
+          findsOneWidget,
+        );
+        expect((latestDoc.blocks[2] as TextBlock).text, equals(' omega'));
+
+        // Undo the character deletion so blk_004 has "ld omega" with bold mark again
+        expect(historyController.undo(), isTrue);
+        await tester.pumpAndSettle();
+        expect((latestDoc.blocks[2] as TextBlock).text, equals('ld omega'));
+
+        // 3. Collapsed caret at offset 0 of formatted Plain text ("|ld omega") merges marks into blk_003 ("Alpha bo") with caret at 8
+        await tester.tap(blk4Finder);
+        await tester.pumpAndSettle();
+        tester.widget<TextField>(blk4Finder).controller!.selection =
+            const TextSelection.collapsed(offset: 0);
+        await tester.pumpAndSettle();
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+        await tester.pumpAndSettle();
+
+        expect(latestDoc.blocks.length, equals(4));
+        expect(
+          latestDoc.blocks[1],
+          equals(
+            TextBlock(
+              id: 'blk_003',
+              text: 'Alpha bold omega',
+              marks: <TextMark>[
+                TextMark(
+                  start: 6,
+                  end: 10,
+                  styles: const <InlineTextStyle>[InlineTextStyle.bold],
+                ),
+                TextMark(
+                  start: 11,
+                  end: 16,
+                  styles: const <InlineTextStyle>[InlineTextStyle.italic],
+                ),
+              ],
+            ),
+          ),
+        );
+        final mergedRichField = tester.widget<TextField>(
+          find.byKey(const ValueKey<String>('d-editor-input-blk_003')),
+        );
+        expect(mergedRichField.focusNode?.hasFocus, isTrue);
+        expect(
+          mergedRichField.controller?.selection,
+          equals(const TextSelection.collapsed(offset: 8)),
+        );
+
+        // Read-only viewer reflects the merged block
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-viewer-block-blk_004')),
+          findsNothing,
+        );
+
+        // 4. Single Undo restores blk_003 and blk_004 with original text and marks
+        expect(historyController.undo(), isTrue);
+        await tester.pumpAndSettle();
+        expect(latestDoc.blocks.length, equals(5));
+        expect(latestDoc.blocks[1], equals(initial.blocks[2]));
+        expect(latestDoc.blocks[2], equals(initial.blocks[3]));
+
+        // 5. Backspace at offset 0 of non-empty text block right after Image does NOT delete Image or merge
+        final afterImgFinder = find.byKey(
+          const ValueKey<String>('d-editor-input-blk_after_img'),
+        );
+        await tester.ensureVisible(afterImgFinder);
+        await tester.tap(afterImgFinder);
+        await tester.pumpAndSettle();
+        tester.widget<TextField>(afterImgFinder).controller!.selection =
+            const TextSelection.collapsed(offset: 0);
+        await tester.pumpAndSettle();
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_img')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_after_img')),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'arrow keys navigate across headings, multi-line text, image containers, and image captions while respecting internal lines and Shift+Arrow',
+      (tester) async {
+        var initial = createEmptyDocument('doc_arrow_nav');
+        initial = insertBlock(
+          initial,
+          createHeadingBlock('blk_h1', 1, 'Heading One'),
+        );
+        initial = insertBlock(
+          initial,
+          createTextBlock('blk_t1', 'First line\nSecond line'),
+        );
+        initial = insertBlock(
+          initial,
+          createImageBlock(
+            'blk_img',
+            alt: 'Sample image',
+            caption: 'Image caption',
+          ),
+        );
+        initial = insertBlock(
+          initial,
+          createTextBlock('blk_t2', 'Bottom paragraph'),
+        );
+
+        await tester.pumpWidget(_EditorTestHost(initialDocument: initial));
+        await tester.pumpAndSettle();
+
+        TextField fieldFor(String id) => tester.widget<TextField>(
+          find.byKey(ValueKey<String>('d-editor-input-$id')),
+        );
+        TextField captionFieldFor(String id) => tester.widget<TextField>(
+          find.byKey(ValueKey<String>('d-editor-image-caption-$id')),
+        );
+
+        // 1. Focus Heading 1 at offset 0; ArrowUp / ArrowLeft at top boundary stay on Heading 1
+        final h1Finder = find.byKey(
+          const ValueKey<String>('d-editor-input-blk_h1'),
+        );
+        await tester.tap(h1Finder);
+        await tester.pumpAndSettle();
+        fieldFor('blk_h1')
+            .controller!
+            .selection = const TextSelection.collapsed(
+          offset: 0,
+        );
+        await tester.pumpAndSettle();
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+        await tester.pumpAndSettle();
+        expect(fieldFor('blk_h1').focusNode?.hasFocus, isTrue);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+        await tester.pumpAndSettle();
+        expect(fieldFor('blk_h1').focusNode?.hasFocus, isTrue);
+
+        // 2. ArrowDown from Heading 1 moves to first line of multi-line Plain text (blk_t1)
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pumpAndSettle();
+        expect(fieldFor('blk_t1').focusNode?.hasFocus, isTrue);
+        expect(
+          fieldFor('blk_t1').controller!.selection.baseOffset,
+          lessThanOrEqualTo(10),
+        );
+
+        // 3. ArrowDown from first line of blk_t1 stays INSIDE blk_t1 (moves to line 2 instead of jumping to image)
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pumpAndSettle();
+        expect(fieldFor('blk_t1').focusNode?.hasFocus, isTrue);
+        expect(
+          fieldFor('blk_t1').controller!.selection.baseOffset,
+          greaterThan(10),
+        );
+
+        // 4. ArrowDown from last line of blk_t1 focuses Image container (blk_img), not caption yet
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pumpAndSettle();
+        expect(fieldFor('blk_t1').focusNode?.hasFocus, isFalse);
+        expect(captionFieldFor('blk_img').focusNode?.hasFocus, isFalse);
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-image-caption-blk_img')),
+          findsOneWidget,
+        );
+
+        // 5. ArrowDown from focused Image container steps into Image caption
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pumpAndSettle();
+        expect(captionFieldFor('blk_img').focusNode?.hasFocus, isTrue);
+
+        // 6. ArrowDown from Image caption moves to bottom Plain text (blk_t2)
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pumpAndSettle();
+        expect(fieldFor('blk_t2').focusNode?.hasFocus, isTrue);
+
+        // 7. Symmetric backward traversal with ArrowUp: blk_t2 -> Image caption -> Image container -> blk_t1 (last line)
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+        await tester.pumpAndSettle();
+        expect(captionFieldFor('blk_img').focusNode?.hasFocus, isTrue);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+        await tester.pumpAndSettle();
+        expect(captionFieldFor('blk_img').focusNode?.hasFocus, isFalse);
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-image-caption-blk_img')),
+          findsOneWidget,
+        );
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+        await tester.pumpAndSettle();
+        expect(fieldFor('blk_t1').focusNode?.hasFocus, isTrue);
+        expect(
+          fieldFor('blk_t1').controller!.selection.baseOffset,
+          greaterThan(10),
+        );
+
+        // 8. ArrowLeft at offset 0 of blk_t1 moves to end of blk_h1; ArrowRight at end of blk_h1 moves to 0 of blk_t1
+        fieldFor('blk_t1')
+            .controller!
+            .selection = const TextSelection.collapsed(
+          offset: 0,
+        );
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+        await tester.pumpAndSettle();
+        expect(fieldFor('blk_h1').focusNode?.hasFocus, isTrue);
+        expect(
+          fieldFor('blk_h1').controller!.selection,
+          equals(const TextSelection.collapsed(offset: 11)),
+        );
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pumpAndSettle();
+        expect(fieldFor('blk_t1').focusNode?.hasFocus, isTrue);
+        expect(
+          fieldFor('blk_t1').controller!.selection,
+          equals(const TextSelection.collapsed(offset: 0)),
+        );
+
+        // 9. Shift+ArrowRight at end of blk_h1 is NOT hijacked for cross-block navigation
+        await tester.tap(h1Finder);
+        await tester.pumpAndSettle();
+        fieldFor('blk_h1')
+            .controller!
+            .selection = const TextSelection.collapsed(
+          offset: 11,
+        );
+        await tester.pumpAndSettle();
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+        await tester.pumpAndSettle();
+        expect(fieldFor('blk_h1').focusNode?.hasFocus, isTrue);
+      },
+    );
+
+    testWidgets(
+      'arrow keys navigate across headings, multi-line text, image containers, and image captions while respecting internal lines and Shift+Arrow',
+      (tester) async {
+        var initial = createEmptyDocument('doc_arrow_nav');
+        initial = insertBlock(
+          initial,
+          createHeadingBlock('blk_h1', 1, 'Heading One'),
+        );
+        initial = insertBlock(
+          initial,
+          createTextBlock('blk_t1', 'First line\nSecond line'),
+        );
+        initial = insertBlock(
+          initial,
+          createImageBlock(
+            'blk_img',
+            alt: 'Sample image',
+            caption: 'Image caption',
+          ),
+        );
+        initial = insertBlock(
+          initial,
+          createTextBlock('blk_t2', 'Bottom paragraph'),
+        );
+
+        await tester.pumpWidget(_EditorTestHost(initialDocument: initial));
+        await tester.pumpAndSettle();
+
+        TextField fieldFor(String id) => tester.widget<TextField>(
+          find.byKey(ValueKey<String>('d-editor-input-$id')),
+        );
+        TextField captionFieldFor(String id) => tester.widget<TextField>(
+          find.byKey(ValueKey<String>('d-editor-image-caption-$id')),
+        );
+
+        // 1. Focus Heading 1 at offset 0; ArrowUp / ArrowLeft at top boundary stay on Heading 1
+        final h1Finder = find.byKey(
+          const ValueKey<String>('d-editor-input-blk_h1'),
+        );
+        await tester.tap(h1Finder);
+        await tester.pumpAndSettle();
+        fieldFor('blk_h1')
+            .controller!
+            .selection = const TextSelection.collapsed(
+          offset: 0,
+        );
+        await tester.pumpAndSettle();
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+        await tester.pumpAndSettle();
+        expect(fieldFor('blk_h1').focusNode?.hasFocus, isTrue);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+        await tester.pumpAndSettle();
+        expect(fieldFor('blk_h1').focusNode?.hasFocus, isTrue);
+
+        // 2. ArrowDown from Heading 1 moves to first line of multi-line Plain text (blk_t1)
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pumpAndSettle();
+        expect(fieldFor('blk_t1').focusNode?.hasFocus, isTrue);
+        expect(
+          fieldFor('blk_t1').controller!.selection.baseOffset,
+          lessThanOrEqualTo(10),
+        );
+
+        // 3. ArrowDown from first line of blk_t1 stays INSIDE blk_t1 (moves to line 2 instead of jumping to image)
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pumpAndSettle();
+        expect(fieldFor('blk_t1').focusNode?.hasFocus, isTrue);
+        expect(
+          fieldFor('blk_t1').controller!.selection.baseOffset,
+          greaterThan(10),
+        );
+
+        // 4. ArrowDown from last line of blk_t1 focuses Image container (blk_img), not caption yet
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pumpAndSettle();
+        expect(fieldFor('blk_t1').focusNode?.hasFocus, isFalse);
+        expect(captionFieldFor('blk_img').focusNode?.hasFocus, isFalse);
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-image-caption-blk_img')),
+          findsOneWidget,
+        );
+
+        // 5. ArrowDown from focused Image container steps into Image caption
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pumpAndSettle();
+        expect(captionFieldFor('blk_img').focusNode?.hasFocus, isTrue);
+
+        // 6. ArrowDown from Image caption moves to bottom Plain text (blk_t2)
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pumpAndSettle();
+        expect(fieldFor('blk_t2').focusNode?.hasFocus, isTrue);
+
+        // 7. Symmetric backward traversal with ArrowUp: blk_t2 -> Image caption -> Image container -> blk_t1 (last line)
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+        await tester.pumpAndSettle();
+        expect(captionFieldFor('blk_img').focusNode?.hasFocus, isTrue);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+        await tester.pumpAndSettle();
+        expect(captionFieldFor('blk_img').focusNode?.hasFocus, isFalse);
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-image-caption-blk_img')),
+          findsOneWidget,
+        );
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+        await tester.pumpAndSettle();
+        expect(fieldFor('blk_t1').focusNode?.hasFocus, isTrue);
+        expect(
+          fieldFor('blk_t1').controller!.selection.baseOffset,
+          greaterThan(10),
+        );
+
+        // 8. ArrowLeft at offset 0 of blk_t1 moves to end of blk_h1; ArrowRight at end of blk_h1 moves to 0 of blk_t1
+        fieldFor('blk_t1')
+            .controller!
+            .selection = const TextSelection.collapsed(
+          offset: 0,
+        );
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+        await tester.pumpAndSettle();
+        expect(fieldFor('blk_h1').focusNode?.hasFocus, isTrue);
+        expect(
+          fieldFor('blk_h1').controller!.selection,
+          equals(const TextSelection.collapsed(offset: 11)),
+        );
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pumpAndSettle();
+        expect(fieldFor('blk_t1').focusNode?.hasFocus, isTrue);
+        expect(
+          fieldFor('blk_t1').controller!.selection,
+          equals(const TextSelection.collapsed(offset: 0)),
+        );
+
+        // 9. Shift+ArrowRight at end of blk_h1 is NOT hijacked for cross-block navigation
+        await tester.tap(h1Finder);
+        await tester.pumpAndSettle();
+        fieldFor('blk_h1')
+            .controller!
+            .selection = const TextSelection.collapsed(
+          offset: 11,
+        );
+        await tester.pumpAndSettle();
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+        await tester.pumpAndSettle();
+        expect(fieldFor('blk_h1').focusNode?.hasFocus, isTrue);
+      },
+    );
+
+    testWidgets(
+      'empty Plain text shows slash hint and opens combobox on "/" with filtering, keyboard selection, and atomic undo/redo',
+      (tester) async {
+        final historyController = DEditorHistoryController();
+        var latestDoc = insertBlock(
+          createEmptyDocument('doc_slash_text'),
+          createTextBlock('blk_t1'),
+        );
+
+        await tester.pumpWidget(
+          _EditorTestHost(
+            initialDocument: latestDoc,
+            historyController: historyController,
+            onDocChanged: (next) => latestDoc = next,
+          ),
+        );
+
+        final inputFinder = find.byKey(
+          const ValueKey<String>('d-editor-input-blk_t1'),
+        );
+        final inputField = tester.widget<TextField>(inputFinder);
+        expect(
+          inputField.decoration?.hintText,
+          equals('Press / or plain text'),
+        );
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-slash-menu-blk_t1')),
+          findsNothing,
+        );
+
+        // Focus and type "/" -> opens slash combobox with all 5 components
+        await tester.tap(inputFinder);
+        await tester.pumpAndSettle();
+        await tester.enterText(inputFinder, '/');
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-slash-menu-blk_t1')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-slash-option-heading1')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-slash-option-heading2')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-slash-option-heading3')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-slash-option-text')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-slash-option-image')),
+          findsOneWidget,
+        );
+
+        // Filter to non-matching query shows empty state
+        await tester.enterText(inputFinder, '/zzz');
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-slash-empty-blk_t1')),
+          findsOneWidget,
+        );
+        expect(find.text('No matching components'), findsOneWidget);
+
+        // Filter to "/head" then ArrowDown once -> selects Heading 2 on Enter
+        await tester.enterText(inputFinder, '/head');
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-slash-option-heading1')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-slash-option-image')),
+          findsNothing,
+        );
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+
+        // Converted in place (same id, cleared text, menu closed, focused at 0)
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-slash-menu-blk_t1')),
+          findsNothing,
+        );
+        expect(latestDoc.blocks, hasLength(1));
+        expect(latestDoc.blocks.first, isA<HeadingBlock>());
+        final h2 = latestDoc.blocks.first as HeadingBlock;
+        expect(h2.id, equals('blk_t1'));
+        expect(h2.level, equals(2));
+        expect(h2.text, equals(''));
+        final updatedField = tester.widget<TextField>(inputFinder);
+        expect(updatedField.focusNode?.hasFocus, isTrue);
+        expect(
+          updatedField.controller!.selection,
+          equals(const TextSelection.collapsed(offset: 0)),
+        );
+
+        // Single Undo reverts directly back to the empty Plain text block; Redo restores H2
+        expect(historyController.undo(), isTrue);
+        await tester.pumpAndSettle();
+        expect(latestDoc.blocks.first, isA<TextBlock>());
+        expect((latestDoc.blocks.first as TextBlock).text, equals(''));
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-slash-menu-blk_t1')),
+          findsNothing,
+        );
+
+        expect(historyController.redo(), isTrue);
+        await tester.pumpAndSettle();
+        expect(latestDoc.blocks.first, isA<HeadingBlock>());
+        expect((latestDoc.blocks.first as HeadingBlock).level, equals(2));
+      },
+    );
+
+    testWidgets(
+      'empty Heading triggers "/" combobox and selecting Image focuses Choose image without opening picker dialog',
+      (tester) async {
+        var pickCount = 0;
+        var latestDoc = insertBlock(
+          createEmptyDocument('doc_slash_heading_image'),
+          createHeadingBlock('blk_h1', 1),
+        );
+
+        await tester.pumpWidget(
+          _EditorTestHost(
+            initialDocument: latestDoc,
+            imageConfig: DEditorImageConfig(
+              onPickImage: (_) async {
+                pickCount += 1;
+                return null;
+              },
+              onUploadImage: (image, {required blockId, onProgress}) async =>
+                  const DEditorImageUploadResult(
+                    src: 'https://cdn.example.com/u.png',
+                  ),
+            ),
+            onDocChanged: (next) => latestDoc = next,
+          ),
+        );
+
+        final inputFinder = find.byKey(
+          const ValueKey<String>('d-editor-input-blk_h1'),
+        );
+        await tester.tap(inputFinder);
+        await tester.pumpAndSettle();
+        await tester.enterText(inputFinder, '/');
+        await tester.pumpAndSettle();
+
+        // Slash combobox opens on empty Heading 1
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-slash-menu-blk_h1')),
+          findsOneWidget,
+        );
+
+        // Filter to "/img" and select via Tab
+        await tester.enterText(inputFinder, '/img');
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pumpAndSettle();
+
+        expect(pickCount, equals(0));
+        expect(latestDoc.blocks, hasLength(1));
+        expect(latestDoc.blocks.first, isA<ImageBlock>());
+        expect(latestDoc.blocks.first.id, equals('blk_h1'));
+
+        // Focus is placed on the "Choose image" button (not triggering picker)
+        final chooseFinder = find.byKey(
+          const ValueKey<String>('d-editor-image-choose-blk_h1'),
+        );
+        expect(chooseFinder, findsOneWidget);
+        final chooseButton = tester.widget<OutlinedButton>(chooseFinder);
+        expect(chooseButton.focusNode?.hasFocus, isTrue);
+      },
+    );
+
+    testWidgets(
+      'slash combobox ignores non-empty text, dismisses on Escape/space/backspace/outside tap, and handles same-type selection cleanly',
+      (tester) async {
+        final historyController = DEditorHistoryController();
+        var latestDoc = createEmptyDocument('doc_slash_edges');
+        latestDoc = insertBlock(
+          latestDoc,
+          createTextBlock('blk_nonempty', 'Hi'),
+        );
+        latestDoc = insertBlock(latestDoc, createTextBlock('blk_empty'));
+
+        await tester.pumpWidget(
+          _EditorTestHost(
+            initialDocument: latestDoc,
+            historyController: historyController,
+            onDocChanged: (next) => latestDoc = next,
+          ),
+        );
+
+        // 1. Typing "/" in non-empty block does NOT open slash combobox
+        final nonEmptyFinder = find.byKey(
+          const ValueKey<String>('d-editor-input-blk_nonempty'),
+        );
+        await tester.tap(nonEmptyFinder);
+        await tester.pumpAndSettle();
+        await tester.enterText(nonEmptyFinder, 'Hi/');
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(
+            const ValueKey<String>('d-editor-slash-menu-blk_nonempty'),
+          ),
+          findsNothing,
+        );
+
+        // 2. Escape dismisses combobox while keeping "/h" literal text
+        final emptyFinder = find.byKey(
+          const ValueKey<String>('d-editor-input-blk_empty'),
+        );
+        await tester.tap(emptyFinder);
+        await tester.pumpAndSettle();
+        await tester.enterText(emptyFinder, '/');
+        await tester.pumpAndSettle();
+        await tester.enterText(emptyFinder, '/h');
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-slash-menu-blk_empty')),
+          findsOneWidget,
+        );
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-slash-menu-blk_empty')),
+          findsNothing,
+        );
+        expect((latestDoc.blocks[1] as TextBlock).text, equals('/h'));
+
+        // 3. Clear text, reopen "/", then type whitespace "/ " -> dismisses cleanly
+        await tester.enterText(emptyFinder, '');
+        await tester.pumpAndSettle();
+        await tester.enterText(emptyFinder, '/');
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-slash-menu-blk_empty')),
+          findsOneWidget,
+        );
+        await tester.enterText(emptyFinder, '/ ');
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-slash-menu-blk_empty')),
+          findsNothing,
+        );
+        expect((latestDoc.blocks[1] as TextBlock).text, equals('/ '));
+
+        // 4. Clear text, clear history, open "/text", tap Plain text -> clears to "" with no redundant undo entry
+        await tester.enterText(emptyFinder, '');
+        await tester.pumpAndSettle();
+        historyController.clear();
+        await tester.pumpAndSettle();
+        expect(historyController.status.canUndo, isFalse);
+
+        await tester.enterText(emptyFinder, '/');
+        await tester.pumpAndSettle();
+        await tester.enterText(emptyFinder, '/text');
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-slash-option-text')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-slash-menu-blk_empty')),
+          findsNothing,
+        );
+        expect((latestDoc.blocks[1] as TextBlock).text, equals(''));
+        expect(historyController.status.canUndo, isFalse);
+
+        // 5. Open "/", tap outside -> dismisses cleanly
+        await tester.enterText(emptyFinder, '/');
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-slash-menu-blk_empty')),
+          findsOneWidget,
+        );
+        await tester.tap(
+          find.byKey(const ValueKey<String>('outside-tap-target')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-slash-menu-blk_empty')),
+          findsNothing,
+        );
+      },
+    );
+
+    testWidgets(
+      'Insert first component, Insert at top, Insert between, and Insert at bottom directly add Plain text without showing a picker menu',
+      (tester) async {
+        var latestDoc = createEmptyDocument('doc_direct_insert_plain_text');
+
+        await tester.pumpWidget(
+          _EditorTestHost(
+            initialDocument: latestDoc,
+            platform: TargetPlatform.macOS,
+            onDocChanged: (next) => latestDoc = next,
+          ),
+        );
+
+        // 1. Insert first component -> adds Plain text at index 0
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-insert-trigger-0')),
+        );
+        await tester.pumpAndSettle();
+        expect(latestDoc.blocks, hasLength(1));
+        expect(latestDoc.blocks[0], isA<TextBlock>());
+        final firstId = latestDoc.blocks[0].id;
+        expect(
+          tester
+              .widget<TextField>(
+                find.byKey(ValueKey<String>('d-editor-input-$firstId')),
+              )
+              .focusNode
+              ?.hasFocus,
+          isTrue,
+        );
+
+        // 2. Insert at top -> adds Plain text at index 0
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-insert-trigger-0')),
+        );
+        await tester.pumpAndSettle();
+        expect(latestDoc.blocks, hasLength(2));
+        expect(latestDoc.blocks[0], isA<TextBlock>());
+        expect(latestDoc.blocks[1].id, equals(firstId));
+        final topId = latestDoc.blocks[0].id;
+
+        // 3. Insert at bottom -> adds Plain text at index 2
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-insert-trigger-2')),
+        );
+        await tester.pumpAndSettle();
+        expect(latestDoc.blocks, hasLength(3));
+        expect(latestDoc.blocks[2], isA<TextBlock>());
+        final bottomId = latestDoc.blocks[2].id;
+
+        // 4. Insert between -> adds Plain text at index 1
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-insert-trigger-1')),
+        );
+        await tester.pumpAndSettle();
+        expect(latestDoc.blocks, hasLength(4));
+        expect(latestDoc.blocks[0].id, equals(topId));
+        expect(latestDoc.blocks[1], isA<TextBlock>());
+        expect(latestDoc.blocks[2].id, equals(firstId));
+        expect(latestDoc.blocks[3].id, equals(bottomId));
+      },
+    );
+
+    testWidgets(
+      'autoCreateFirstBlock adds an initial Plain text baseline when initialized empty, does not re-create after deleting it, and seeds again when switching to a new empty document',
+      (tester) async {
+        final hostKey = GlobalKey<_EditorTestHostState>();
+        final historyController = DEditorHistoryController();
+        addTearDown(historyController.dispose);
+        var latestDoc = createEmptyDocument('doc_auto_seed_1');
+
+        await tester.pumpWidget(
+          _EditorTestHost(
+            key: hostKey,
+            initialDocument: latestDoc,
+            autoCreateFirstBlock: true,
+            historyController: historyController,
+            onDocChanged: (next) => latestDoc = next,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Automatically seeded with one empty Plain text block as a clean baseline
+        expect(latestDoc.blocks, hasLength(1));
+        expect(latestDoc.blocks.first, isA<TextBlock>());
+        final seeded = latestDoc.blocks.first as TextBlock;
+        expect(seeded.id, equals('blk_001'));
+        expect(seeded.text, equals(''));
+        expect(historyController.status.canUndo, isFalse);
+
+        // Deleting the seeded block leaves the document empty (does NOT re-seed the same doc)
+        final inputFinder = find.byKey(
+          const ValueKey<String>('d-editor-input-blk_001'),
+        );
+        await tester.tap(inputFinder);
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+        await tester.pumpAndSettle();
+        expect(latestDoc.blocks, isEmpty);
+        expect(historyController.status.canUndo, isTrue);
+
+        // Switching to a brand-new empty document ID seeds a fresh Plain text block
+        final secondEmpty = createEmptyDocument('doc_auto_seed_2');
+        latestDoc = secondEmpty;
+        hostKey.currentState!.replaceDocumentExternally(secondEmpty);
+        await tester.pumpAndSettle();
+        expect(latestDoc.blocks, hasLength(1));
+        expect(latestDoc.blocks.first, isA<TextBlock>());
+        expect(latestDoc.blocks.first.id, equals('blk_001'));
+        expect(historyController.status.canUndo, isFalse);
+      },
+    );
+
+    testWidgets(
+      'autoCreateFirstBlock does nothing when disabled (onChanged is null) or when initialized with existing blocks',
+      (tester) async {
+        // 1. Read-only / disabled (onChanged: null) does not throw or mutate
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: DEditorView(
+                document: createEmptyDocument('doc_auto_readonly'),
+                autoCreateFirstBlock: true,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-empty')),
+          findsOneWidget,
+        );
+
+        // 2. Initialized non-empty: deleting the only block does NOT auto-recreate
+        var latestDoc = insertBlock(
+          createEmptyDocument('doc_auto_nonempty'),
+          createTextBlock('blk_001'),
+        );
+        await tester.pumpWidget(
+          _EditorTestHost(
+            initialDocument: latestDoc,
+            autoCreateFirstBlock: true,
+            onDocChanged: (next) => latestDoc = next,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(latestDoc.blocks, hasLength(1));
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-input-blk_001')),
+        );
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+        await tester.pumpAndSettle();
+        expect(latestDoc.blocks, isEmpty);
       },
     );
   });

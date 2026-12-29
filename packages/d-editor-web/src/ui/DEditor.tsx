@@ -36,6 +36,7 @@ import {
   getTextBlockVariant,
   insertBlock,
   isImageBlock,
+  mergeTextBlockWithPrevious,
   moveBlock,
   pasteBlocksAtSelection,
   recordHistoryChange,
@@ -45,9 +46,11 @@ import {
   replaceHistoryPresent,
   sliceTextMarks,
   sortInlineTextStyles,
+  splitTextBlock,
   toggleImageCaptionStyle,
   toggleTextBlockStyle,
   undoHistory,
+  updateBlock,
   updateHistoryConfig,
   updateImageBlock,
   type DocumentEnvelopeV1,
@@ -92,6 +95,11 @@ import {
   type TextCaretPlacement,
 } from './keyboardDelete.js';
 import {
+  resolveAdjacentBlockNavigation,
+  type ArrowNavigationDirection,
+  type ArrowNavigationSourceField,
+} from './keyboardNavigation.js';
+import {
   isHeicFile,
   isSafeImageSrc,
   normalizeImageFileForUpload,
@@ -103,13 +111,30 @@ import {
   TEXT_BLOCK_VARIANT_META,
 } from './textBlockMeta.js';
 import {
+  filterSlashOptions,
+  parseSlashQuery,
+  stepSlashHighlightIndex,
+  type SlashComponentKind,
+  type SlashComponentOption,
+} from './slashCommand.js';
+import { getBlockVerticalPadding } from './blockSpacing.js';
+import {
+  EDITOR_PADDING_BASE_STYLES,
+  resolveEditorPaddingPresentation,
+  type DEditorPadding,
+} from './editorPadding.js';
+import {
   extractPlainTextFromEditable,
   getDomSelectionAnchorRect,
   getDomSelectionOffsets,
+  getEditableCaretVisualState,
+  getTextareaCaretVisualState,
   renderMarksToEditableHtml,
   renderReadOnlySegments,
+  resolveEditableOffsetAtVisualLine,
   resolveInlineFormatBeforeInput,
   resolveInlineFormatShortcut,
+  resolveTextareaOffsetAtVisualLine,
   setDomSelectionOffsets,
   type DomSelectionOffsets,
   type SelectionAnchorRect,
@@ -118,30 +143,32 @@ import {
 export interface DEditorProps {
   readonly document: DocumentEnvelopeV1;
   readonly onChange?: (nextDocument: DocumentEnvelopeV1) => void;
+  /**
+   * When `true` and the editor initializes with an empty document
+   * (`document.blocks.length === 0`), automatically inserts an initial empty
+   * `Plain text` block as the baseline without adding an Undo entry.
+   * Defaults to `false`.
+   */
+  readonly autoCreateFirstBlock?: boolean;
   readonly image?: DEditorImageConfig;
   readonly clipboard?: DEditorClipboardConfig;
   readonly history?: DEditorHistoryConfig;
+  /**
+   * Optional outer padding configuration for the editor canvas.
+   * Defaults to container-width responsive tiers:
+   * - `< 640px`: `16px` vertical × `12px` horizontal
+   * - `640px–959px`: `24px` vertical × `24px` horizontal
+   * - `960px–1299px`: `32px` vertical × `48px` horizontal
+   * - `>= 1300px`: `40px` vertical × `96px` horizontal
+   *
+   * Pass `0` to disable built-in padding, a fixed/per-side value, or custom
+   * responsive tiers/breakpoints.
+   */
+  readonly padding?: DEditorPadding;
   readonly className?: string;
 }
 
-type InsertableComponent = TextBlockVariant | 'image';
-
-interface InsertPickerOption {
-  readonly kind: InsertableComponent;
-  readonly label: string;
-}
-
-const INSERT_PICKER_OPTIONS: readonly InsertPickerOption[] = [
-  ...TEXT_BLOCK_PICKER_OPTIONS.map((option) => ({
-    kind: option.variant as InsertableComponent,
-    label: option.label,
-  })),
-  { kind: 'image', label: 'Image' },
-];
-
-const BLOCK_STACK_GAP_PX = 14;
-const HALF_BLOCK_STACK_GAP_PX = BLOCK_STACK_GAP_PX / 2;
-const EDITOR_VERTICAL_PADDING_PX = 24;
+const INSERT_SLOT_HOVER_HALF_HEIGHT_PX = 4;
 
 const AUTO_SIZING_TEXTAREA_STYLE = {
   fieldSizing: 'content',
@@ -167,13 +194,11 @@ const INSERT_SLOT_STYLES = `
   }
 }
 
-[data-d-editor] [data-d-editor-insert-compact="true"]:focus-within [data-d-editor-insert-rule],
-[data-d-editor] [data-d-editor-insert-compact="true"][data-d-editor-insert-open="true"] [data-d-editor-insert-rule] {
+[data-d-editor] [data-d-editor-insert-compact="true"]:focus-within [data-d-editor-insert-rule] {
   opacity: 1;
 }
 
-[data-d-editor] [data-d-editor-insert-compact="true"]:focus-within [data-d-editor-insert-trigger],
-[data-d-editor] [data-d-editor-insert-compact="true"][data-d-editor-insert-open="true"] [data-d-editor-insert-trigger] {
+[data-d-editor] [data-d-editor-insert-compact="true"]:focus-within [data-d-editor-insert-trigger] {
   opacity: 1;
   pointer-events: auto;
 }
@@ -318,6 +343,10 @@ const INSERT_SLOT_STYLES = `
 [data-d-editor] [data-d-editor-block-wrapper][data-d-editor-block-grabbed="true"] {
   position: relative;
   z-index: 30;
+}
+
+[data-d-editor] [data-d-editor-block-wrapper][data-d-editor-block-dragging="true"] > [data-d-editor-block-row],
+[data-d-editor] [data-d-editor-block-wrapper][data-d-editor-block-grabbed="true"] > [data-d-editor-block-row] {
   border-radius: 8px;
   background-color: #ffffff;
   box-shadow: var(--drag-lifted-shadow, 0 10px 28px rgb(15 23 42 / 0.16));
@@ -575,12 +604,9 @@ interface InsertSlotProps {
   readonly positionLabel: string;
   readonly compact: boolean;
   readonly placement?: 'top' | 'bottom';
-  readonly isOpen: boolean;
-  readonly pickerId: string;
   readonly disabled: boolean;
   readonly triggerRef?: (node: HTMLButtonElement | null) => void;
-  readonly onToggle: (index: number) => void;
-  readonly onSelect: (index: number, kind: InsertableComponent) => void;
+  readonly onInsert: (index: number) => void;
 }
 
 function InsertSlot({
@@ -588,31 +614,26 @@ function InsertSlot({
   positionLabel,
   compact,
   placement = 'bottom',
-  isOpen,
-  pickerId,
   disabled,
   triggerRef,
-  onToggle,
-  onSelect,
+  onInsert,
 }: InsertSlotProps): ReactElement {
   const triggerButton = (
     <button
       ref={triggerRef}
       type="button"
       disabled={disabled}
-      aria-expanded={isOpen}
-      aria-controls={pickerId}
       aria-label={`Insert component ${positionLabel}`}
       data-d-editor-insert-trigger={String(index)}
-      onClick={() => onToggle(index)}
+      onClick={() => onInsert(index)}
       style={{
         position: compact ? 'relative' : undefined,
         zIndex: compact ? 1 : undefined,
         padding: '2px 10px',
         borderRadius: '9999px',
         border: '1px solid #cbd5e1',
-        backgroundColor: isOpen ? '#0f172a' : '#ffffff',
-        color: isOpen ? '#ffffff' : '#475569',
+        backgroundColor: '#ffffff',
+        color: '#475569',
         fontSize: '0.75rem',
         fontWeight: 600,
         cursor: disabled ? 'not-allowed' : 'pointer',
@@ -621,73 +642,21 @@ function InsertSlot({
         boxShadow: compact ? '0 1px 3px rgba(15, 23, 42, 0.08)' : undefined,
       }}
     >
-      {isOpen ? 'Close picker' : `+ Insert ${positionLabel}`}
+      {`+ Insert ${positionLabel}`}
     </button>
   );
-
-  const pickerPanel = isOpen ? (
-    <div
-      id={pickerId}
-      role="group"
-      aria-label={`Choose component to insert ${positionLabel}`}
-      data-d-editor-picker={String(index)}
-      style={{
-        ...(compact
-          ? {
-            position: 'absolute',
-            insetInline: 0,
-            top: '14px',
-            zIndex: 25,
-            boxShadow: '0 8px 24px rgba(15, 23, 42, 0.14)',
-          }
-          : {}),
-        display: 'flex',
-        flexWrap: 'wrap',
-        gap: '6px',
-        padding: '10px',
-        borderRadius: '8px',
-        backgroundColor: '#f8fafc',
-        border: '1px solid #cbd5e1',
-        justifyContent: 'center',
-      }}
-    >
-      {INSERT_PICKER_OPTIONS.map((option) => (
-        <button
-          key={option.kind}
-          type="button"
-          data-d-editor-picker-option={option.kind}
-          onClick={() => onSelect(index, option.kind)}
-          style={{
-            padding: '6px 12px',
-            borderRadius: '6px',
-            border: '1px solid #cbd5e1',
-            backgroundColor: '#ffffff',
-            color: '#0f172a',
-            fontSize: '0.8125rem',
-            fontWeight: 600,
-            cursor: 'pointer',
-          }}
-        >
-          {option.label}
-        </button>
-      ))}
-    </div>
-  ) : null;
 
   if (compact) {
     return (
       <div
         data-d-editor-insert-slot={String(index)}
         data-d-editor-insert-compact="true"
-        data-d-editor-insert-open={isOpen ? 'true' : 'false'}
         style={{
           position: 'absolute',
           insetInline: 0,
-          ...(placement === 'top'
-            ? { top: `-${HALF_BLOCK_STACK_GAP_PX}px` }
-            : { bottom: `-${HALF_BLOCK_STACK_GAP_PX}px` }),
+          ...(placement === 'top' ? { top: 0 } : { bottom: 0 }),
           height: 0,
-          zIndex: isOpen ? 25 : 10,
+          zIndex: 10,
         }}
       >
         <div
@@ -704,8 +673,8 @@ function InsertSlot({
             style={{
               position: 'absolute',
               insetInline: 0,
-              top: `-${HALF_BLOCK_STACK_GAP_PX}px`,
-              bottom: `-${HALF_BLOCK_STACK_GAP_PX}px`,
+              top: `-${INSERT_SLOT_HOVER_HALF_HEIGHT_PX}px`,
+              bottom: `-${INSERT_SLOT_HOVER_HALF_HEIGHT_PX}px`,
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
@@ -727,7 +696,6 @@ function InsertSlot({
             {triggerButton}
           </div>
         </div>
-        {pickerPanel}
       </div>
     );
   }
@@ -736,7 +704,6 @@ function InsertSlot({
     <div
       data-d-editor-insert-slot={String(index)}
       data-d-editor-insert-compact="false"
-      data-d-editor-insert-open={isOpen ? 'true' : 'false'}
       style={{
         display: 'flex',
         flexDirection: 'column',
@@ -769,8 +736,6 @@ function InsertSlot({
           }}
         />
       </div>
-
-      {pickerPanel}
     </div>
   );
 }
@@ -1254,6 +1219,128 @@ function FloatingSelectionFormatBar({
   );
 }
 
+interface SlashCommandMenuProps {
+  readonly blockId: string;
+  readonly listboxId: string;
+  readonly options: readonly SlashComponentOption[];
+  readonly highlightedIndex: number;
+  readonly disabled: boolean;
+  readonly onHighlightChange: (index: number) => void;
+  readonly onSelect: (kind: SlashComponentKind) => void;
+}
+
+function SlashCommandMenu({
+  blockId,
+  listboxId,
+  options,
+  highlightedIndex,
+  disabled,
+  onHighlightChange,
+  onSelect,
+}: SlashCommandMenuProps): ReactElement {
+  return (
+    <div
+      id={listboxId}
+      role="listbox"
+      aria-label="Select component type"
+      data-d-editor-slash-menu={blockId}
+      style={{
+        position: 'absolute',
+        top: 'calc(100% + 6px)',
+        left: 0,
+        zIndex: 35,
+        minWidth: '220px',
+        maxWidth: '280px',
+        padding: '4px',
+        borderRadius: '8px',
+        border: '1px solid #cbd5e1',
+        backgroundColor: '#ffffff',
+        boxShadow: '0 8px 24px rgb(15 23 42 / 0.14)',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '2px',
+        boxSizing: 'border-box',
+      }}
+    >
+      {options.length === 0 ? (
+        <div
+          data-d-editor-slash-empty=""
+          style={{
+            padding: '8px 10px',
+            fontSize: '0.8125rem',
+            color: '#64748b',
+          }}
+        >
+          No matching components
+        </div>
+      ) : (
+        options.map((option, index) => {
+          const isHighlighted = index === highlightedIndex;
+          return (
+            <button
+              key={option.kind}
+              id={`${listboxId}-option-${option.kind}`}
+              type="button"
+              role="option"
+              aria-selected={isHighlighted}
+              disabled={disabled}
+              data-d-editor-slash-option={option.kind}
+              data-highlighted={isHighlighted ? 'true' : 'false'}
+              onMouseDown={(event) => {
+                // Keep focus inside the text block so blur does not race selection
+                event.preventDefault();
+              }}
+              onMouseEnter={() => onHighlightChange(index)}
+              onClick={() => {
+                if (!disabled) {
+                  onSelect(option.kind);
+                }
+              }}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '10px',
+                width: '100%',
+                minBlockSize: '32px',
+                padding: '6px 8px',
+                borderRadius: '6px',
+                border: 'none',
+                backgroundColor: isHighlighted ? '#f1f5f9' : 'transparent',
+                color: disabled ? '#94a3b8' : '#0f172a',
+                fontSize: '0.8125rem',
+                fontWeight: isHighlighted ? 600 : 500,
+                textAlign: 'left',
+                cursor: disabled ? 'not-allowed' : 'pointer',
+              }}
+            >
+              <span
+                aria-hidden="true"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  minInlineSize: '34px',
+                  padding: '2px 5px',
+                  borderRadius: '4px',
+                  border: '1px solid #cbd5e1',
+                  backgroundColor: isHighlighted ? '#0f172a' : '#f8fafc',
+                  color: isHighlighted ? '#ffffff' : '#475569',
+                  fontSize: '0.6875rem',
+                  fontWeight: 700,
+                  lineHeight: 1.2,
+                }}
+              >
+                {option.shortLabel}
+              </span>
+              <span>{option.label}</span>
+            </button>
+          );
+        })
+      )}
+    </div>
+  );
+}
+
 interface FloatingTextMenuBarProps {
   readonly blockId: string;
   readonly menuId: string;
@@ -1503,12 +1590,22 @@ interface EditableTextBlockItemProps {
   readonly menuId: string;
   readonly isFocused: boolean;
   readonly isMenuOpen: boolean;
+  readonly isSlashMenuOpen: boolean;
+  readonly slashHighlightIndex: number;
   readonly shouldAutoFocus: boolean;
   readonly autoFocusCaret: TextCaretPlacement | number | null | undefined;
+  readonly autoFocusVisualLine?: 'first' | 'last' | null | undefined;
+  readonly autoFocusPreferredClientX?: number | null | undefined;
   readonly disabled: boolean;
   readonly onFocusBlock: (blockId: string) => void;
   readonly onBlurBlock: (blockId: string) => void;
   readonly onCloseMenu: (blockId: string) => void;
+  readonly onSlashHighlightChange: (index: number) => void;
+  readonly onSelectSlashComponent: (
+    blockId: string,
+    kind: SlashComponentKind,
+  ) => void;
+  readonly onDismissSlashMenu: (blockId: string) => void;
   readonly onAutoFocusHandled: () => void;
   readonly onTextChange: (
     blockId: string,
@@ -1522,7 +1619,18 @@ interface EditableTextBlockItemProps {
     selectionEnd: number,
   ) => void;
   readonly onVariantChange: (blockId: string, nextVariant: TextBlockVariant) => void;
-  readonly onEnterInsertTextBlock: (blockId: string) => void;
+  readonly onEnterInsertTextBlock: (
+    blockId: string,
+    selectionStart?: number,
+    selectionEnd?: number,
+  ) => void;
+  readonly onBackspaceMergePrevious: (blockId: string) => boolean;
+  readonly onArrowNavigate: (
+    blockId: string,
+    direction: ArrowNavigationDirection,
+    caretClientX: number | null,
+  ) => boolean;
+  readonly onResetPreferredCaretX: () => void;
   readonly onKeyboardDelete: (
     blockId: string,
     direction: DeleteFocusDirection,
@@ -1543,17 +1651,27 @@ function EditableTextBlockItem({
   menuId,
   isFocused,
   isMenuOpen,
+  isSlashMenuOpen,
+  slashHighlightIndex,
   shouldAutoFocus,
   autoFocusCaret,
+  autoFocusVisualLine,
+  autoFocusPreferredClientX,
   disabled,
   onFocusBlock,
   onBlurBlock,
   onCloseMenu,
+  onSlashHighlightChange,
+  onSelectSlashComponent,
+  onDismissSlashMenu,
   onAutoFocusHandled,
   onTextChange,
   onToggleTextStyle,
   onVariantChange,
   onEnterInsertTextBlock,
+  onBackspaceMergePrevious,
+  onArrowNavigate,
+  onResetPreferredCaretX,
   onKeyboardDelete,
   onCopyBlock,
   onCutBlock,
@@ -1614,6 +1732,22 @@ function EditableTextBlockItem({
   const variant = getTextBlockVariant(block);
   const meta = TEXT_BLOCK_VARIANT_META[variant];
   const inputId = `${idPrefix}-input-${block.id}`;
+  const slashListboxId = `${idPrefix}-slash-menu-${block.id}`;
+  const slashQuery =
+    isSlashMenuOpen && !disabled ? parseSlashQuery(block.text) : null;
+  const showSlashMenu = isSlashMenuOpen && !disabled && slashQuery !== null;
+  const slashOptions = showSlashMenu ? filterSlashOptions(slashQuery) : [];
+  const clampedSlashIndex =
+    slashOptions.length > 0
+      ? Math.max(0, Math.min(slashHighlightIndex, slashOptions.length - 1))
+      : 0;
+  const activeSlashOption =
+    showSlashMenu && slashOptions.length > 0
+      ? (slashOptions[clampedSlashIndex] ?? null)
+      : null;
+  const activeSlashOptionId = activeSlashOption
+    ? `${slashListboxId}-option-${activeSlashOption.kind}`
+    : undefined;
 
   const rows = Math.max(1, block.text.split('\n').length);
 
@@ -1682,7 +1816,14 @@ function EditableTextBlockItem({
     if (!isRichText && inputRef.current) {
       const input = inputRef.current;
       input.focus();
-      if (autoFocusCaret === 'start') {
+      if (autoFocusVisualLine === 'first' || autoFocusVisualLine === 'last') {
+        const offset = resolveTextareaOffsetAtVisualLine(
+          input,
+          autoFocusVisualLine,
+          autoFocusPreferredClientX ?? null,
+        );
+        input.setSelectionRange(offset, offset);
+      } else if (autoFocusCaret === 'start') {
         input.setSelectionRange(0, 0);
       } else if (autoFocusCaret === 'end') {
         const len = input.value.length;
@@ -1691,6 +1832,9 @@ function EditableTextBlockItem({
         const clamped = Math.max(0, Math.min(autoFocusCaret, input.value.length));
         input.setSelectionRange(clamped, clamped);
       }
+      if (typeof input.scrollIntoView === 'function') {
+        input.scrollIntoView({ block: 'nearest' });
+      }
       onAutoFocusHandled();
       return;
     }
@@ -1698,7 +1842,14 @@ function EditableTextBlockItem({
       const el = richInputRef.current;
       el.focus();
       let targetOffset = block.text.length;
-      if (autoFocusCaret === 'start') {
+      if (autoFocusVisualLine === 'first' || autoFocusVisualLine === 'last') {
+        targetOffset = resolveEditableOffsetAtVisualLine(
+          el,
+          block.text,
+          autoFocusVisualLine,
+          autoFocusPreferredClientX ?? null,
+        );
+      } else if (autoFocusCaret === 'start') {
         targetOffset = 0;
       } else if (autoFocusCaret === 'end') {
         targetOffset = block.text.length;
@@ -1710,13 +1861,18 @@ function EditableTextBlockItem({
       lastSelectionRef.current = nextSel;
       setSelectionOffsets(nextSel);
       setPendingStylesSync(null);
+      if (typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ block: 'nearest' });
+      }
       onAutoFocusHandled();
     }
   }, [
     isRichText,
-    block.text.length,
+    block.text,
     shouldAutoFocus,
     autoFocusCaret,
+    autoFocusVisualLine,
+    autoFocusPreferredClientX,
     onAutoFocusHandled,
     setPendingStylesSync,
   ]);
@@ -1862,8 +2018,65 @@ function EditableTextBlockItem({
     }
   };
 
+  const handleSlashMenuKeyDown = (
+    event: KeyboardEvent<HTMLElement>,
+  ): boolean => {
+    if (!showSlashMenu) {
+      return false;
+    }
+    if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) {
+      return false;
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      onDismissSlashMenu(block.id);
+      return true;
+    }
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      if (slashOptions.length > 0) {
+        onSlashHighlightChange(
+          stepSlashHighlightIndex(clampedSlashIndex, slashOptions.length, 'next'),
+        );
+      }
+      return true;
+    }
+    if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (slashOptions.length > 0) {
+        onSlashHighlightChange(
+          stepSlashHighlightIndex(
+            clampedSlashIndex,
+            slashOptions.length,
+            'previous',
+          ),
+        );
+      }
+      return true;
+    }
+    if (event.key === 'Enter' || event.key === 'Tab') {
+      if (activeSlashOption !== null) {
+        event.preventDefault();
+        if (!event.repeat) {
+          onSelectSlashComponent(block.id, activeSlashOption.kind);
+        }
+        return true;
+      }
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        onDismissSlashMenu(block.id);
+        return true;
+      }
+    }
+    return false;
+  };
+
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
     if (disabled || event.nativeEvent.isComposing) {
+      return;
+    }
+
+    if (handleSlashMenuKeyDown(event)) {
       return;
     }
 
@@ -1882,10 +2095,63 @@ function EditableTextBlockItem({
       return;
     }
 
+    if (
+      event.key === 'ArrowLeft' ||
+      event.key === 'ArrowRight' ||
+      event.key === 'ArrowUp' ||
+      event.key === 'ArrowDown'
+    ) {
+      const input = event.currentTarget;
+      const start = input.selectionStart ?? 0;
+      const end = input.selectionEnd ?? start;
+      if (start !== end) {
+        onResetPreferredCaretX();
+        return;
+      }
+      if (event.key === 'ArrowLeft') {
+        if (start === 0 && onArrowNavigate(block.id, 'left', null)) {
+          event.preventDefault();
+          return;
+        }
+        onResetPreferredCaretX();
+        return;
+      }
+      if (event.key === 'ArrowRight') {
+        if (
+          start === input.value.length &&
+          onArrowNavigate(block.id, 'right', null)
+        ) {
+          event.preventDefault();
+          return;
+        }
+        onResetPreferredCaretX();
+        return;
+      }
+      const visual = getTextareaCaretVisualState(input, start);
+      if (event.key === 'ArrowUp') {
+        if (
+          visual.isFirstLine &&
+          onArrowNavigate(block.id, 'up', visual.clientX)
+        ) {
+          event.preventDefault();
+        }
+        return;
+      }
+      if (
+        visual.isLastLine &&
+        onArrowNavigate(block.id, 'down', visual.clientX)
+      ) {
+        event.preventDefault();
+      }
+      return;
+    }
+
     if (event.key === 'Enter') {
       event.preventDefault();
       if (!event.repeat) {
-        onEnterInsertTextBlock(block.id);
+        const start = event.currentTarget.selectionStart ?? block.text.length;
+        const end = event.currentTarget.selectionEnd ?? start;
+        onEnterInsertTextBlock(block.id, start, end);
       }
       return;
     }
@@ -1901,6 +2167,18 @@ function EditableTextBlockItem({
         block.id,
         event.key === 'Backspace' ? 'previous' : 'next',
       );
+      return;
+    }
+
+    if (
+      event.key === 'Backspace' &&
+      !event.repeat &&
+      event.currentTarget.selectionStart === 0 &&
+      event.currentTarget.selectionEnd === 0
+    ) {
+      if (onBackspaceMergePrevious(block.id)) {
+        event.preventDefault();
+      }
     }
   };
 
@@ -1992,6 +2270,10 @@ function EditableTextBlockItem({
       return;
     }
 
+    if (handleSlashMenuKeyDown(event)) {
+      return;
+    }
+
     const formatStyle = resolveInlineFormatShortcut(event);
     if (formatStyle !== null) {
       event.preventDefault();
@@ -2036,10 +2318,65 @@ function EditableTextBlockItem({
       return;
     }
 
+    if (
+      event.key === 'ArrowLeft' ||
+      event.key === 'ArrowRight' ||
+      event.key === 'ArrowUp' ||
+      event.key === 'ArrowDown'
+    ) {
+      const el = richInputRef.current;
+      if (!el) {
+        return;
+      }
+      const sel = getDomSelectionOffsets(el);
+      if (sel.start !== sel.end) {
+        onResetPreferredCaretX();
+        return;
+      }
+      if (event.key === 'ArrowLeft') {
+        if (sel.start === 0 && onArrowNavigate(block.id, 'left', null)) {
+          event.preventDefault();
+          return;
+        }
+        onResetPreferredCaretX();
+        return;
+      }
+      if (event.key === 'ArrowRight') {
+        if (
+          sel.start === block.text.length &&
+          onArrowNavigate(block.id, 'right', null)
+        ) {
+          event.preventDefault();
+          return;
+        }
+        onResetPreferredCaretX();
+        return;
+      }
+      const visual = getEditableCaretVisualState(el, block.text, sel.start);
+      if (event.key === 'ArrowUp') {
+        if (
+          visual.isFirstLine &&
+          onArrowNavigate(block.id, 'up', visual.clientX)
+        ) {
+          event.preventDefault();
+        }
+        return;
+      }
+      if (
+        visual.isLastLine &&
+        onArrowNavigate(block.id, 'down', visual.clientX)
+      ) {
+        event.preventDefault();
+      }
+      return;
+    }
+
     if (event.key === 'Enter') {
       event.preventDefault();
       if (!event.repeat) {
-        onEnterInsertTextBlock(block.id);
+        const el = richInputRef.current;
+        const sel = el ? getDomSelectionOffsets(el) : lastSelectionRef.current;
+        onEnterInsertTextBlock(block.id, sel.start, sel.end);
       }
       return;
     }
@@ -2056,6 +2393,14 @@ function EditableTextBlockItem({
         block.id,
         event.key === 'Backspace' ? 'previous' : 'next',
       );
+      return;
+    }
+
+    if (event.key === 'Backspace' && !event.repeat && richInputRef.current) {
+      const sel = getDomSelectionOffsets(richInputRef.current);
+      if (sel.start === 0 && sel.end === 0 && onBackspaceMergePrevious(block.id)) {
+        event.preventDefault();
+      }
     }
   };
 
@@ -2110,14 +2455,31 @@ function EditableTextBlockItem({
         />
       ) : null}
 
+      {showSlashMenu ? (
+        <SlashCommandMenu
+          blockId={block.id}
+          listboxId={slashListboxId}
+          options={slashOptions}
+          highlightedIndex={clampedSlashIndex}
+          disabled={disabled}
+          onHighlightChange={onSlashHighlightChange}
+          onSelect={(kind) => onSelectSlashComponent(block.id, kind)}
+        />
+      ) : null}
+
       {isRichText ? (
         <div
           ref={richInputRef}
           id={inputId}
-          role="textbox"
+          role={showSlashMenu ? 'combobox' : 'textbox'}
           aria-multiline="true"
           aria-label={`${meta.label} content`}
           aria-disabled={disabled ? 'true' : undefined}
+          aria-expanded={showSlashMenu ? true : undefined}
+          aria-haspopup={showSlashMenu ? 'listbox' : undefined}
+          aria-autocomplete={showSlashMenu ? 'list' : undefined}
+          aria-controls={showSlashMenu ? slashListboxId : undefined}
+          aria-activedescendant={showSlashMenu ? activeSlashOptionId : undefined}
           contentEditable={!disabled}
           suppressContentEditableWarning
           enterKeyHint="next"
@@ -2126,7 +2488,11 @@ function EditableTextBlockItem({
           data-empty={block.text.length === 0 ? 'true' : 'false'}
           data-placeholder={meta.placeholder}
           dangerouslySetInnerHTML={{ __html: initialRichHtmlRef.current ?? '' }}
-          onInput={commitRichInputFromDom}
+          onInput={() => {
+            onResetPreferredCaretX();
+            commitRichInputFromDom();
+          }}
+          onMouseDown={onResetPreferredCaretX}
           onFocus={() => {
             if (richInputRef.current) {
               const sel = getDomSelectionOffsets(richInputRef.current);
@@ -2197,18 +2563,26 @@ function EditableTextBlockItem({
         <textarea
           ref={inputRef}
           id={inputId}
+          role={showSlashMenu ? 'combobox' : undefined}
           aria-label={`${meta.label} content`}
+          aria-expanded={showSlashMenu ? true : undefined}
+          aria-haspopup={showSlashMenu ? 'listbox' : undefined}
+          aria-autocomplete={showSlashMenu ? 'list' : undefined}
+          aria-controls={showSlashMenu ? slashListboxId : undefined}
+          aria-activedescendant={showSlashMenu ? activeSlashOptionId : undefined}
           value={block.text}
           rows={rows}
           disabled={disabled}
           enterKeyHint="next"
           placeholder={meta.placeholder}
           data-d-editor-text-input={block.id}
-          onChange={(event) =>
+          onChange={(event) => {
+            onResetPreferredCaretX();
             onTextChange(block.id, event.target.value, {
               caretOffset: event.target.selectionStart,
-            })
-          }
+            });
+          }}
+          onMouseDown={onResetPreferredCaretX}
           onCopy={handleTextareaCopy}
           onCut={handleTextareaCut}
           onPaste={(event) => onPasteInText(block, event)}
@@ -2266,8 +2640,14 @@ interface EditableImageBlockItemProps {
   readonly isFocused: boolean;
   readonly isMenuOpen: boolean;
   readonly shouldAutoFocus: boolean;
-  readonly autoFocusField?: HistorySelectionField | null | undefined;
-  readonly autoFocusCaret?: number | null | undefined;
+  readonly autoFocusField?:
+    | HistorySelectionField
+    | 'choose-image'
+    | null
+    | undefined;
+  readonly autoFocusCaret?: TextCaretPlacement | number | null | undefined;
+  readonly autoFocusVisualLine?: 'first' | 'last' | null | undefined;
+  readonly autoFocusPreferredClientX?: number | null | undefined;
   readonly disabled: boolean;
   readonly imageConfig: DEditorImageConfig | undefined;
   readonly onImportImageUrl: ImageUrlImportHandler | undefined;
@@ -2288,6 +2668,13 @@ interface EditableImageBlockItemProps {
     selectionStart: number,
     selectionEnd: number,
   ) => void;
+  readonly onArrowNavigate: (
+    blockId: string,
+    field: 'block' | 'caption',
+    direction: ArrowNavigationDirection,
+    caretClientX: number | null,
+  ) => boolean;
+  readonly onResetPreferredCaretX: () => void;
   readonly onKeyboardDelete: (
     blockId: string,
     direction: DeleteFocusDirection,
@@ -2331,6 +2718,11 @@ interface RichImageCaptionEditorProps {
     selectionStart: number,
     selectionEnd: number,
   ) => void;
+  readonly onArrowNavigate: (
+    direction: ArrowNavigationDirection,
+    caretClientX: number | null,
+  ) => boolean;
+  readonly onResetPreferredCaretX: () => void;
 }
 
 function RichImageCaptionEditor({
@@ -2342,6 +2734,8 @@ function RichImageCaptionEditor({
   disabled,
   onCaptionChange,
   onToggleCaptionStyle,
+  onArrowNavigate,
+  onResetPreferredCaretX,
 }: RichImageCaptionEditorProps): ReactElement {
   const initialHtmlRef = useRef<string | null>(null);
   if (initialHtmlRef.current === null) {
@@ -2529,6 +2923,58 @@ function RichImageCaptionEditor({
         caretOffset: nextCaret,
         activeStyles: pendingTypingStylesRef.current,
       });
+      return;
+    }
+
+    if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) {
+      return;
+    }
+
+    if (
+      event.key === 'ArrowLeft' ||
+      event.key === 'ArrowRight' ||
+      event.key === 'ArrowUp' ||
+      event.key === 'ArrowDown'
+    ) {
+      const el = inputRef.current;
+      if (!el) {
+        return;
+      }
+      const sel = getDomSelectionOffsets(el);
+      if (sel.start !== sel.end) {
+        onResetPreferredCaretX();
+        return;
+      }
+      if (event.key === 'ArrowLeft') {
+        if (sel.start === 0 && onArrowNavigate('left', null)) {
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
+        onResetPreferredCaretX();
+        return;
+      }
+      if (event.key === 'ArrowRight') {
+        if (sel.start === caption.length && onArrowNavigate('right', null)) {
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
+        onResetPreferredCaretX();
+        return;
+      }
+      const visual = getEditableCaretVisualState(el, caption, sel.start);
+      if (event.key === 'ArrowUp') {
+        if (visual.isFirstLine && onArrowNavigate('up', visual.clientX)) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+        return;
+      }
+      if (visual.isLastLine && onArrowNavigate('down', visual.clientX)) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
     }
   };
 
@@ -2621,7 +3067,11 @@ function RichImageCaptionEditor({
         data-empty={caption.length === 0 ? 'true' : 'false'}
         data-placeholder="Add a caption…"
         dangerouslySetInnerHTML={{ __html: initialHtmlRef.current ?? '' }}
-        onInput={commitFromDom}
+        onInput={() => {
+          onResetPreferredCaretX();
+          commitFromDom();
+        }}
+        onMouseDown={onResetPreferredCaretX}
         onFocus={() => {
           if (inputRef.current) {
             lastSelectionRef.current = getDomSelectionOffsets(inputRef.current);
@@ -2692,6 +3142,8 @@ function EditableImageBlockItem({
   shouldAutoFocus,
   autoFocusField,
   autoFocusCaret,
+  autoFocusVisualLine,
+  autoFocusPreferredClientX,
   disabled,
   imageConfig,
   onImportImageUrl,
@@ -2703,6 +3155,8 @@ function EditableImageBlockItem({
   onAutoFocusHandled,
   onImageChange,
   onToggleCaptionStyle,
+  onArrowNavigate,
+  onResetPreferredCaretX,
   onKeyboardDelete,
   onCopyBlock,
   onCutBlock,
@@ -2710,6 +3164,7 @@ function EditableImageBlockItem({
   onPasteAfterBlock,
 }: EditableImageBlockItemProps): ReactElement {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const chooseImageButtonRef = useRef<HTMLButtonElement | null>(null);
   const altInputRef = useRef<HTMLInputElement | null>(null);
   const captionInputRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -2792,20 +3247,57 @@ function EditableImageBlockItem({
     }
     if (autoFocusField === 'caption' && captionInputRef.current) {
       const el = captionInputRef.current;
+      const caption = block.caption ?? '';
       el.focus();
-      const target =
-        typeof autoFocusCaret === 'number'
-          ? Math.max(0, Math.min(autoFocusCaret, (block.caption ?? '').length))
-          : (block.caption ?? '').length;
+      let target = caption.length;
+      if (autoFocusVisualLine === 'first' || autoFocusVisualLine === 'last') {
+        target = resolveEditableOffsetAtVisualLine(
+          el,
+          caption,
+          autoFocusVisualLine,
+          autoFocusPreferredClientX ?? null,
+        );
+      } else if (autoFocusCaret === 'start') {
+        target = 0;
+      } else if (autoFocusCaret === 'end') {
+        target = caption.length;
+      } else if (typeof autoFocusCaret === 'number') {
+        target = Math.max(0, Math.min(autoFocusCaret, caption.length));
+      }
       setDomSelectionOffsets(el, target, target);
+      if (typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ block: 'nearest' });
+      }
       onAutoFocusHandled();
+      return;
+    }
+    if (autoFocusField === 'choose-image') {
+      const target = chooseImageButtonRef.current ?? containerRef.current;
+      if (target) {
+        target.focus();
+        if (typeof target.scrollIntoView === 'function') {
+          target.scrollIntoView({ block: 'nearest' });
+        }
+        onAutoFocusHandled();
+      }
       return;
     }
     if (containerRef.current) {
       containerRef.current.focus();
+      if (typeof containerRef.current.scrollIntoView === 'function') {
+        containerRef.current.scrollIntoView({ block: 'nearest' });
+      }
       onAutoFocusHandled();
     }
-  }, [shouldAutoFocus, autoFocusField, autoFocusCaret, onAutoFocusHandled]);
+  }, [
+    shouldAutoFocus,
+    autoFocusField,
+    autoFocusCaret,
+    autoFocusVisualLine,
+    autoFocusPreferredClientX,
+    block.caption,
+    onAutoFocusHandled,
+  ]);
 
   const handleBlur = (event: FocusEvent<HTMLDivElement>): void => {
     const nextTarget = event.relatedTarget as Node | null;
@@ -3137,7 +3629,6 @@ function EditableImageBlockItem({
 
     if (
       event.target !== event.currentTarget ||
-      event.repeat ||
       event.shiftKey ||
       event.altKey ||
       event.ctrlKey ||
@@ -3146,7 +3637,27 @@ function EditableImageBlockItem({
       return;
     }
 
-    if (event.key === 'Backspace' || event.key === 'Delete') {
+    if (
+      event.key === 'ArrowUp' ||
+      event.key === 'ArrowDown' ||
+      event.key === 'ArrowLeft' ||
+      event.key === 'ArrowRight'
+    ) {
+      const direction: ArrowNavigationDirection =
+        event.key === 'ArrowUp'
+          ? 'up'
+          : event.key === 'ArrowDown'
+            ? 'down'
+            : event.key === 'ArrowLeft'
+              ? 'left'
+              : 'right';
+      if (onArrowNavigate(block.id, 'block', direction, null)) {
+        event.preventDefault();
+      }
+      return;
+    }
+
+    if (!event.repeat && (event.key === 'Backspace' || event.key === 'Delete')) {
       event.preventDefault();
       cancelUpload();
       onKeyboardDelete(
@@ -3365,6 +3876,7 @@ function EditableImageBlockItem({
                 </span>
                 {hasUploadHandler && !disabled ? (
                   <button
+                    ref={chooseImageButtonRef}
                     type="button"
                     data-d-editor-image-choose={block.id}
                     onClick={triggerFilePicker}
@@ -3411,6 +3923,10 @@ function EditableImageBlockItem({
             onToggleCaptionStyle={(style, selectionStart, selectionEnd) =>
               onToggleCaptionStyle(block.id, style, selectionStart, selectionEnd)
             }
+            onArrowNavigate={(direction, caretClientX) =>
+              onArrowNavigate(block.id, 'caption', direction, caretClientX)
+            }
+            onResetPreferredCaretX={onResetPreferredCaretX}
           />
         ) : captionText.length > 0 ? (
           <figcaption
@@ -3513,8 +4029,15 @@ interface KeyboardGrabSession {
 
 interface PendingFocusBlock {
   readonly blockId: string;
-  readonly field?: HistorySelectionField | null;
+  readonly field?: HistorySelectionField | 'choose-image' | null;
   readonly caret?: TextCaretPlacement | number | null;
+  readonly visualLine?: 'first' | 'last' | null;
+  readonly preferredClientX?: number | null;
+}
+
+interface SlashMenuState {
+  readonly blockId: string;
+  readonly highlightedIndex: number;
 }
 
 /**
@@ -3524,11 +4047,21 @@ interface PendingFocusBlock {
  * left lets users drag and drop components to reorder them.
  */
 export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
-  { document, onChange, image, clipboard, history, className },
+  {
+    document,
+    onChange,
+    autoCreateFirstBlock = false,
+    image,
+    clipboard,
+    history,
+    padding,
+    className,
+  },
   ref,
 ): ReactElement {
   const idPrefix = useId();
   const editorRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
   const emptyInsertTriggerRef = useRef<HTMLButtonElement | null>(null);
   const blockWrapperRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const dragHandleRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
@@ -3536,6 +4069,7 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
   const pendingFlipRectsRef = useRef<Map<string, DOMRect> | null>(null);
   const pendingRefocusHandleIdRef = useRef<string | null>(null);
   const ignoringHandleBlurRef = useRef<boolean>(false);
+  const preferredCaretXRef = useRef<number | null>(null);
   const announceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const documentRef = useRef<DocumentEnvelopeV1>(document);
@@ -3569,7 +4103,11 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
   );
   const pastedUploadBlockIdsRef = useRef<Set<string>>(new Set());
   const preGrabHistoryRef = useRef<DocumentHistoryState | null>(null);
+  const slashPreHistoryRef = useRef<DocumentHistoryState | null>(null);
   const liveGrabPreviewDocRef = useRef<DocumentEnvelopeV1 | null>(null);
+  const initializedDocumentIdRef = useRef<string | null>(
+    document.blocks.length > 0 ? document.id : null,
+  );
 
   // Reconcile history synchronously when host replaces `document` externally or changes config.
   if (
@@ -3588,6 +4126,7 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
           coalesceMs: historyCoalesceMs,
         });
         pastedUploadBlockIdsRef.current.clear();
+        slashPreHistoryRef.current = null;
       }
     }
   } else if (
@@ -3600,6 +4139,7 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
     });
     pastedUploadBlockIdsRef.current.clear();
     preGrabHistoryRef.current = null;
+    slashPreHistoryRef.current = null;
     liveGrabPreviewDocRef.current = null;
   } else if (
     historyRef.current.maxEntries !== historyMaxEntries ||
@@ -3627,9 +4167,41 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
     notifyHistoryStatusIfChanged();
   }, [document, historyEnabled, historyMaxEntries, historyCoalesceMs, notifyHistoryStatusIfChanged]);
 
-  const [openSlotIndex, setOpenSlotIndex] = useState<number | null>(null);
+  useEffect(() => {
+    if (document.blocks.length > 0) {
+      initializedDocumentIdRef.current = document.id;
+      return;
+    }
+    if (!autoCreateFirstBlock || !onChangeRef.current) {
+      return;
+    }
+    if (initializedDocumentIdRef.current === document.id) {
+      return;
+    }
+    initializedDocumentIdRef.current = document.id;
+    const nextId = generateNextBlockId(document);
+    const seededDoc = insertBlock(
+      document,
+      createBlockFromVariant(nextId, 'text', ''),
+      0,
+    );
+    historyRef.current = createDocumentHistory(seededDoc, {
+      maxEntries: historyMaxEntries,
+      coalesceMs: historyCoalesceMs,
+    });
+    notifyHistoryStatusIfChanged();
+    onChangeRef.current(seededDoc);
+  }, [
+    autoCreateFirstBlock,
+    document,
+    historyCoalesceMs,
+    historyMaxEntries,
+    notifyHistoryStatusIfChanged,
+  ]);
+
   const [focusedBlockId, setFocusedBlockId] = useState<string | null>(null);
   const [openMenuBlockId, setOpenMenuBlockId] = useState<string | null>(null);
+  const [slashMenu, setSlashMenu] = useState<SlashMenuState | null>(null);
   const suppressNextHandleClickRef = useRef<string | null>(null);
   const suppressHandleClickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
@@ -3875,18 +4447,21 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
         return;
       }
       if (historyEnabledRef.current && historyRef.current) {
+        const hasSelectionAfter =
+          options !== undefined &&
+          Object.prototype.hasOwnProperty.call(options, 'selectionAfter');
         if (options?.amendPresent) {
           historyRef.current = replaceHistoryPresent(historyRef.current, nextDoc, {
             coalesceKey: options.amendCoalesceKey ?? null,
+            ...(hasSelectionAfter
+              ? { selection: options.selectionAfter ?? null }
+              : {}),
           });
         } else {
           const selectionBefore: HistorySelection | null =
             options && Object.prototype.hasOwnProperty.call(options, 'selectionBefore')
               ? (options.selectionBefore ?? null)
               : readActiveDomSelection();
-          const hasSelectionAfter =
-            options !== undefined &&
-            Object.prototype.hasOwnProperty.call(options, 'selectionAfter');
           historyRef.current = recordHistoryChange(historyRef.current, nextDoc, {
             coalesceKey: options?.coalesceKey ?? null,
             timestampMs: Date.now(),
@@ -3945,9 +4520,10 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
       }
 
       historyRef.current = result.state;
+      slashPreHistoryRef.current = null;
       pastedUploadBlockIdsRef.current.clear();
       dropUploadsRemovedByTransition(prevDoc, result.document);
-      setOpenSlotIndex(null);
+      setSlashMenu(null);
       setKeyboardGrab(null);
 
       const sel = result.selection;
@@ -4005,6 +4581,7 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
     historyRef.current = clearDocumentHistory(historyRef.current, {
       document: documentRef.current,
     });
+    slashPreHistoryRef.current = null;
     pastedUploadBlockIdsRef.current.clear();
     notifyHistoryStatusIfChanged();
   }, [notifyHistoryStatusIfChanged]);
@@ -4172,13 +4749,13 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
         const firstBlock = blocks[0];
         const firstEl = firstBlock ? blockWrapperRefs.current.get(firstBlock.id) : null;
         if (firstEl) {
-          markerY = firstEl.getBoundingClientRect().top - HALF_BLOCK_STACK_GAP_PX;
+          markerY = firstEl.getBoundingClientRect().top;
         }
       } else if (insertionIndex >= blocks.length) {
         const lastBlock = blocks[blocks.length - 1];
         const lastEl = lastBlock ? blockWrapperRefs.current.get(lastBlock.id) : null;
         if (lastEl) {
-          markerY = lastEl.getBoundingClientRect().bottom + HALF_BLOCK_STACK_GAP_PX;
+          markerY = lastEl.getBoundingClientRect().bottom;
         }
       } else {
         const prevBlock = blocks[insertionIndex - 1];
@@ -4194,10 +4771,29 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
       }
 
       if (markerY !== null) {
+        let dropX = editorRect.left;
+        let dropW = editorRect.width;
+        const contentEl = contentRef.current;
+        if (contentEl) {
+          const contentRect = contentEl.getBoundingClientRect();
+          const computedStyle =
+            typeof window !== 'undefined' &&
+            typeof window.getComputedStyle === 'function'
+              ? window.getComputedStyle(contentEl)
+              : null;
+          const paddingLeft = computedStyle
+            ? Number.parseFloat(computedStyle.paddingLeft) || 0
+            : 0;
+          const paddingRight = computedStyle
+            ? Number.parseFloat(computedStyle.paddingRight) || 0
+            : 0;
+          dropX = contentRect.left + paddingLeft;
+          dropW = Math.max(0, contentRect.width - paddingLeft - paddingRight);
+        }
         editorEl.setAttribute('data-drop', 'true');
-        editorEl.style.setProperty('--drop-x', `${editorRect.left}px`);
+        editorEl.style.setProperty('--drop-x', `${dropX}px`);
         editorEl.style.setProperty('--drop-y', `${markerY}px`);
-        editorEl.style.setProperty('--drop-w', `${editorRect.width}px`);
+        editorEl.style.setProperty('--drop-w', `${dropW}px`);
       } else {
         clearDropMarker();
       }
@@ -4431,12 +5027,41 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
       ? openMenuBlockId
       : null;
 
+  const dismissSlashMenu = useCallback(
+    (blockId?: string, options?: { readonly commitBarrier?: boolean }): void => {
+      setSlashMenu((current) => {
+        if (current === null) {
+          return null;
+        }
+        if (blockId !== undefined && current.blockId !== blockId) {
+          return current;
+        }
+        return null;
+      });
+      if (
+        blockId === undefined ||
+        slashMenu === null ||
+        slashMenu.blockId === blockId
+      ) {
+        slashPreHistoryRef.current = null;
+        if (
+          options?.commitBarrier &&
+          historyEnabledRef.current &&
+          historyRef.current
+        ) {
+          historyRef.current = commitHistoryBarrier(historyRef.current);
+        }
+      }
+    },
+    [slashMenu],
+  );
+
   const toggleBlockMenu = useCallback(
     (blockId: string, label?: string): void => {
       if (disabled) {
         return;
       }
-      setOpenSlotIndex(null);
+      dismissSlashMenu(undefined, { commitBarrier: true });
       setKeyboardGrab(null);
       setOpenMenuBlockId((current) => {
         const next = current === blockId ? null : blockId;
@@ -4513,65 +5138,255 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
     };
   }, [activeOpenMenuId]);
 
-  const handleToggleSlot = (index: number): void => {
-    setOpenMenuBlockId(null);
-    setOpenSlotIndex((current) => (current === index ? null : index));
-  };
+  const activeSlashMenuBlockId =
+    slashMenu !== null &&
+    document.blocks.some(
+      (block) =>
+        block.id === slashMenu.blockId &&
+        !isImageBlock(block) &&
+        parseSlashQuery(block.text) !== null,
+    )
+      ? slashMenu.blockId
+      : null;
 
-  const handleInsert = (index: number, kind: InsertableComponent): void => {
+  useEffect(() => {
+    if (activeSlashMenuBlockId === null || typeof window === 'undefined') {
+      return;
+    }
+    const handleDocumentPointerDown = (event: PointerEvent): void => {
+      const target = event.target as HTMLElement | null;
+      if (!target) {
+        dismissSlashMenu(activeSlashMenuBlockId, { commitBarrier: true });
+        return;
+      }
+      if (
+        target.closest(
+          `[data-d-editor-slash-menu="${activeSlashMenuBlockId}"]`,
+        ) ||
+        target.closest(
+          `[data-d-editor-text-input="${activeSlashMenuBlockId}"]`,
+        )
+      ) {
+        return;
+      }
+      dismissSlashMenu(activeSlashMenuBlockId, { commitBarrier: true });
+    };
+    window.document.addEventListener('pointerdown', handleDocumentPointerDown);
+    return () => {
+      window.document.removeEventListener(
+        'pointerdown',
+        handleDocumentPointerDown,
+      );
+    };
+  }, [activeSlashMenuBlockId, dismissSlashMenu]);
+
+  const handleInsert = (index: number): void => {
     if (!onChange) {
       return;
     }
     const selectionBefore = readActiveDomSelection();
     const currentDoc = documentRef.current;
     const nextId = generateNextBlockId(currentDoc);
-    const nextBlock =
-      kind === 'image'
-        ? createImageBlock(nextId)
-        : createBlockFromVariant(nextId, kind, '');
+    const nextBlock = createBlockFromVariant(nextId, 'text', '');
     const nextDoc = insertBlock(currentDoc, nextBlock, index);
-    setOpenSlotIndex(null);
     setOpenMenuBlockId(null);
+    dismissSlashMenu();
     setPendingFocusEmptyTrigger(0);
     setPendingFocusEditorRoot(0);
     setFocusedBlockId(nextId);
     setPendingFocusBlock({
       blockId: nextId,
-      field: kind === 'image' ? 'block' : 'text',
-      caret: kind === 'image' ? null : 0,
+      field: 'text',
+      caret: 0,
     });
     commitDocumentChange(nextDoc, {
       coalesceKey: null,
       selectionBefore,
       selectionAfter: {
         blockId: nextId,
-        field: kind === 'image' ? 'block' : 'text',
-        caretOffset: kind === 'image' ? null : 0,
+        field: 'text',
+        caretOffset: 0,
       },
     });
   };
 
-  const handleInsertTextAfterBlock = (blockId: string): void => {
+  const handleInsertTextAfterBlock = (
+    blockId: string,
+    selectionStart?: number,
+    selectionEnd?: number,
+  ): void => {
     if (!onChange) {
       return;
     }
-    const currentIndex = documentRef.current.blocks.findIndex(
-      (block) => block.id === blockId,
-    );
-    if (currentIndex === -1) {
+    const currentDoc = documentRef.current;
+    const existing = currentDoc.blocks.find((block) => block.id === blockId);
+    if (!existing || isImageBlock(existing)) {
       return;
     }
-    handleInsert(currentIndex + 1, 'text');
+    const textLen = existing.text.length;
+    const start =
+      selectionStart !== undefined
+        ? Math.max(0, Math.min(selectionStart, textLen))
+        : textLen;
+    const end =
+      selectionEnd !== undefined
+        ? Math.max(start, Math.min(selectionEnd, textLen))
+        : start;
+
+    const splitResult = splitTextBlock(currentDoc, blockId, start, end);
+    const nextId = splitResult.insertedBlockId;
+    const selectionBefore: HistorySelection = {
+      blockId,
+      field: 'text',
+      caretOffset: start,
+    };
+
+    setOpenMenuBlockId(null);
+    dismissSlashMenu();
+    setPendingFocusEmptyTrigger(0);
+    setPendingFocusEditorRoot(0);
+    setFocusedBlockId(nextId);
+    setPendingFocusBlock({
+      blockId: nextId,
+      field: 'text',
+      caret: 0,
+    });
+    commitDocumentChange(splitResult.document, {
+      coalesceKey: null,
+      selectionBefore,
+      selectionAfter: {
+        blockId: nextId,
+        field: 'text',
+        caretOffset: 0,
+      },
+    });
+  };
+
+  const handleMergeWithPreviousTextBlock = (blockId: string): boolean => {
+    if (!onChange) {
+      return false;
+    }
+    const currentDoc = documentRef.current;
+    const currentIndex = currentDoc.blocks.findIndex(
+      (block) => block.id === blockId,
+    );
+    if (currentIndex <= 0) {
+      return false;
+    }
+    const existing = currentDoc.blocks[currentIndex];
+    const previous = currentDoc.blocks[currentIndex - 1];
+    if (
+      !existing ||
+      !previous ||
+      isImageBlock(existing) ||
+      isImageBlock(previous)
+    ) {
+      return false;
+    }
+
+    const mergeResult = mergeTextBlockWithPrevious(currentDoc, blockId);
+    setOpenMenuBlockId(null);
+    dismissSlashMenu();
+    setPendingFocusEmptyTrigger(0);
+    setPendingFocusEditorRoot(0);
+    setFocusedBlockId(mergeResult.targetBlockId);
+    setPendingFocusBlock({
+      blockId: mergeResult.targetBlockId,
+      field: 'text',
+      caret: mergeResult.caretOffset,
+    });
+    commitDocumentChange(mergeResult.document, {
+      coalesceKey: null,
+      selectionBefore: {
+        blockId,
+        field: 'text',
+        caretOffset: 0,
+      },
+      selectionAfter: {
+        blockId: mergeResult.targetBlockId,
+        field: 'text',
+        caretOffset: mergeResult.caretOffset,
+      },
+    });
+    return true;
+  };
+
+  const resetPreferredCaretX = useCallback((): void => {
+    preferredCaretXRef.current = null;
+  }, []);
+
+  const handleArrowNavigate = (
+    blockId: string,
+    sourceField: ArrowNavigationSourceField,
+    direction: ArrowNavigationDirection,
+    caretClientX: number | null,
+  ): boolean => {
+    if (disabled) {
+      return false;
+    }
+    const target = resolveAdjacentBlockNavigation(
+      documentRef.current.blocks,
+      blockId,
+      sourceField,
+      direction,
+    );
+    if (!target) {
+      return false;
+    }
+
+    const isVertical = direction === 'up' || direction === 'down';
+    if (!isVertical) {
+      preferredCaretXRef.current = null;
+    } else if (preferredCaretXRef.current === null && caretClientX !== null) {
+      preferredCaretXRef.current = caretClientX;
+    }
+
+    if (historyEnabled && historyRef.current) {
+      historyRef.current = commitHistoryBarrier(historyRef.current);
+    }
+    setOpenMenuBlockId(null);
+    setPendingFocusEmptyTrigger(0);
+    setPendingFocusEditorRoot(0);
+    setFocusedBlockId(target.blockId);
+
+    const visualLine: 'first' | 'last' | null =
+      target.placement === 'first-line'
+        ? 'first'
+        : target.placement === 'last-line'
+          ? 'last'
+          : null;
+    const caret: TextCaretPlacement | null =
+      target.field === 'block'
+        ? null
+        : target.placement === 'start'
+          ? 'start'
+          : target.placement === 'end'
+            ? 'end'
+            : null;
+
+    setPendingFocusBlock({
+      blockId: target.blockId,
+      field: target.field,
+      caret,
+      visualLine,
+      preferredClientX: visualLine !== null ? preferredCaretXRef.current : null,
+    });
+    return true;
   };
 
   const handleFocusBlock = (blockId: string): void => {
     setFocusedBlockId(blockId);
-    setOpenSlotIndex(null);
     setOpenMenuBlockId((current) => (current === blockId ? current : null));
+    if (slashMenu !== null && slashMenu.blockId !== blockId) {
+      dismissSlashMenu(undefined, { commitBarrier: true });
+    }
   };
 
   const handleBlurBlock = (blockId: string): void => {
     setFocusedBlockId((current) => (current === blockId ? null : current));
+    if (slashMenu?.blockId === blockId) {
+      dismissSlashMenu(blockId, { commitBarrier: true });
+    }
     if (historyEnabled && historyRef.current) {
       historyRef.current = commitHistoryBarrier(historyRef.current);
     }
@@ -4597,6 +5412,83 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
       caretAfter: nextCaret,
       activeStyles: meta?.activeStyles,
     });
+
+    const isSlashActiveForBlock = activeSlashMenuBlockId === blockId;
+    if (
+      !isSlashActiveForBlock &&
+      existing &&
+      !isImageBlock(existing) &&
+      existing.text.length === 0 &&
+      nextText === '/' &&
+      !meta?.forceNewEntry
+    ) {
+      slashPreHistoryRef.current = historyEnabledRef.current
+        ? historyRef.current
+        : null;
+      setOpenMenuBlockId(null);
+      setSlashMenu({ blockId, highlightedIndex: 0 });
+      commitDocumentChange(nextDoc, {
+        coalesceKey: getHistoryCoalesceKey('slash', blockId),
+        selectionBefore: {
+          blockId,
+          field: 'text',
+          caretOffset: 0,
+        },
+        selectionAfter: {
+          blockId,
+          field: 'text',
+          caretOffset: nextCaret,
+        },
+      });
+      return;
+    }
+
+    if (isSlashActiveForBlock) {
+      const nextSlashQuery = parseSlashQuery(nextText);
+      if (nextSlashQuery !== null) {
+        setSlashMenu({ blockId, highlightedIndex: 0 });
+        commitDocumentChange(nextDoc, {
+          amendPresent: true,
+          amendCoalesceKey: getHistoryCoalesceKey('slash', blockId),
+          selectionAfter: {
+            blockId,
+            field: 'text',
+            caretOffset: nextCaret,
+          },
+        });
+        return;
+      }
+
+      const preHistory = slashPreHistoryRef.current;
+      slashPreHistoryRef.current = null;
+      setSlashMenu(null);
+      if (
+        nextText.length === 0 &&
+        preHistory !== null &&
+        historyEnabledRef.current &&
+        areDocumentsEqual(preHistory.present.document, nextDoc)
+      ) {
+        historyRef.current = preHistory;
+        notifyHistoryStatusIfChanged();
+        onChange(nextDoc);
+        return;
+      }
+      commitDocumentChange(nextDoc, {
+        coalesceKey: null,
+        selectionBefore: {
+          blockId,
+          field: 'text',
+          caretOffset: prevLength,
+        },
+        selectionAfter: {
+          blockId,
+          field: 'text',
+          caretOffset: nextCaret,
+        },
+      });
+      return;
+    }
+
     commitDocumentChange(nextDoc, {
       coalesceKey: getHistoryCoalesceKey('text', blockId),
       forceNewEntry: meta?.forceNewEntry ?? false,
@@ -4610,6 +5502,86 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
         field: 'text',
         caretOffset: nextCaret,
       },
+    });
+  };
+
+  const handleSelectSlashComponent = (
+    blockId: string,
+    kind: SlashComponentKind,
+  ): void => {
+    if (!onChange) {
+      return;
+    }
+    const currentDoc = documentRef.current;
+    const existing = currentDoc.blocks.find((block) => block.id === blockId);
+    if (!existing || isImageBlock(existing)) {
+      dismissSlashMenu(blockId);
+      return;
+    }
+    const nextBlock =
+      kind === 'image'
+        ? createImageBlock(blockId)
+        : createBlockFromVariant(blockId, kind, '');
+    const nextDoc = updateBlock(currentDoc, blockId, nextBlock);
+    const preHistory = slashPreHistoryRef.current;
+    slashPreHistoryRef.current = null;
+    setSlashMenu(null);
+    setOpenMenuBlockId(null);
+    setPendingFocusEmptyTrigger(0);
+    setPendingFocusEditorRoot(0);
+    setFocusedBlockId(blockId);
+    setPendingFocusBlock(
+      kind === 'image'
+        ? {
+            blockId,
+            field: 'choose-image',
+            caret: null,
+          }
+        : {
+            blockId,
+            field: 'text',
+            caret: 0,
+          },
+    );
+
+    const selectionAfter: HistorySelection = {
+      blockId,
+      field: kind === 'image' ? 'block' : 'text',
+      caretOffset: kind === 'image' ? null : 0,
+    };
+
+    if (historyEnabledRef.current && historyRef.current) {
+      if (
+        preHistory !== null &&
+        areDocumentsEqual(preHistory.present.document, nextDoc)
+      ) {
+        historyRef.current = preHistory;
+        notifyHistoryStatusIfChanged();
+        onChange(nextDoc);
+        return;
+      }
+      if (
+        historyRef.current.present.coalesceKey ===
+          getHistoryCoalesceKey('slash', blockId) &&
+        historyRef.current.past.length > 0
+      ) {
+        commitDocumentChange(nextDoc, {
+          amendPresent: true,
+          amendCoalesceKey: null,
+          selectionAfter,
+        });
+        return;
+      }
+    }
+
+    commitDocumentChange(nextDoc, {
+      coalesceKey: null,
+      selectionBefore: {
+        blockId,
+        field: 'text',
+        caretOffset: existing.text.length,
+      },
+      selectionAfter,
     });
   };
 
@@ -4921,8 +5893,8 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
         return;
       }
       session.isDragging = true;
-      setOpenSlotIndex(null);
       setOpenMenuBlockId(null);
+      dismissSlashMenu(undefined, { commitBarrier: true });
       setFocusedBlockId(null);
       setKeyboardGrab(null);
       setDraggingBlockId(block.id);
@@ -5081,7 +6053,6 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
         return;
       }
       if (!isGrabbed) {
-        setOpenSlotIndex(null);
         setOpenMenuBlockId(null);
         setFocusedBlockId(null);
         preGrabHistoryRef.current = historyRef.current;
@@ -5215,6 +6186,7 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
     const nextDoc = removeBlock(currentDoc, blockId);
     setFocusedBlockId((current) => (current === blockId ? null : current));
     setOpenMenuBlockId((current) => (current === blockId ? null : current));
+    dismissSlashMenu(blockId);
     setKeyboardGrab((current) => (current?.blockId === blockId ? null : current));
     if (nextDoc.blocks.length === 0) {
       setPendingFocusBlock(null);
@@ -5259,8 +6231,8 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
       direction,
     );
     const nextDoc = removeBlock(currentDoc, blockId);
-    setOpenSlotIndex(null);
     setOpenMenuBlockId((current) => (current === blockId ? null : current));
+    dismissSlashMenu(blockId);
     setKeyboardGrab((current) => (current?.blockId === blockId ? null : current));
 
     let selectionAfter: HistorySelection | null = null;
@@ -5333,6 +6305,7 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
     const nextDoc = removeBlock(currentDoc, blockId);
     setFocusedBlockId((current) => (current === blockId ? null : current));
     setOpenMenuBlockId((current) => (current === blockId ? null : current));
+    dismissSlashMenu(blockId);
     setKeyboardGrab((current) => (current?.blockId === blockId ? null : current));
     if (nextDoc.blocks.length === 0) {
       setPendingFocusBlock(null);
@@ -5366,8 +6339,8 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
     const nextField: HistorySelectionField =
       cloned && !isImageBlock(cloned) ? 'text' : 'block';
     const nextCaret = cloned && !isImageBlock(cloned) ? cloned.text.length : null;
-    setOpenSlotIndex(null);
     setOpenMenuBlockId(null);
+    dismissSlashMenu();
     setPendingFocusEmptyTrigger(0);
     setPendingFocusEditorRoot(0);
     setFocusedBlockId(result.duplicatedBlockId);
@@ -5435,7 +6408,6 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
         placeholders,
         { preserveSingleBlockType: true },
       );
-      setOpenSlotIndex(null);
       setPendingFocusEmptyTrigger(0);
       setPendingFocusEditorRoot(0);
       if (result.focusBlockId !== null) {
@@ -5510,7 +6482,6 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
       parsed.blocks,
       { preserveSingleBlockType: parsed.preserveSingleBlockType },
     );
-    setOpenSlotIndex(null);
     setPendingFocusEmptyTrigger(0);
     setPendingFocusEditorRoot(0);
     const focusBlock =
@@ -5524,6 +6495,7 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
           ? 'block'
           : 'text';
     if (result.focusBlockId !== null) {
+      dismissSlashMenu();
       setFocusedBlockId(result.focusBlockId);
       setPendingFocusBlock({
         blockId: result.focusBlockId,
@@ -5725,12 +6697,7 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
       return;
     }
     const resolvedIndex =
-      slotIndex ??
-      (openSlotIndex !== null
-        ? openSlotIndex
-        : documentRef.current.blocks.length === 0
-          ? 0
-          : null);
+      slotIndex ?? (documentRef.current.blocks.length === 0 ? 0 : null);
     if (resolvedIndex === null) {
       return;
     }
@@ -5748,6 +6715,11 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
     applyClipboardPasteResult({ kind: 'empty', index: resolvedIndex }, parsed);
   };
 
+  const paddingPresentation = resolveEditorPaddingPresentation(padding);
+  const editorStyles = paddingPresentation.extraStyleCss
+    ? `${EDITOR_PADDING_BASE_STYLES}\n${paddingPresentation.extraStyleCss}\n${INSERT_SLOT_STYLES}`
+    : `${EDITOR_PADDING_BASE_STYLES}\n${INSERT_SLOT_STYLES}`;
+
   return (
     <div
       ref={editorRef}
@@ -5758,21 +6730,19 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
       data-block-count={String(document.blocks.length)}
       data-d-editor-scrolling={isMobileScrolling ? 'true' : 'false'}
       data-d-editor-dragging={draggingBlockId !== null ? 'true' : 'false'}
+      data-d-editor-custom-bp={paddingPresentation.customBreakpointKey}
       className={className}
       onKeyDown={handleRootKeyDown}
       onPaste={(event) => handlePasteAtEmptyOrSlot(event)}
       style={{
+        ...paddingPresentation.cssVars,
         position: 'relative',
-        display: 'flex',
-        flexDirection: 'column',
-        gap: `${BLOCK_STACK_GAP_PX}px`,
-        paddingBlock: `${EDITOR_VERTICAL_PADDING_PX}px`,
         color: '#0f172a',
         overflow: 'visible',
         outline: 'none',
       }}
     >
-      <style>{INSERT_SLOT_STYLES}</style>
+      <style>{editorStyles}</style>
       <div
         role="status"
         aria-live="polite"
@@ -5782,7 +6752,8 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
       >
         {liveAnnouncement || statusMessage}
       </div>
-      {document.blocks.length === 0 ? (
+      <div ref={contentRef} data-d-editor-content="">
+        {document.blocks.length === 0 ? (
         <div
           tabIndex={disabled ? undefined : 0}
           data-d-editor-empty=""
@@ -5805,14 +6776,11 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
             index={0}
             positionLabel="first component"
             compact={false}
-            isOpen={openSlotIndex === 0}
-            pickerId={`${idPrefix}-picker-0`}
             disabled={disabled}
             triggerRef={(node) => {
               emptyInsertTriggerRef.current = node;
             }}
-            onToggle={handleToggleSlot}
-            onSelect={handleInsert}
+            onInsert={handleInsert}
           />
         </div>
       ) : (
@@ -5825,6 +6793,7 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
           const isMenuOpenThis = activeOpenMenuId === block.id;
           const menuId = `${idPrefix}-floating-menu-${block.id}`;
           const blockLabel = getBlockDisplayLabel(block);
+          const blockPadding = getBlockVerticalPadding(block);
 
           return (
             <div
@@ -5843,10 +6812,8 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
               data-d-editor-block-grabbed={isKeyboardGrabbed ? 'true' : undefined}
               style={{
                 position: 'relative',
-                display: 'grid',
-                gridTemplateColumns: 'auto minmax(0, 1fr) auto',
-                columnGap: '4px',
-                alignItems: 'start',
+                paddingBlockStart: `${blockPadding.top}px`,
+                paddingBlockEnd: `${blockPadding.bottom}px`,
               }}
             >
               {index === 0 ? (
@@ -5855,130 +6822,178 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
                   positionLabel="at top"
                   compact
                   placement="top"
-                  isOpen={openSlotIndex === 0}
-                  pickerId={`${idPrefix}-picker-0`}
                   disabled={disabled}
-                  onToggle={handleToggleSlot}
-                  onSelect={handleInsert}
+                  onInsert={handleInsert}
                 />
               ) : null}
 
-              <DragHandleButton
-                blockId={block.id}
-                label={blockLabel}
-                topOffsetPx={getDragHandleTopOffsetPx(block)}
-                disabled={disabled}
-                isMenuOpen={isMenuOpenThis}
-                menuId={menuId}
-                isKeyboardGrabbed={isKeyboardGrabbed}
-                buttonRef={(node) => {
-                  if (node) {
-                    dragHandleRefs.current.set(block.id, node);
-                  } else {
-                    dragHandleRefs.current.delete(block.id);
-                  }
+              <div
+                data-d-editor-block-row={block.id}
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'auto minmax(0, 1fr) auto',
+                  columnGap: '4px',
+                  alignItems: 'start',
                 }}
-                onPointerDown={(event) =>
-                  handleDragHandlePointerDown(event, block, index)
-                }
-                onClick={() => handleDragHandleClick(block)}
-                onKeyDown={(event) =>
-                  handleDragHandleKeyDown(event, block, index)
-                }
-                onBlur={() => handleDragHandleBlur(block.id)}
-              />
+              >
+                <DragHandleButton
+                  blockId={block.id}
+                  label={blockLabel}
+                  topOffsetPx={getDragHandleTopOffsetPx(block)}
+                  disabled={disabled}
+                  isMenuOpen={isMenuOpenThis}
+                  menuId={menuId}
+                  isKeyboardGrabbed={isKeyboardGrabbed}
+                  buttonRef={(node) => {
+                    if (node) {
+                      dragHandleRefs.current.set(block.id, node);
+                    } else {
+                      dragHandleRefs.current.delete(block.id);
+                    }
+                  }}
+                  onPointerDown={(event) =>
+                    handleDragHandlePointerDown(event, block, index)
+                  }
+                  onClick={() => handleDragHandleClick(block)}
+                  onKeyDown={(event) =>
+                    handleDragHandleKeyDown(event, block, index)
+                  }
+                  onBlur={() => handleDragHandleBlur(block.id)}
+                />
 
-              <div style={{ minWidth: 0 }}>
-                {isImageBlock(block) ? (
-                  <EditableImageBlockItem
-                    block={block}
-                    idPrefix={idPrefix}
-                    menuId={menuId}
-                    isFocused={isFocusedThis}
-                    isMenuOpen={isMenuOpenThis}
-                    shouldAutoFocus={pendingFocusBlock?.blockId === block.id}
-                    autoFocusField={
-                      pendingFocusBlock?.blockId === block.id
-                        ? pendingFocusBlock.field
-                        : undefined
-                    }
-                    autoFocusCaret={
-                      pendingFocusBlock?.blockId === block.id &&
-                      typeof pendingFocusBlock.caret === 'number'
-                        ? pendingFocusBlock.caret
-                        : undefined
-                    }
-                    disabled={disabled}
-                    imageConfig={image}
-                    onImportImageUrl={clipboard?.onImportImageUrl}
-                    pendingUploadTask={activeUploadTasks[block.id]}
-                    onPendingUploadSettled={handlePendingUploadSettled}
-                    onFocusBlock={handleFocusBlock}
-                    onBlurBlock={handleBlurBlock}
-                    onCloseMenu={closeBlockMenu}
-                    onAutoFocusHandled={() => setPendingFocusBlock(null)}
-                    onImageChange={handleImageChange}
-                    onToggleCaptionStyle={handleToggleImageCaptionStyle}
-                    onKeyboardDelete={handleKeyboardDelete}
-                    onCopyBlock={handleCopyBlock}
-                    onCutBlock={handleCutBlock}
-                    onDuplicateBlock={handleDuplicateBlock}
-                    onPasteAfterBlock={handlePasteAfterBlock}
-                  />
-                ) : (
-                  <EditableTextBlockItem
-                    block={block}
-                    idPrefix={idPrefix}
-                    menuId={menuId}
-                    isFocused={isFocusedThis}
-                    isMenuOpen={isMenuOpenThis}
-                    shouldAutoFocus={pendingFocusBlock?.blockId === block.id}
-                    autoFocusCaret={
-                      pendingFocusBlock?.blockId === block.id
-                        ? pendingFocusBlock.caret
-                        : undefined
-                    }
-                    disabled={disabled}
-                    onFocusBlock={handleFocusBlock}
-                    onBlurBlock={handleBlurBlock}
-                    onCloseMenu={closeBlockMenu}
-                    onAutoFocusHandled={() => setPendingFocusBlock(null)}
-                    onTextChange={handleTextChange}
-                    onToggleTextStyle={handleToggleTextStyle}
-                    onVariantChange={handleVariantChange}
-                    onEnterInsertTextBlock={handleInsertTextAfterBlock}
-                    onKeyboardDelete={handleKeyboardDelete}
-                    onCopyBlock={handleCopyBlock}
-                    onCutBlock={handleCutBlock}
-                    onDuplicateBlock={handleDuplicateBlock}
-                    onPasteInText={handlePasteInText}
-                  />
-                )}
+                <div style={{ minWidth: 0 }}>
+                  {isImageBlock(block) ? (
+                    <EditableImageBlockItem
+                      block={block}
+                      idPrefix={idPrefix}
+                      menuId={menuId}
+                      isFocused={isFocusedThis}
+                      isMenuOpen={isMenuOpenThis}
+                      shouldAutoFocus={pendingFocusBlock?.blockId === block.id}
+                      autoFocusField={
+                        pendingFocusBlock?.blockId === block.id
+                          ? pendingFocusBlock.field
+                          : undefined
+                      }
+                      autoFocusCaret={
+                        pendingFocusBlock?.blockId === block.id
+                          ? pendingFocusBlock.caret
+                          : undefined
+                      }
+                      autoFocusVisualLine={
+                        pendingFocusBlock?.blockId === block.id
+                          ? pendingFocusBlock.visualLine
+                          : undefined
+                      }
+                      autoFocusPreferredClientX={
+                        pendingFocusBlock?.blockId === block.id
+                          ? pendingFocusBlock.preferredClientX
+                          : undefined
+                      }
+                      disabled={disabled}
+                      imageConfig={image}
+                      onImportImageUrl={clipboard?.onImportImageUrl}
+                      pendingUploadTask={activeUploadTasks[block.id]}
+                      onPendingUploadSettled={handlePendingUploadSettled}
+                      onFocusBlock={handleFocusBlock}
+                      onBlurBlock={handleBlurBlock}
+                      onCloseMenu={closeBlockMenu}
+                      onAutoFocusHandled={() => setPendingFocusBlock(null)}
+                      onImageChange={handleImageChange}
+                      onToggleCaptionStyle={handleToggleImageCaptionStyle}
+                      onArrowNavigate={handleArrowNavigate}
+                      onResetPreferredCaretX={resetPreferredCaretX}
+                      onKeyboardDelete={handleKeyboardDelete}
+                      onCopyBlock={handleCopyBlock}
+                      onCutBlock={handleCutBlock}
+                      onDuplicateBlock={handleDuplicateBlock}
+                      onPasteAfterBlock={handlePasteAfterBlock}
+                    />
+                  ) : (
+                    <EditableTextBlockItem
+                      block={block}
+                      idPrefix={idPrefix}
+                      menuId={menuId}
+                      isFocused={isFocusedThis}
+                      isMenuOpen={isMenuOpenThis}
+                      isSlashMenuOpen={activeSlashMenuBlockId === block.id}
+                      slashHighlightIndex={
+                        activeSlashMenuBlockId === block.id && slashMenu !== null
+                          ? slashMenu.highlightedIndex
+                          : 0
+                      }
+                      shouldAutoFocus={pendingFocusBlock?.blockId === block.id}
+                      autoFocusCaret={
+                        pendingFocusBlock?.blockId === block.id
+                          ? pendingFocusBlock.caret
+                          : undefined
+                      }
+                      autoFocusVisualLine={
+                        pendingFocusBlock?.blockId === block.id
+                          ? pendingFocusBlock.visualLine
+                          : undefined
+                      }
+                      autoFocusPreferredClientX={
+                        pendingFocusBlock?.blockId === block.id
+                          ? pendingFocusBlock.preferredClientX
+                          : undefined
+                      }
+                      disabled={disabled}
+                      onFocusBlock={handleFocusBlock}
+                      onBlurBlock={handleBlurBlock}
+                      onCloseMenu={closeBlockMenu}
+                      onSlashHighlightChange={(nextIndex) =>
+                        setSlashMenu((current) =>
+                          current && current.blockId === block.id
+                            ? { blockId: block.id, highlightedIndex: nextIndex }
+                            : current,
+                        )
+                      }
+                      onSelectSlashComponent={handleSelectSlashComponent}
+                      onDismissSlashMenu={(id) =>
+                        dismissSlashMenu(id, { commitBarrier: true })
+                      }
+                      onAutoFocusHandled={() => setPendingFocusBlock(null)}
+                      onTextChange={handleTextChange}
+                      onToggleTextStyle={handleToggleTextStyle}
+                      onVariantChange={handleVariantChange}
+                      onEnterInsertTextBlock={handleInsertTextAfterBlock}
+                      onBackspaceMergePrevious={handleMergeWithPreviousTextBlock}
+                      onArrowNavigate={(id, direction, caretClientX) =>
+                        handleArrowNavigate(id, 'text', direction, caretClientX)
+                      }
+                      onResetPreferredCaretX={resetPreferredCaretX}
+                      onKeyboardDelete={handleKeyboardDelete}
+                      onCopyBlock={handleCopyBlock}
+                      onCutBlock={handleCutBlock}
+                      onDuplicateBlock={handleDuplicateBlock}
+                      onPasteInText={handlePasteInText}
+                    />
+                  )}
+                </div>
+
+                <DeleteBlockButton
+                  blockId={block.id}
+                  label={blockLabel}
+                  topOffsetPx={getDragHandleTopOffsetPx(block)}
+                  disabled={disabled}
+                  onRemove={handleRemove}
+                />
               </div>
-
-              <DeleteBlockButton
-                blockId={block.id}
-                label={blockLabel}
-                topOffsetPx={getDragHandleTopOffsetPx(block)}
-                disabled={disabled}
-                onRemove={handleRemove}
-              />
 
               <InsertSlot
                 index={nextIndex}
                 positionLabel={isBottom ? 'at bottom' : 'between'}
                 compact
                 placement="bottom"
-                isOpen={openSlotIndex === nextIndex}
-                pickerId={`${idPrefix}-picker-${nextIndex}`}
                 disabled={disabled}
-                onToggle={handleToggleSlot}
-                onSelect={handleInsert}
+                onInsert={handleInsert}
               />
             </div>
           );
         })
       )}
+      </div>
     </div>
   );
 });
