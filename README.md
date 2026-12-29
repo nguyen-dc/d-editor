@@ -2,7 +2,8 @@
 
 Cross-platform editor monorepo for Next.js/TypeScript (`packages/d-editor-web`) and Dart/Flutter (`packages/d-editor-flutter`), governed by a shared contract in `spec/`.
 
-See [AGENT_SOURCE.md](./AGENT_SOURCE.md) for architecture boundaries, UX standards, and contract-first rules, and [docs/COMPONENTS.md](./docs/COMPONENTS.md) for the implemented component catalog and roadmap.
+- **Interactive Web Docs (Storybook)**: https://nguyen-dc.github.io/d-editor/
+- **Architecture & Contracts**: [AGENT_SOURCE.md](./AGENT_SOURCE.md) · [docs/COMPONENTS.md](./docs/COMPONENTS.md)
 
 ## Packages
 
@@ -40,7 +41,7 @@ export function MyReader({ rawJson }: { rawJson: string }) {
 }
 ```
 
-See [packages/d-editor-web/README.md](./packages/d-editor-web/README.md) for backend validation, props, and entrypoints.
+See the [Interactive Storybook Docs](https://nguyen-dc.github.io/d-editor/) for live playgrounds and recipes, or [packages/d-editor-web/README.md](./packages/d-editor-web/README.md) for backend validation, props, and entrypoints.
 
 ### Flutter / Dart
 

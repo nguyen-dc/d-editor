@@ -2,6 +2,8 @@
 
 SSR-safe TypeScript / React / Next.js editor library governed by the shared `d-editor` document contract.
 
+- **Interactive Docs & Live Playgrounds (Storybook)**: https://nguyen-dc.github.io/d-editor/
+
 ## Installation
 
 ```bash
