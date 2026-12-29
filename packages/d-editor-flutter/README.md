@@ -2,6 +2,8 @@
 
 Strict Dart/Flutter editor library governed by the shared `d-editor` document contract. Produces byte-for-byte identical canonical JSON to `@nguyendc/d-editor` on the web.
 
+- **Interactive Flutter Playground (Widgetbook)**: https://nguyen-dc.github.io/d-editor/flutter/
+
 ## Installation
 
 Add `d_editor` as a Git dependency in your app's `pubspec.yaml` (pinned to a release tag):
