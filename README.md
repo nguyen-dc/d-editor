@@ -3,6 +3,7 @@
 Cross-platform editor monorepo for Next.js/TypeScript (`packages/d-editor-web`) and Dart/Flutter (`packages/d-editor-flutter`), governed by a shared contract in `spec/`.
 
 - **Interactive Web Docs (Storybook)**: https://nguyen-dc.github.io/d-editor/
+- **Interactive Flutter Playground (Widgetbook)**: https://nguyen-dc.github.io/d-editor/flutter/
 - **Architecture & Contracts**: [AGENT_SOURCE.md](./AGENT_SOURCE.md) · [docs/COMPONENTS.md](./docs/COMPONENTS.md)
 
 ## Packages

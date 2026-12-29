@@ -1,11 +1,11 @@
 {
-    "name": "d_editor_example",
-    "short_name": "d_editor_example",
+    "name": "d_editor Flutter Widgetbook",
+    "short_name": "d_editor",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#0175C2",
     "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "description": "Interactive Flutter Widgetbook sandbox for d_editor.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

@@ -25,6 +25,8 @@ const config: StorybookConfig = {
         ],
         'Spec Fixtures',
         ['Contract Sandbox'],
+        'Flutter',
+        ['Widgetbook Playground'],
       ],
     },
   ],

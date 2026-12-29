@@ -446,6 +446,9 @@ function OverviewWorkbench(): ReactElement {
             <Callout tone="warning" title="Spec Fixtures (Contract Parity)">
               Every official <code style={{ fontFamily: STORY_FONT_MONO }}>spec/fixtures/valid/*.json</code> fixture rendered side-by-side with live round-trip parity verification.
             </Callout>
+            <Callout tone="info" title="Flutter (Widgetbook Playground)">
+              Try the live compiled Dart/Flutter <code style={{ fontFamily: STORY_FONT_MONO }}>DEditorView</code> &amp; <code style={{ fontFamily: STORY_FONT_MONO }}>DEditorViewer</code> sandbox directly in your browser under <strong>Flutter → Widgetbook Playground</strong>.
+            </Callout>
           </div>
         </SurfaceCard>
       </div>
