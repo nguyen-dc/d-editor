@@ -8,6 +8,26 @@ const monorepoRoot = path.resolve(__dirname, '../../..');
 
 const config: StorybookConfig = {
   stories: ['../stories/**/*.stories.@(ts|tsx)'],
+  storySorts: [
+    {
+      order: [
+        'Start Here',
+        ['Overview & Quick Start'],
+        'Components',
+        ['DEditor', 'DEditorViewer'],
+        'Guides',
+        [
+          'Rich Text & Blocks',
+          'Image Upload',
+          'Undo & Redo',
+          'Clipboard & Paste',
+          'Core API & Validation',
+        ],
+        'Spec Fixtures',
+        ['Contract Sandbox'],
+      ],
+    },
+  ],
   framework: {
     name: '@storybook/nextjs-vite',
     options: {},
