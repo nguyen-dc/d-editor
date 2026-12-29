@@ -1,6 +1,19 @@
 export { DEditor, type DEditorProps } from './DEditor.js';
 export { DEditorViewer, type DEditorViewerProps } from './DEditorViewer.js';
 export {
+  DEFAULT_EDITOR_PADDING,
+  DEFAULT_EDITOR_PADDING_BREAKPOINTS,
+  EDITOR_PADDING_BASE_STYLES,
+  resolveEditorPaddingPresentation,
+  type DEditorPadding,
+  type DEditorPaddingBreakpoints,
+  type DEditorPaddingSides,
+  type DEditorPaddingSpec,
+  type DEditorPaddingValue,
+  type DEditorResponsivePadding,
+  type ResolvedEditorPadding,
+} from './editorPadding.js';
+export {
   areHistoryStatusesEqual,
   getHistoryCoalesceKey,
   resolveHistoryBeforeInputAction,

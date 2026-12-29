@@ -140,10 +140,12 @@ export async function POST(req: Request) {
 - `image?: DEditorImageConfig` — Optional callback config (`onUpload`, `accept`, `maxSizeBytes`) for choosing and uploading images in `Image` blocks.
 - `clipboard?: DEditorClipboardConfig` — Optional config for Markdown/HTML paste, block caps, image URL re-upload (`onImportImageUrl`), and feedback (`onPasteFeedback`).
 - `history?: DEditorHistoryConfig` — Optional Undo/Redo config (`enabled`, `maxEntries`, `coalesceMs`, `onStateChange`). Attach a React `ref` (`DEditorHandle`) to trigger `undo()`, `redo()`, `clearHistory()`, or read `getHistoryState()` from host toolbar buttons.
+- `padding?: DEditorPadding` — Optional outer padding override (defaults to container-width responsive tiers: `16px 12px` `<640px`, `24px 24px` `640–959px`, `32px 48px` `960–1299px`, `40px 96px` `>=1300px`). Pass `0` to disable, a fixed number/CSS string, a per-axis/side object (`{ block, inline, top, bottom, left, right }`), or responsive tiers (`{ compact, medium, wide, extraWide, breakpoints }`). Also customizable via `--d-editor-padding-*` CSS custom properties.
 - `className?: string` — Optional CSS class applied to the root container.
 
 ### `DEditorViewerProps`
 - `document: DocumentEnvelopeV1` — Document to render in read-only mode (required).
+- `padding?: DEditorPadding` — Optional outer padding override (defaults to the same container-width responsive tiers as `DEditor`).
 - `className?: string` — Optional CSS class applied to the root container.
 - `emptyMessage?: string` — Optional fallback text shown when `document.blocks` is empty.
 

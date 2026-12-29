@@ -383,5 +383,563 @@ void main() {
       );
       expect(afterImg.focusBlockId, equals('blk_002'));
     });
+
+    test('splits headings and formatted plain text blocks at caret or selection range while preserving marks', () {
+      // 1. Mid-heading split creates a trailing Plain text block while keeping heading level
+      var doc = insertBlock(
+        createEmptyDocument('doc_split'),
+        createHeadingBlock('blk_001', 2, 'Hello World'),
+      );
+      final headingSplit = splitTextBlock(doc, 'blk_001', 5);
+      expect(headingSplit.insertedBlockId, equals('blk_002'));
+      expect(
+        headingSplit.document.blocks,
+        equals(<EditorBlock>[
+          HeadingBlock(id: 'blk_001', level: 2, text: 'Hello'),
+          TextBlock(id: 'blk_002', text: ' World'),
+        ]),
+      );
+
+      // 2. Mid-word split inside formatted Plain text slices and shifts inline marks accurately
+      doc = insertBlock(
+        createEmptyDocument('doc_split_marks'),
+        createTextBlock('blk_001', 'Hello bold world', <TextMark>[
+          TextMark(
+            start: 6,
+            end: 10,
+            styles: const <InlineTextStyle>[
+              InlineTextStyle.bold,
+              InlineTextStyle.italic,
+            ],
+          ),
+          TextMark(
+            start: 11,
+            end: 16,
+            styles: const <InlineTextStyle>[InlineTextStyle.underline],
+          ),
+        ]),
+      );
+      final markSplit = splitTextBlock(doc, 'blk_001', 8);
+      expect(markSplit.insertedBlockId, equals('blk_002'));
+      expect(
+        markSplit.document.blocks,
+        equals(<EditorBlock>[
+          TextBlock(
+            id: 'blk_001',
+            text: 'Hello bo',
+            marks: <TextMark>[
+              TextMark(
+                start: 6,
+                end: 8,
+                styles: const <InlineTextStyle>[
+                  InlineTextStyle.bold,
+                  InlineTextStyle.italic,
+                ],
+              ),
+            ],
+          ),
+          TextBlock(
+            id: 'blk_002',
+            text: 'ld world',
+            marks: <TextMark>[
+              TextMark(
+                start: 0,
+                end: 2,
+                styles: const <InlineTextStyle>[
+                  InlineTextStyle.bold,
+                  InlineTextStyle.italic,
+                ],
+              ),
+              TextMark(
+                start: 3,
+                end: 8,
+                styles: const <InlineTextStyle>[InlineTextStyle.underline],
+              ),
+            ],
+          ),
+        ]),
+      );
+
+      // 3. Selection range split deletes the highlighted range and splits remaining text/marks
+      final rangeSplit = splitTextBlock(doc, 'blk_001', 5, 11);
+      expect(
+        rangeSplit.document.blocks,
+        equals(<EditorBlock>[
+          TextBlock(id: 'blk_001', text: 'Hello'),
+          TextBlock(
+            id: 'blk_002',
+            text: 'world',
+            marks: <TextMark>[
+              TextMark(
+                start: 0,
+                end: 5,
+                styles: const <InlineTextStyle>[InlineTextStyle.underline],
+              ),
+            ],
+          ),
+        ]),
+      );
+
+      // 4. Split at start (0) moves all text & marks; split at end inserts empty block
+      final startSplit = splitTextBlock(doc, 'blk_001', 0);
+      expect(
+        startSplit.document.blocks,
+        equals(<EditorBlock>[
+          TextBlock(id: 'blk_001'),
+          TextBlock(
+            id: 'blk_002',
+            text: 'Hello bold world',
+            marks: <TextMark>[
+              TextMark(
+                start: 6,
+                end: 10,
+                styles: const <InlineTextStyle>[
+                  InlineTextStyle.bold,
+                  InlineTextStyle.italic,
+                ],
+              ),
+              TextMark(
+                start: 11,
+                end: 16,
+                styles: const <InlineTextStyle>[InlineTextStyle.underline],
+              ),
+            ],
+          ),
+        ]),
+      );
+
+      final endSplit = splitTextBlock(doc, 'blk_001', 16);
+      expect(
+        endSplit.document.blocks,
+        equals(<EditorBlock>[doc.blocks.first, TextBlock(id: 'blk_002')]),
+      );
+
+      // 5. Validation guards reject non-text and missing blocks
+      final imgDoc = insertBlock(
+        createEmptyDocument('doc_split_img'),
+        createImageBlock(
+          'blk_img',
+          src: 'https://cdn.example.com/a.jpg',
+          alt: 'A',
+        ),
+      );
+      expect(
+        () => splitTextBlock(imgDoc, 'blk_img', 0),
+        throwsA(isA<DocumentValidationException>()),
+      );
+      expect(
+        () => splitTextBlock(imgDoc, 'blk_missing', 0),
+        throwsA(isA<DocumentValidationException>()),
+      );
+    });
+
+    test('splits headings and formatted plain text blocks at caret or selection range while preserving marks', () {
+      // 1. Mid-heading split creates a trailing Plain text block while keeping heading level
+      var doc = insertBlock(
+        createEmptyDocument('doc_split'),
+        createHeadingBlock('blk_001', 2, 'Hello World'),
+      );
+      final headingSplit = splitTextBlock(doc, 'blk_001', 5);
+      expect(headingSplit.insertedBlockId, equals('blk_002'));
+      expect(
+        headingSplit.document.blocks,
+        equals(<EditorBlock>[
+          HeadingBlock(id: 'blk_001', level: 2, text: 'Hello'),
+          TextBlock(id: 'blk_002', text: ' World'),
+        ]),
+      );
+
+      // 2. Mid-word split inside formatted Plain text slices and shifts inline marks accurately
+      doc = insertBlock(
+        createEmptyDocument('doc_split_marks'),
+        createTextBlock('blk_001', 'Hello bold world', <TextMark>[
+          TextMark(
+            start: 6,
+            end: 10,
+            styles: const <InlineTextStyle>[
+              InlineTextStyle.bold,
+              InlineTextStyle.italic,
+            ],
+          ),
+          TextMark(
+            start: 11,
+            end: 16,
+            styles: const <InlineTextStyle>[InlineTextStyle.underline],
+          ),
+        ]),
+      );
+      final markSplit = splitTextBlock(doc, 'blk_001', 8);
+      expect(markSplit.insertedBlockId, equals('blk_002'));
+      expect(
+        markSplit.document.blocks,
+        equals(<EditorBlock>[
+          TextBlock(
+            id: 'blk_001',
+            text: 'Hello bo',
+            marks: <TextMark>[
+              TextMark(
+                start: 6,
+                end: 8,
+                styles: const <InlineTextStyle>[
+                  InlineTextStyle.bold,
+                  InlineTextStyle.italic,
+                ],
+              ),
+            ],
+          ),
+          TextBlock(
+            id: 'blk_002',
+            text: 'ld world',
+            marks: <TextMark>[
+              TextMark(
+                start: 0,
+                end: 2,
+                styles: const <InlineTextStyle>[
+                  InlineTextStyle.bold,
+                  InlineTextStyle.italic,
+                ],
+              ),
+              TextMark(
+                start: 3,
+                end: 8,
+                styles: const <InlineTextStyle>[InlineTextStyle.underline],
+              ),
+            ],
+          ),
+        ]),
+      );
+
+      // 3. Selection range split deletes the highlighted range and splits remaining text/marks
+      final rangeSplit = splitTextBlock(doc, 'blk_001', 5, 11);
+      expect(
+        rangeSplit.document.blocks,
+        equals(<EditorBlock>[
+          TextBlock(id: 'blk_001', text: 'Hello'),
+          TextBlock(
+            id: 'blk_002',
+            text: 'world',
+            marks: <TextMark>[
+              TextMark(
+                start: 0,
+                end: 5,
+                styles: const <InlineTextStyle>[InlineTextStyle.underline],
+              ),
+            ],
+          ),
+        ]),
+      );
+
+      // 4. Split at start (0) moves all text & marks; split at end inserts empty block
+      final startSplit = splitTextBlock(doc, 'blk_001', 0);
+      expect(
+        startSplit.document.blocks,
+        equals(<EditorBlock>[
+          TextBlock(id: 'blk_001'),
+          TextBlock(
+            id: 'blk_002',
+            text: 'Hello bold world',
+            marks: <TextMark>[
+              TextMark(
+                start: 6,
+                end: 10,
+                styles: const <InlineTextStyle>[
+                  InlineTextStyle.bold,
+                  InlineTextStyle.italic,
+                ],
+              ),
+              TextMark(
+                start: 11,
+                end: 16,
+                styles: const <InlineTextStyle>[InlineTextStyle.underline],
+              ),
+            ],
+          ),
+        ]),
+      );
+
+      final endSplit = splitTextBlock(doc, 'blk_001', 16);
+      expect(
+        endSplit.document.blocks,
+        equals(<EditorBlock>[doc.blocks.first, TextBlock(id: 'blk_002')]),
+      );
+
+      // 5. Validation guards reject non-text and missing blocks
+      final imgDoc = insertBlock(
+        createEmptyDocument('doc_split_img'),
+        createImageBlock(
+          'blk_img',
+          src: 'https://cdn.example.com/a.jpg',
+          alt: 'A',
+        ),
+      );
+      expect(
+        () => splitTextBlock(imgDoc, 'blk_img', 0),
+        throwsA(isA<DocumentValidationException>()),
+      );
+      expect(
+        () => splitTextBlock(imgDoc, 'blk_missing', 0),
+        throwsA(isA<DocumentValidationException>()),
+      );
+    });
+
+    test('merges a text-type block into its previous text-type block while preserving marks and caret seam', () {
+      // 1. Plain text merged into Heading keeps Heading level and returns join caret offset
+      var doc = insertBlock(
+        createEmptyDocument('doc_merge_heading'),
+        createHeadingBlock('blk_001', 1, 'Hello'),
+      );
+      doc = insertBlock(doc, createTextBlock('blk_002', ' World'));
+      final headingMerge = mergeTextBlockWithPrevious(doc, 'blk_002');
+      expect(headingMerge.targetBlockId, equals('blk_001'));
+      expect(headingMerge.caretOffset, equals(5));
+      expect(
+        headingMerge.document.blocks,
+        equals(<EditorBlock>[
+          HeadingBlock(id: 'blk_001', level: 1, text: 'Hello World'),
+        ]),
+      );
+
+      // 2. Two formatted Plain text blocks merge and coalesce adjacent identical marks
+      var richDoc = insertBlock(
+        createEmptyDocument('doc_merge_marks'),
+        createTextBlock('blk_001', 'Alpha bo', <TextMark>[
+          TextMark(
+            start: 6,
+            end: 8,
+            styles: const <InlineTextStyle>[InlineTextStyle.bold],
+          ),
+        ]),
+      );
+      richDoc = insertBlock(
+        richDoc,
+        createTextBlock('blk_002', 'ld omega', <TextMark>[
+          TextMark(
+            start: 0,
+            end: 2,
+            styles: const <InlineTextStyle>[InlineTextStyle.bold],
+          ),
+          TextMark(
+            start: 3,
+            end: 8,
+            styles: const <InlineTextStyle>[InlineTextStyle.italic],
+          ),
+        ]),
+      );
+      final richMerge = mergeTextBlockWithPrevious(richDoc, 'blk_002');
+      expect(richMerge.targetBlockId, equals('blk_001'));
+      expect(richMerge.caretOffset, equals(8));
+      expect(
+        richMerge.document.blocks,
+        equals(<EditorBlock>[
+          TextBlock(
+            id: 'blk_001',
+            text: 'Alpha bold omega',
+            marks: <TextMark>[
+              TextMark(
+                start: 6,
+                end: 10,
+                styles: const <InlineTextStyle>[InlineTextStyle.bold],
+              ),
+              TextMark(
+                start: 11,
+                end: 16,
+                styles: const <InlineTextStyle>[InlineTextStyle.italic],
+              ),
+            ],
+          ),
+        ]),
+      );
+
+      // 3. Heading merged into Plain text preserves Plain text type and marks
+      var textHeadingDoc = insertBlock(
+        createEmptyDocument('doc_merge_text_heading'),
+        createTextBlock('blk_001', 'Intro ', <TextMark>[
+          TextMark(
+            start: 0,
+            end: 5,
+            styles: const <InlineTextStyle>[InlineTextStyle.underline],
+          ),
+        ]),
+      );
+      textHeadingDoc = insertBlock(
+        textHeadingDoc,
+        createHeadingBlock('blk_002', 2, 'Title'),
+      );
+      final textHeadingMerge = mergeTextBlockWithPrevious(
+        textHeadingDoc,
+        'blk_002',
+      );
+      expect(textHeadingMerge.targetBlockId, equals('blk_001'));
+      expect(textHeadingMerge.caretOffset, equals(6));
+      expect(
+        textHeadingMerge.document.blocks,
+        equals(<EditorBlock>[
+          TextBlock(
+            id: 'blk_001',
+            text: 'Intro Title',
+            marks: <TextMark>[
+              TextMark(
+                start: 0,
+                end: 5,
+                styles: const <InlineTextStyle>[InlineTextStyle.underline],
+              ),
+            ],
+          ),
+        ]),
+      );
+
+      // 4. Rejects first block, non-text block, and block preceded by Image
+      expect(
+        () => mergeTextBlockWithPrevious(doc, 'blk_001'),
+        throwsA(isA<DocumentValidationException>()),
+      );
+      var imgDoc = insertBlock(
+        createEmptyDocument('doc_merge_img'),
+        createImageBlock(
+          'blk_img',
+          src: 'https://cdn.example.com/a.jpg',
+          alt: 'A',
+        ),
+      );
+      imgDoc = insertBlock(imgDoc, createTextBlock('blk_txt', 'After image'));
+      expect(
+        () => mergeTextBlockWithPrevious(imgDoc, 'blk_txt'),
+        throwsA(isA<DocumentValidationException>()),
+      );
+      expect(
+        () => mergeTextBlockWithPrevious(imgDoc, 'blk_img'),
+        throwsA(isA<DocumentValidationException>()),
+      );
+    });
+
+    test('merges a text-type block into its previous text-type block while preserving marks and caret seam', () {
+      // 1. Plain text merged into Heading keeps Heading level and returns join caret offset
+      var doc = insertBlock(
+        createEmptyDocument('doc_merge_heading'),
+        createHeadingBlock('blk_001', 1, 'Hello'),
+      );
+      doc = insertBlock(doc, createTextBlock('blk_002', ' World'));
+      final headingMerge = mergeTextBlockWithPrevious(doc, 'blk_002');
+      expect(headingMerge.targetBlockId, equals('blk_001'));
+      expect(headingMerge.caretOffset, equals(5));
+      expect(
+        headingMerge.document.blocks,
+        equals(<EditorBlock>[
+          HeadingBlock(id: 'blk_001', level: 1, text: 'Hello World'),
+        ]),
+      );
+
+      // 2. Two formatted Plain text blocks merge and coalesce adjacent identical marks
+      var richDoc = insertBlock(
+        createEmptyDocument('doc_merge_marks'),
+        createTextBlock('blk_001', 'Alpha bo', <TextMark>[
+          TextMark(
+            start: 6,
+            end: 8,
+            styles: const <InlineTextStyle>[InlineTextStyle.bold],
+          ),
+        ]),
+      );
+      richDoc = insertBlock(
+        richDoc,
+        createTextBlock('blk_002', 'ld omega', <TextMark>[
+          TextMark(
+            start: 0,
+            end: 2,
+            styles: const <InlineTextStyle>[InlineTextStyle.bold],
+          ),
+          TextMark(
+            start: 3,
+            end: 8,
+            styles: const <InlineTextStyle>[InlineTextStyle.italic],
+          ),
+        ]),
+      );
+      final richMerge = mergeTextBlockWithPrevious(richDoc, 'blk_002');
+      expect(richMerge.targetBlockId, equals('blk_001'));
+      expect(richMerge.caretOffset, equals(8));
+      expect(
+        richMerge.document.blocks,
+        equals(<EditorBlock>[
+          TextBlock(
+            id: 'blk_001',
+            text: 'Alpha bold omega',
+            marks: <TextMark>[
+              TextMark(
+                start: 6,
+                end: 10,
+                styles: const <InlineTextStyle>[InlineTextStyle.bold],
+              ),
+              TextMark(
+                start: 11,
+                end: 16,
+                styles: const <InlineTextStyle>[InlineTextStyle.italic],
+              ),
+            ],
+          ),
+        ]),
+      );
+
+      // 3. Heading merged into Plain text preserves Plain text type and marks
+      var textHeadingDoc = insertBlock(
+        createEmptyDocument('doc_merge_text_heading'),
+        createTextBlock('blk_001', 'Intro ', <TextMark>[
+          TextMark(
+            start: 0,
+            end: 5,
+            styles: const <InlineTextStyle>[InlineTextStyle.underline],
+          ),
+        ]),
+      );
+      textHeadingDoc = insertBlock(
+        textHeadingDoc,
+        createHeadingBlock('blk_002', 2, 'Title'),
+      );
+      final textHeadingMerge = mergeTextBlockWithPrevious(
+        textHeadingDoc,
+        'blk_002',
+      );
+      expect(textHeadingMerge.targetBlockId, equals('blk_001'));
+      expect(textHeadingMerge.caretOffset, equals(6));
+      expect(
+        textHeadingMerge.document.blocks,
+        equals(<EditorBlock>[
+          TextBlock(
+            id: 'blk_001',
+            text: 'Intro Title',
+            marks: <TextMark>[
+              TextMark(
+                start: 0,
+                end: 5,
+                styles: const <InlineTextStyle>[InlineTextStyle.underline],
+              ),
+            ],
+          ),
+        ]),
+      );
+
+      // 4. Rejects first block, non-text block, and block preceded by Image
+      expect(
+        () => mergeTextBlockWithPrevious(doc, 'blk_001'),
+        throwsA(isA<DocumentValidationException>()),
+      );
+      var imgDoc = insertBlock(
+        createEmptyDocument('doc_merge_img'),
+        createImageBlock(
+          'blk_img',
+          src: 'https://cdn.example.com/a.jpg',
+          alt: 'A',
+        ),
+      );
+      imgDoc = insertBlock(imgDoc, createTextBlock('blk_txt', 'After image'));
+      expect(
+        () => mergeTextBlockWithPrevious(imgDoc, 'blk_txt'),
+        throwsA(isA<DocumentValidationException>()),
+      );
+      expect(
+        () => mergeTextBlockWithPrevious(imgDoc, 'blk_img'),
+        throwsA(isA<DocumentValidationException>()),
+      );
+    });
   });
 }

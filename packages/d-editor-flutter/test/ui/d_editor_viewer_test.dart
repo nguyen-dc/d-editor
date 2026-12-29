@@ -288,5 +288,82 @@ void main() {
         expect(find.byType(EditableText), findsNothing);
       },
     );
+
+    testWidgets(
+      'stacks blocks with zero inter-component gaps and per-component vertical padding',
+      (tester) async {
+        var doc = createEmptyDocument('doc_viewer_padding');
+        doc = insertBlock(doc, createHeadingBlock('blk_h1', 1, 'Title'));
+        doc = insertBlock(doc, createTextBlock('blk_t1', 'First paragraph'));
+        doc = insertBlock(doc, createTextBlock('blk_t2', 'Second paragraph'));
+        doc = insertBlock(doc, createHeadingBlock('blk_h2', 2, 'Section'));
+        doc = insertBlock(doc, createHeadingBlock('blk_h3', 3, 'Subsection'));
+        doc = insertBlock(
+          doc,
+          createImageBlock('blk_img', alt: 'Placeholder image'),
+        );
+
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: SingleChildScrollView(child: DEditorViewer(document: doc)),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final column = tester.widget<Column>(
+          find.byKey(
+            const ValueKey<String>('d-editor-viewer-doc_viewer_padding'),
+          ),
+        );
+        expect(column.children.length, equals(6));
+        expect(column.children.whereType<SizedBox>(), isEmpty);
+
+        const expectedPadding = <String, EdgeInsets>{
+          'blk_h1': EdgeInsets.only(top: 35, bottom: 7),
+          'blk_t1': EdgeInsets.only(top: 4, bottom: 4),
+          'blk_t2': EdgeInsets.only(top: 4, bottom: 4),
+          'blk_h2': EdgeInsets.only(top: 25, bottom: 4),
+          'blk_h3': EdgeInsets.only(top: 19, bottom: 4),
+          'blk_img': EdgeInsets.only(top: 8, bottom: 8),
+        };
+
+        final ids = expectedPadding.keys.toList();
+        for (final id in ids) {
+          final rowPadding = tester.widget<Padding>(
+            find.byKey(ValueKey<String>('d-editor-viewer-row-$id')),
+          );
+          expect(rowPadding.padding, equals(expectedPadding[id]));
+        }
+
+        // Consecutive padded rows touch edge-to-edge (0px stack gap)
+        for (var i = 0; i < ids.length - 1; i++) {
+          final prevRow = tester.getRect(
+            find.byKey(ValueKey<String>('d-editor-viewer-row-${ids[i]}')),
+          );
+          final nextRow = tester.getRect(
+            find.byKey(ValueKey<String>('d-editor-viewer-row-${ids[i + 1]}')),
+          );
+          expect(nextRow.top - prevRow.bottom, closeTo(0.0, 0.1));
+        }
+
+        // Content-to-content spacing equals prev.bottom + next.top
+        double contentGap(String a, String b) {
+          final rectA = tester.getRect(
+            find.byKey(ValueKey<String>('d-editor-viewer-block-$a')),
+          );
+          final rectB = tester.getRect(
+            find.byKey(ValueKey<String>('d-editor-viewer-block-$b')),
+          );
+          return rectB.top - rectA.bottom;
+        }
+
+        expect(contentGap('blk_h1', 'blk_t1'), closeTo(11.0, 0.1)); // 7 + 4
+        expect(contentGap('blk_t1', 'blk_t2'), closeTo(8.0, 0.1)); // 4 + 4
+        expect(contentGap('blk_t2', 'blk_h2'), closeTo(29.0, 0.1)); // 4 + 25
+        expect(contentGap('blk_h2', 'blk_h3'), closeTo(23.0, 0.1)); // 4 + 19
+        expect(contentGap('blk_h3', 'blk_img'), closeTo(12.0, 0.1)); // 4 + 8
+      },
+    );
   });
 }

@@ -61,7 +61,7 @@ const Map<TextBlockVariant, TextBlockVariantMeta> textBlockVariantMetaMap =
         variant: TextBlockVariant.text,
         label: 'Plain text',
         shortLabel: 'Text',
-        placeholder: 'Write plain text…',
+        placeholder: 'Press / or plain text',
         textStyle: TextStyle(
           fontSize: 16,
           fontWeight: FontWeight.w400,

@@ -1408,6 +1408,169 @@ DocumentEnvelopeV1 setImageCaptionStyle(
   );
 }
 
+/// Result returned by [splitTextBlock] containing the updated document and the
+/// ID of the newly inserted trailing [TextBlock].
+final class SplitTextBlockResult {
+  const SplitTextBlockResult({
+    required this.document,
+    required this.insertedBlockId,
+  });
+
+  final DocumentEnvelopeV1 document;
+  final String insertedBlockId;
+}
+
+/// Splits the text-type block matching [blockId] at `[selectionStart,
+/// selectionEnd]`, keeping the leading text (and marks, for [TextBlock]) in the
+/// original block and moving the trailing text (and shifted marks) into a new
+/// [TextBlock] inserted immediately below it.
+SplitTextBlockResult splitTextBlock(
+  DocumentEnvelopeV1 doc,
+  String blockId,
+  int selectionStart, [
+  int? selectionEnd,
+]) {
+  final targetIndex = doc.blocks.indexWhere((item) => item.id == blockId);
+  if (targetIndex == -1) {
+    throw DocumentValidationException('Block "$blockId" not found.');
+  }
+  final existing = doc.blocks[targetIndex];
+  if (existing is! TextLikeBlock) {
+    throw DocumentValidationException(
+      'Block "$blockId" is not a text-type block.',
+    );
+  }
+
+  final effectiveEnd = selectionEnd ?? selectionStart;
+  final textLen = existing.text.length;
+  final rawStart = selectionStart < effectiveEnd
+      ? selectionStart
+      : effectiveEnd;
+  final rawEnd = selectionStart < effectiveEnd ? effectiveEnd : selectionStart;
+  final start = rawStart.clamp(0, textLen);
+  final end = rawEnd.clamp(start, textLen);
+
+  final beforeText = existing.text.substring(0, start);
+  final afterText = existing.text.substring(end);
+  final existingMarks = existing is TextBlock ? existing.marks : null;
+  final beforeMarks = existingMarks != null
+      ? sliceTextMarks(existingMarks, 0, start)
+      : const <TextMark>[];
+  final afterMarks = existingMarks != null
+      ? sliceTextMarks(existingMarks, end, textLen)
+      : const <TextMark>[];
+
+  final TextLikeBlock updatedBlock = switch (existing) {
+    HeadingBlock() => createHeadingBlock(
+      existing.id,
+      existing.level,
+      beforeText,
+    ),
+    TextBlock() => createTextBlock(existing.id, beforeText, beforeMarks),
+  };
+
+  final insertedBlockId = generateNextBlockId(doc);
+  final insertedBlock = createTextBlock(insertedBlockId, afterText, afterMarks);
+
+  final nextBlocks = <EditorBlock>[
+    ...doc.blocks.sublist(0, targetIndex),
+    updatedBlock,
+    insertedBlock,
+    ...doc.blocks.sublist(targetIndex + 1),
+  ];
+
+  return SplitTextBlockResult(
+    document: DocumentEnvelopeV1(
+      schemaVersion: doc.schemaVersion,
+      id: doc.id,
+      blocks: nextBlocks,
+    ),
+    insertedBlockId: insertedBlockId,
+  );
+}
+
+/// Result returned by [mergeTextBlockWithPrevious] containing the updated
+/// document, the surviving previous block ID, and the caret offset at the join
+/// boundary.
+final class MergeTextBlockResult {
+  const MergeTextBlockResult({
+    required this.document,
+    required this.targetBlockId,
+    required this.caretOffset,
+  });
+
+  final DocumentEnvelopeV1 document;
+  final String targetBlockId;
+  final int caretOffset;
+}
+
+/// Appends the text-type block matching [blockId] onto the end of its
+/// immediately preceding text-type block, preserving the previous block's ID
+/// and type (and combining inline marks when the previous block is a
+/// [TextBlock]) and removing the merged block.
+MergeTextBlockResult mergeTextBlockWithPrevious(
+  DocumentEnvelopeV1 doc,
+  String blockId,
+) {
+  final targetIndex = doc.blocks.indexWhere((item) => item.id == blockId);
+  if (targetIndex == -1) {
+    throw DocumentValidationException('Block "$blockId" not found.');
+  }
+  final existing = doc.blocks[targetIndex];
+  if (existing is! TextLikeBlock) {
+    throw DocumentValidationException(
+      'Block "$blockId" is not a text-type block.',
+    );
+  }
+  if (targetIndex == 0) {
+    throw DocumentValidationException(
+      'Block "$blockId" has no previous block to merge with.',
+    );
+  }
+  final previous = doc.blocks[targetIndex - 1];
+  if (previous is! TextLikeBlock) {
+    throw DocumentValidationException(
+      'Previous block "${previous.id}" is not a text-type block.',
+    );
+  }
+
+  final caretOffset = previous.text.length;
+  final TextLikeBlock mergedBlock;
+  if (previous is TextBlock) {
+    final merged = concatTextRuns(<TextRunInput>[
+      TextRunInput(text: previous.text, marks: previous.marks),
+      TextRunInput(
+        text: existing.text,
+        marks: existing is TextBlock ? existing.marks : const <TextMark>[],
+      ),
+    ]);
+    mergedBlock = createTextBlock(previous.id, merged.text, merged.marks);
+  } else {
+    final prevHeading = previous as HeadingBlock;
+    mergedBlock = createHeadingBlock(
+      prevHeading.id,
+      prevHeading.level,
+      '${prevHeading.text}${existing.text}',
+    );
+  }
+
+  final nextBlocks = <EditorBlock>[
+    ...doc.blocks.sublist(0, targetIndex - 1),
+    mergedBlock,
+    ...doc.blocks.sublist(targetIndex + 1),
+  ];
+
+  return MergeTextBlockResult(
+    document: DocumentEnvelopeV1(
+      schemaVersion: doc.schemaVersion,
+      id: doc.id,
+      blocks: nextBlocks,
+    ),
+    targetBlockId: previous.id,
+    caretOffset: caretOffset,
+  );
+}
+
 /// Converts the text-type block matching [blockId] to [targetVariant] while
 /// preserving its `id`, position, and `text`.
 DocumentEnvelopeV1 convertTextBlock(

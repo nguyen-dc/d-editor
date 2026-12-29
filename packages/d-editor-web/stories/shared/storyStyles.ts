@@ -239,7 +239,8 @@ export const STORY_BASE_CSS = `
   background: #fffdf9;
   border: 1px solid #e7dfd1;
   border-radius: 14px;
-  padding: 28px 32px;
+  --d-editor-padding-block: 28px;
+  --d-editor-padding-inline: 32px;
   box-shadow: 0 1px 3px rgb(15 23 42 / 0.05);
 }
 
@@ -249,7 +250,8 @@ export const STORY_BASE_CSS = `
   background: #fffdf9;
   border: 1px solid #e7dfd1;
   border-radius: 14px;
-  padding: 32px 36px;
+  --d-editor-padding-block: 32px;
+  --d-editor-padding-inline: 36px;
   line-height: 1.7;
 }
 
@@ -265,7 +267,8 @@ export const STORY_BASE_CSS = `
   background: #ffffff;
   border: 1px solid ${STORY_COLORS.border};
   border-radius: 14px;
-  padding: 28px 32px;
+  --d-editor-padding-block: 28px;
+  --d-editor-padding-inline: 32px;
 }
 `;
 

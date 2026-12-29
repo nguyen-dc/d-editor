@@ -2,54 +2,88 @@ import 'package:flutter/widgets.dart';
 
 import '../core/document.dart';
 import '../core/marks.dart';
+import 'block_spacing.dart';
 import 'd_editor_image_config.dart';
+import 'editor_padding.dart';
 import 'rich_text_editing_controller.dart';
 import 'text_block_meta.dart';
 
 /// Separate read-only Flutter widget that renders a completed `d-editor`
 /// document without any editing controls.
 class DEditorViewer extends StatelessWidget {
-  const DEditorViewer({required this.document, this.emptyMessage, super.key});
+  const DEditorViewer({
+    required this.document,
+    this.emptyMessage,
+    this.padding = DEditorPadding.defaults,
+    super.key,
+  });
 
   final DocumentEnvelopeV1 document;
   final String? emptyMessage;
+
+  /// Outer padding configuration for the read-only viewer.
+  ///
+  /// Defaults to [DEditorPadding.defaults], matching [DEditorView] across
+  /// container widths (`16×12` compact → `24×24` medium at `640px` → `32×48`
+  /// wide at `960px` → `40×96` extra-wide at `1300px`). Pass
+  /// [DEditorPadding.zero] to disable built-in padding.
+  final DEditorPadding padding;
 
   @override
   Widget build(BuildContext context) {
     final defaultColor = DefaultTextStyle.of(context).style.color;
 
+    final Widget content = Column(
+      key: ValueKey<String>('d-editor-viewer-${document.id}'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        if (document.blocks.isEmpty)
+          if (emptyMessage != null)
+            Text(
+              emptyMessage!,
+              key: const ValueKey<String>('d-editor-viewer-empty'),
+              style: TextStyle(
+                fontSize: 14,
+                color: defaultColor?.withValues(alpha: 0.65),
+              ),
+            )
+          else
+            const SizedBox.shrink()
+        else
+          for (final block in document.blocks)
+            _buildReadOnlyBlock(block, defaultColor),
+      ],
+    );
+
+    final Widget paddedContent = padding.isResponsive
+        ? LayoutBuilder(
+            builder: (BuildContext context, BoxConstraints constraints) {
+              final availableWidth = constraints.maxWidth.isFinite
+                  ? constraints.maxWidth
+                  : (MediaQuery.maybeSizeOf(context)?.width ?? 0.0);
+              return Padding(
+                key: const ValueKey<String>('d-editor-viewer-padding'),
+                padding: padding.resolveForWidth(availableWidth),
+                child: content,
+              );
+            },
+          )
+        : Padding(
+            key: const ValueKey<String>('d-editor-viewer-padding'),
+            padding: padding.compact,
+            child: content,
+          );
+
     return Semantics(
       container: true,
       explicitChildNodes: true,
       label: 'd-editor-viewer:${document.id}',
-      child: Column(
-        key: ValueKey<String>('d-editor-viewer-${document.id}'),
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          if (document.blocks.isEmpty)
-            if (emptyMessage != null)
-              Text(
-                emptyMessage!,
-                key: const ValueKey<String>('d-editor-viewer-empty'),
-                style: TextStyle(
-                  fontSize: 14,
-                  color: defaultColor?.withValues(alpha: 0.65),
-                ),
-              )
-            else
-              const SizedBox.shrink()
-          else
-            for (var i = 0; i < document.blocks.length; i++) ...<Widget>[
-              if (i > 0) const SizedBox(height: 14),
-              _buildReadOnlyBlock(document.blocks[i], defaultColor),
-            ],
-        ],
-      ),
+      child: paddedContent,
     );
   }
 
   Widget _buildReadOnlyBlock(EditorBlock block, Color? defaultColor) {
-    return switch (block) {
+    final Widget content = switch (block) {
       HeadingBlock() => _ReadOnlyTextBlock(
         key: ValueKey<String>('d-editor-viewer-block-${block.id}'),
         text: block.text,
@@ -71,6 +105,11 @@ class DEditorViewer extends StatelessWidget {
         defaultColor: defaultColor,
       ),
     };
+    return Padding(
+      key: ValueKey<String>('d-editor-viewer-row-${block.id}'),
+      padding: blockVerticalPadding(block),
+      child: content,
+    );
   }
 }
 

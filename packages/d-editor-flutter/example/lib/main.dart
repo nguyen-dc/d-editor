@@ -41,14 +41,23 @@ class DEditorWidgetbookApp extends StatelessWidget {
           children: <WidgetbookNode>[
             WidgetbookComponent(
               name: 'DEditorView (Edit Mode)',
-              useCases: validFixturePresets
-                  .map(
-                    (preset) => WidgetbookUseCase(
-                      name: preset.name,
-                      builder: (context) => EditorSandboxShell(preset: preset),
+              useCases: <WidgetbookUseCase>[
+                ...validFixturePresets.map(
+                  (preset) => WidgetbookUseCase(
+                    name: preset.name,
+                    builder: (context) => EditorSandboxShell(preset: preset),
+                  ),
+                ),
+                WidgetbookUseCase(
+                  name: 'Empty Document (Auto-create First Block)',
+                  builder: (context) => EditorSandboxShell(
+                    preset: validFixturePresets.firstWhere(
+                      (preset) => preset.fileName == 'empty-document.v1.json',
                     ),
-                  )
-                  .toList(growable: false),
+                    autoCreateFirstBlock: true,
+                  ),
+                ),
+              ],
             ),
             WidgetbookComponent(
               name: 'DEditorViewer (Read-Only)',

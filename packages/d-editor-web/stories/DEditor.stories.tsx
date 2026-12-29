@@ -11,6 +11,7 @@ import {
   DEditor,
   DEditorViewer,
   type DEditorHandle,
+  type DEditorPadding,
 } from '../src/ui/index.js';
 import { JsonInspector } from './shared/JsonInspector.js';
 import { marksForSubstrings } from './shared/markHelpers.js';
@@ -63,7 +64,31 @@ const STARTER_DOC: DocumentEnvelopeV1 = parseDocument({
     {
       id: 'blk_004',
       type: 'text',
-      text: 'Hover between blocks to insert new headings, paragraphs, or images anywhere in the stack.',
+      text: 'Hover between blocks to insert a Plain text block, or type "/" in any empty Plain text or Heading block to pick a component.',
+    },
+  ],
+});
+
+const SLASH_COMBOBOX_DOC: DocumentEnvelopeV1 = parseDocument({
+  schemaVersion: 1,
+  id: 'doc_slash_combobox_demo',
+  blocks: [
+    {
+      id: 'blk_001',
+      type: 'heading',
+      level: 1,
+      text: 'Slash-Command Component Combobox',
+    },
+    {
+      id: 'blk_002',
+      type: 'text',
+      text: '',
+    },
+    {
+      id: 'blk_003',
+      type: 'heading',
+      level: 2,
+      text: '',
     },
   ],
 });
@@ -94,11 +119,32 @@ const RICH_TOOLBAR_DOC: DocumentEnvelopeV1 = parseDocument({
   ],
 });
 
+type PaddingPreset = 'default' | 'none' | 'fixed' | 'custom-responsive';
+
+function resolveStoryPadding(preset: PaddingPreset): DEditorPadding | undefined {
+  switch (preset) {
+    case 'default':
+      return undefined;
+    case 'none':
+      return 0;
+    case 'fixed':
+      return { block: 20, inline: 28 };
+    case 'custom-responsive':
+      return {
+        compact: { block: 12, inline: 8 },
+        medium: { block: 20, inline: 24 },
+        wide: { block: 32, inline: 56 },
+        extraWide: { block: 48, inline: 112 },
+      };
+  }
+}
+
 interface DEditorStoryArgs {
   readonly initialDocument: DocumentEnvelopeV1;
   readonly storyTitle: string;
   readonly storyDescription: string;
   readonly showHostToolbar: boolean;
+  readonly autoCreateFirstBlock: boolean;
   readonly disabled: boolean;
   readonly enableHistory: boolean;
   readonly historyMaxEntries: number;
@@ -108,6 +154,7 @@ interface DEditorStoryArgs {
   readonly maxPastedBlocks: number;
   readonly enableImageUpload: boolean;
   readonly imageMaxSizeMB: number;
+  readonly paddingPreset: PaddingPreset;
   readonly className: string;
 }
 
@@ -130,6 +177,10 @@ function buildLiveSnippet(args: DEditorStoryArgs): string {
     lines.push('      onChange={setDoc}');
   } else {
     lines.push('      // Omit onChange to render disabled inputs (use DEditorViewer for published content)');
+  }
+
+  if (args.autoCreateFirstBlock) {
+    lines.push('      autoCreateFirstBlock');
   }
 
   if (args.enableImageUpload) {
@@ -162,6 +213,21 @@ function buildLiveSnippet(args: DEditorStoryArgs): string {
     '      }}',
   );
 
+  if (args.paddingPreset === 'none') {
+    lines.push('      padding={0}');
+  } else if (args.paddingPreset === 'fixed') {
+    lines.push('      padding={{ block: 20, inline: 28 }}');
+  } else if (args.paddingPreset === 'custom-responsive') {
+    lines.push(
+      '      padding={{',
+      '        compact: { block: 12, inline: 8 },',
+      '        medium: { block: 20, inline: 24 },',
+      '        wide: { block: 32, inline: 56 },',
+      '        extraWide: { block: 48, inline: 112 },',
+      '      }}',
+    );
+  }
+
   if (args.className.trim().length > 0) {
     lines.push(`      className="${args.className.trim()}"`);
   }
@@ -174,6 +240,7 @@ function DEditorPlayground(args: DEditorStoryArgs): ReactElement {
   const editorRef = useRef<DEditorHandle | null>(null);
   const nextLogIdRef = useRef(1);
   const [doc, setDoc] = useState<DocumentEnvelopeV1>(args.initialDocument);
+  const [resetCount, setResetCount] = useState<number>(0);
   const [pasteFeedback, setPasteFeedback] = useState<string | null>(null);
   const [savedPayload, setSavedPayload] = useState<string | null>(null);
   const [historyState, setHistoryState] = useState<HistoryStatus>({
@@ -211,6 +278,7 @@ function DEditorPlayground(args: DEditorStoryArgs): ReactElement {
 
   const handleReset = (): void => {
     setDoc(args.initialDocument);
+    setResetCount((count) => count + 1);
     setSavedPayload(null);
     pushLog('host:reset', `Restored initial document (${args.initialDocument.blocks.length} blocks)`, 'neutral');
   };
@@ -222,6 +290,7 @@ function DEditorPlayground(args: DEditorStoryArgs): ReactElement {
   };
 
   const liveCode = buildLiveSnippet(args);
+  const resolvedPadding = resolveStoryPadding(args.paddingPreset);
 
   return (
     <StoryPage
@@ -230,6 +299,7 @@ function DEditorPlayground(args: DEditorStoryArgs): ReactElement {
       description={args.storyDescription}
       badges={[
         { label: "import { DEditor } from '@nguyendc/d-editor'", tone: 'accent' },
+        ...(args.autoCreateFirstBlock ? [{ label: 'autoCreateFirstBlock', tone: 'success' as const }] : []),
         ...(args.disabled ? [{ label: 'onChange omitted (Disabled)', tone: 'warning' as const }] : []),
         ...(args.className ? [{ label: `className="${args.className}"`, tone: 'neutral' as const }] : []),
       ]}
@@ -249,7 +319,8 @@ function DEditorPlayground(args: DEditorStoryArgs): ReactElement {
         <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', minWidth: 0 }}>
           <SurfaceCard
             title="Live DEditor Surface"
-            subtitle="Adjust Storybook Controls below to toggle history, clipboard, image upload, disabled state, or custom CSS classes."
+            subtitle="Adjust Storybook Controls below to toggle history, clipboard, image upload, responsive padding, disabled state, or custom CSS classes."
+            padding={args.className.trim().length > 0 ? '18px 20px' : '0'}
             actions={
               args.showHostToolbar ? (
                 <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
@@ -311,8 +382,10 @@ function DEditorPlayground(args: DEditorStoryArgs): ReactElement {
             ) : null}
 
             <DEditor
+              key={resetCount}
               ref={editorRef}
               document={doc}
+              autoCreateFirstBlock={args.autoCreateFirstBlock}
               {...(!args.disabled ? { onChange: handleChange } : {})}
               {...(imageConfig ? { image: imageConfig } : {})}
               clipboard={{
@@ -337,6 +410,7 @@ function DEditorPlayground(args: DEditorStoryArgs): ReactElement {
                   );
                 },
               }}
+              {...(resolvedPadding !== undefined ? { padding: resolvedPadding } : {})}
               {...(args.className.trim().length > 0 ? { className: args.className.trim() } : {})}
             />
           </SurfaceCard>
@@ -363,7 +437,6 @@ function DEditorPlayground(args: DEditorStoryArgs): ReactElement {
                 content: (
                   <div
                     style={{
-                      padding: '16px',
                       borderRadius: '10px',
                       border: `1px solid ${STORY_COLORS.border}`,
                       backgroundColor: STORY_COLORS.pageBg,
@@ -371,6 +444,7 @@ function DEditorPlayground(args: DEditorStoryArgs): ReactElement {
                   >
                     <DEditorViewer
                       document={doc}
+                      {...(resolvedPadding !== undefined ? { padding: resolvedPadding } : {})}
                       emptyMessage="Empty document — add a block in the editor."
                     />
                   </div>
@@ -402,6 +476,10 @@ const meta: Meta<typeof DEditorPlayground> = {
     showHostToolbar: {
       control: 'boolean',
       description: 'Mount a sample host toolbar wired to DEditorHandle ref methods',
+    },
+    autoCreateFirstBlock: {
+      control: 'boolean',
+      description: 'Automatically add an initial empty Plain text block when initialized with an empty document',
     },
     disabled: {
       control: 'boolean',
@@ -439,6 +517,12 @@ const meta: Meta<typeof DEditorPlayground> = {
       control: { type: 'number', min: 1, max: 50, step: 1 },
       description: 'image.maxSizeBytes (in MB) validated before invoking onUpload',
     },
+    paddingPreset: {
+      control: 'select',
+      options: ['default', 'none', 'fixed', 'custom-responsive'],
+      description:
+        'padding — container-width responsive outer padding preset (default: compact <640px, medium 640px, wide 960px, extraWide 1300px)',
+    },
     className: {
       control: 'text',
       description: 'Optional CSS class applied to the DEditor root element',
@@ -448,8 +532,9 @@ const meta: Meta<typeof DEditorPlayground> = {
     initialDocument: STARTER_DOC,
     storyTitle: 'DEditor — Controlled Interactive Editor',
     storyDescription:
-      'Pass a canonical DocumentEnvelopeV1 and an onChange handler. Use Storybook Controls below to configure history, clipboard, image upload, and styling props.',
+      'Pass a canonical DocumentEnvelopeV1 and an onChange handler. Use Storybook Controls below to configure history, clipboard, image upload, responsive padding, and styling props.',
     showHostToolbar: false,
+    autoCreateFirstBlock: false,
     disabled: false,
     enableHistory: true,
     historyMaxEntries: 100,
@@ -459,6 +544,7 @@ const meta: Meta<typeof DEditorPlayground> = {
     maxPastedBlocks: 100,
     enableImageUpload: true,
     imageMaxSizeMB: 15,
+    paddingPreset: 'default',
     className: '',
   },
 };
@@ -474,7 +560,27 @@ export const EmptyCanvas: Story = {
     initialDocument: createEmptyDocument('doc_empty_canvas'),
     storyTitle: 'DEditor — Empty Document State',
     storyDescription:
-      'Starting from createEmptyDocument("doc_empty_canvas") displays the inline empty-canvas prompt to insert the first component or paste content.',
+      'Starting from createEmptyDocument("doc_empty_canvas") displays the inline empty-canvas prompt. Click "+ Insert first component" to directly add an empty Plain text block, or enable autoCreateFirstBlock in Controls.',
+  },
+};
+
+export const AutoCreateFirstBlock: Story = {
+  args: {
+    initialDocument: createEmptyDocument('doc_auto_first_block'),
+    autoCreateFirstBlock: true,
+    storyTitle: 'DEditor — Auto-Create First Plain Text Block',
+    storyDescription:
+      'Pass autoCreateFirstBlock to automatically seed an initial empty Plain text block ("Press / or plain text") as the clean history baseline whenever the editor initializes with an empty document.',
+  },
+};
+
+export const SlashCommandCombobox: Story = {
+  args: {
+    initialDocument: SLASH_COMBOBOX_DOC,
+    showHostToolbar: true,
+    storyTitle: 'DEditor — Slash-Command ("/") Component Combobox',
+    storyDescription:
+      'Focus the empty Plain text or Heading 2 block below and type "/" (or "/h2", "/img") to open the inline component combobox. Use ArrowUp/ArrowDown + Enter/Tab to convert in place, Escape to dismiss, or Undo to revert in one step.',
   },
 };
 
@@ -503,7 +609,123 @@ export const CustomStyling: Story = {
     initialDocument: STARTER_DOC,
     storyTitle: 'DEditor — Custom Container Styling (className)',
     storyDescription:
-      'Apply your own design system surface, padding, and borders by passing className to DEditor — no CSS reset or global stylesheet import is required.',
+      'Apply your own design system surface, borders, and --d-editor-padding-* CSS custom properties by passing className to DEditor — no CSS reset or global stylesheet import is required.',
     className: 'd-editorial-editor',
+  },
+};
+
+function getResponsiveTierLabel(width: number): string {
+  if (width >= 1300) {
+    return 'extraWide (>= 1300px) · 40px × 96px';
+  }
+  if (width >= 960) {
+    return 'wide (960–1299px) · 32px × 48px';
+  }
+  if (width >= 640) {
+    return 'medium (640–959px) · 24px × 24px';
+  }
+  return 'compact (< 640px) · 16px × 12px';
+}
+
+function ResponsivePaddingLab(): ReactElement {
+  const [doc, setDoc] = useState<DocumentEnvelopeV1>(STARTER_DOC);
+  const [containerWidth, setContainerWidth] = useState<number>(720);
+  const [mode, setMode] = useState<'edit' | 'viewer'>('edit');
+
+  const presets = [
+    { label: 'Compact (360px)', width: 360 },
+    { label: 'Medium (720px)', width: 720 },
+    { label: 'Wide (1040px)', width: 1040 },
+    { label: 'Extra-Wide (1360px)', width: 1360 },
+  ] as const;
+
+  return (
+    <StoryPage
+      eyebrow="Components · Responsive Padding"
+      title="DEditor & DEditorViewer — Container-Responsive Padding"
+      description="Both DEditor and DEditorViewer adapt their built-in padding to their own container width via CSS container queries across four tiers (<640px, 640px, 960px, 1300px)."
+      badges={[
+        { label: `Container: ${containerWidth}px`, tone: 'accent' },
+        { label: getResponsiveTierLabel(containerWidth), tone: 'success' },
+      ]}
+      actions={
+        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className={`d-story-btn${mode === 'edit' ? ' d-story-btn-primary' : ''}`}
+            onClick={() => setMode('edit')}
+          >
+            DEditor (Edit)
+          </button>
+          <button
+            type="button"
+            className={`d-story-btn${mode === 'viewer' ? ' d-story-btn-primary' : ''}`}
+            onClick={() => setMode('viewer')}
+          >
+            DEditorViewer (Read-Only)
+          </button>
+        </div>
+      }
+    >
+      <SurfaceCard
+        title="Simulated Container Width"
+        subtitle="Switch presets or drag the slider to resize the container and observe the outer padding adapt live."
+        actions={
+          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+            {presets.map((preset) => (
+              <button
+                key={preset.width}
+                type="button"
+                className={`d-story-btn${containerWidth === preset.width ? ' d-story-btn-accent' : ''}`}
+                onClick={() => setContainerWidth(preset.width)}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+        }
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+          <input
+            type="range"
+            aria-label="Simulated container width in pixels"
+            min={320}
+            max={1440}
+            step={10}
+            value={containerWidth}
+            onChange={(event) => setContainerWidth(Number(event.target.value))}
+            style={{ flex: 1 }}
+          />
+          <Badge tone="neutral">{containerWidth}px</Badge>
+        </div>
+      </SurfaceCard>
+
+      <div style={{ overflowX: 'auto', paddingBottom: '8px' }}>
+        <div
+          style={{
+            width: `${containerWidth}px`,
+            maxWidth: 'none',
+            marginInline: 'auto',
+            borderRadius: '12px',
+            border: `1px solid ${STORY_COLORS.borderStrong}`,
+            backgroundColor: STORY_COLORS.surface,
+            boxShadow: '0 1px 3px rgb(15 23 42 / 0.06)',
+          }}
+        >
+          {mode === 'edit' ? (
+            <DEditor document={doc} onChange={setDoc} />
+          ) : (
+            <DEditorViewer document={doc} emptyMessage="Empty document." />
+          )}
+        </div>
+      </div>
+    </StoryPage>
+  );
+}
+
+export const ResponsivePadding: Story = {
+  render: () => <ResponsivePaddingLab />,
+  parameters: {
+    controls: { disable: true },
   },
 };

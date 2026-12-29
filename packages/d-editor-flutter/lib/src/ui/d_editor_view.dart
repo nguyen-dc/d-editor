@@ -10,10 +10,13 @@ import '../core/clipboard.dart';
 import '../core/document.dart';
 import '../core/history.dart';
 import '../core/marks.dart';
+import 'block_spacing.dart';
 import 'd_editor_clipboard_config.dart';
 import 'd_editor_history_config.dart';
 import 'd_editor_image_config.dart';
+import 'editor_padding.dart';
 import 'rich_text_editing_controller.dart';
+import 'slash_command.dart';
 import 'text_block_meta.dart';
 
 sealed class _PendingImageUploadTask {
@@ -33,8 +36,6 @@ final class _PendingRemoteUrlImageTask extends _PendingImageUploadTask {
 
   final String url;
 }
-
-enum _InsertableComponent { heading1, heading2, heading3, text, image }
 
 enum _BlockOverflowAction { copy, cut, duplicate }
 
@@ -147,9 +148,24 @@ enum _InsertSlotVisibilityMode {
 
 enum _DeleteFocusDirection { previous, next }
 
-const double _kBlockStackGap = 14.0;
-const double _kHalfBlockStackGap = _kBlockStackGap / 2.0;
-const double _kEditorVerticalPadding = 24.0;
+enum _ArrowNavDirection { up, down, left, right }
+
+enum _ArrowNavField { text, block, caption }
+
+enum _ArrowNavPlacement { start, end, firstLine, lastLine }
+
+final class _ArrowNavTarget {
+  const _ArrowNavTarget({
+    required this.blockId,
+    required this.field,
+    required this.placement,
+  });
+
+  final String blockId;
+  final _ArrowNavField field;
+  final _ArrowNavPlacement placement;
+}
+
 const double _kDragStartThreshold = 6.0;
 const double _kAutoScrollEdgeExtent = 56.0;
 const double _kAutoScrollMaxStep = 12.0;
@@ -189,24 +205,6 @@ int? _resolveDropTargetIndex(int fromIndex, int insertionIndex) {
   return insertionIndex > fromIndex ? insertionIndex - 1 : insertionIndex;
 }
 
-String _labelForInsertable(_InsertableComponent kind) {
-  return switch (kind) {
-    _InsertableComponent.heading1 => metaForTextVariant(
-      TextBlockVariant.heading1,
-    ).label,
-    _InsertableComponent.heading2 => metaForTextVariant(
-      TextBlockVariant.heading2,
-    ).label,
-    _InsertableComponent.heading3 => metaForTextVariant(
-      TextBlockVariant.heading3,
-    ).label,
-    _InsertableComponent.text => metaForTextVariant(
-      TextBlockVariant.text,
-    ).label,
-    _InsertableComponent.image => 'Image',
-  };
-}
-
 String _formatMaxSize(int bytes) {
   if (bytes >= 1024 * 1024) {
     final mb = bytes / (1024 * 1024);
@@ -228,19 +226,37 @@ class DEditorView extends StatefulWidget {
   const DEditorView({
     required this.document,
     this.onChanged,
+    this.autoCreateFirstBlock = false,
     this.imageConfig,
     this.clipboardConfig,
     this.historyConfig,
     this.historyController,
+    this.padding = DEditorPadding.defaults,
     super.key,
   });
 
   final DocumentEnvelopeV1 document;
   final ValueChanged<DocumentEnvelopeV1>? onChanged;
+
+  /// When `true` and the editor initializes with an empty document
+  /// (`document.blocks.isEmpty`), automatically inserts an initial empty
+  /// `Plain text` block as the baseline without adding an Undo entry.
+  /// Defaults to `false`.
+  final bool autoCreateFirstBlock;
   final DEditorImageConfig? imageConfig;
   final DEditorClipboardConfig? clipboardConfig;
   final DEditorHistoryConfig? historyConfig;
   final DEditorHistoryController? historyController;
+
+  /// Outer padding configuration for the editor canvas.
+  ///
+  /// Defaults to [DEditorPadding.defaults], which adapts to the editor's
+  /// available container width (`16×12` compact → `24×24` medium at `640px` →
+  /// `32×48` wide at `960px` → `40×96` extra-wide at `1300px`). Pass
+  /// [DEditorPadding.zero] to disable built-in padding, or use
+  /// [DEditorPadding.all], [DEditorPadding.symmetric], [DEditorPadding.only],
+  /// [DEditorPadding.fixed], or [DEditorPadding.responsive].
+  final DEditorPadding padding;
 
   @override
   State<DEditorView> createState() => _DEditorViewState();
@@ -266,6 +282,9 @@ class _DEditorViewState extends State<DEditorView> {
   final Map<String, FocusNode> _captionFocusNodes = <String, FocusNode>{};
   final Map<String, VoidCallback> _captionFocusListeners =
       <String, VoidCallback>{};
+  final Map<String, FocusNode> _chooseImageFocusNodes = <String, FocusNode>{};
+  final Map<String, VoidCallback> _chooseImageFocusListeners =
+      <String, VoidCallback>{};
   final FocusNode _emptyFocusNode = FocusNode(
     debugLabel: 'd-editor-empty-canvas',
   );
@@ -273,6 +292,8 @@ class _DEditorViewState extends State<DEditorView> {
   late DocumentHistoryState _historyState;
   late HistoryStatus _lastNotifiedHistoryStatus;
   final Set<String> _pastedUploadBlockIds = <String>{};
+  String? _initializedDocumentId;
+  bool _autoCreateScheduled = false;
 
   bool get _historyEnabled => widget.historyConfig?.enabled ?? true;
 
@@ -286,10 +307,14 @@ class _DEditorViewState extends State<DEditorView> {
     return raw < 0 ? 0 : raw;
   }
 
-  int? _openSlotIndex;
   String? _focusedBlockId;
   String? _openMenuBlockId;
+  String? _slashMenuBlockId;
+  int _slashHighlightIndex = 0;
+  DocumentHistoryState? _slashPreHistory;
   String? _hoveredBlockId;
+  double? _preferredCaretGlobalX;
+  bool _isVerticalArrowNavigating = false;
   ScrollPosition? _scrollPosition;
   double? _lastScrollPixels;
   Timer? _hideScrollSlotsTimer;
@@ -390,6 +415,49 @@ class _DEditorViewState extends State<DEditorView> {
       initialStatus: _lastNotifiedHistoryStatus,
     );
     _syncBlockResources(widget.document);
+    _scheduleAutoCreateFirstBlockIfNeeded();
+  }
+
+  void _scheduleAutoCreateFirstBlockIfNeeded() {
+    if (widget.document.blocks.isNotEmpty) {
+      _initializedDocumentId = widget.document.id;
+      return;
+    }
+    if (!widget.autoCreateFirstBlock ||
+        widget.onChanged == null ||
+        _initializedDocumentId == widget.document.id ||
+        _autoCreateScheduled) {
+      return;
+    }
+    _autoCreateScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _autoCreateScheduled = false;
+      if (!mounted) {
+        return;
+      }
+      final callback = widget.onChanged;
+      final doc = widget.document;
+      if (!widget.autoCreateFirstBlock ||
+          callback == null ||
+          doc.blocks.isNotEmpty ||
+          _initializedDocumentId == doc.id) {
+        return;
+      }
+      _initializedDocumentId = doc.id;
+      final nextId = generateNextBlockId(doc);
+      final seededDoc = insertBlock(
+        doc,
+        createBlockFromVariant(nextId, TextBlockVariant.text),
+        index: 0,
+      );
+      _historyState = createDocumentHistory(
+        seededDoc,
+        maxEntries: _historyMaxEntries,
+        coalesceMs: _historyCoalesceMs,
+      );
+      _publishHistoryStatus();
+      callback(seededDoc);
+    });
   }
 
   @override
@@ -422,6 +490,7 @@ class _DEditorViewState extends State<DEditorView> {
           coalesceMs: _historyCoalesceMs,
         );
         _pastedUploadBlockIds.clear();
+        _slashPreHistory = null;
         historyResetOrUpdated = true;
       }
     } else if (_historyState.present.document.id != widget.document.id ||
@@ -432,6 +501,9 @@ class _DEditorViewState extends State<DEditorView> {
         coalesceMs: _historyCoalesceMs,
       );
       _pastedUploadBlockIds.clear();
+      _slashPreHistory = null;
+      _slashMenuBlockId = null;
+      _slashHighlightIndex = 0;
       historyResetOrUpdated = true;
     } else if (_historyState.maxEntries != _historyMaxEntries ||
         _historyState.coalesceMs != _historyCoalesceMs) {
@@ -449,6 +521,7 @@ class _DEditorViewState extends State<DEditorView> {
     }
 
     _syncBlockResources(widget.document);
+    _scheduleAutoCreateFirstBlockIfNeeded();
     if (_focusedBlockId != null &&
         !widget.document.blocks.any((block) => block.id == _focusedBlockId)) {
       _focusedBlockId = null;
@@ -456,6 +529,17 @@ class _DEditorViewState extends State<DEditorView> {
     if (_openMenuBlockId != null &&
         !widget.document.blocks.any((block) => block.id == _openMenuBlockId)) {
       _openMenuBlockId = null;
+    }
+    if (_slashMenuBlockId != null &&
+        !widget.document.blocks.any(
+          (block) =>
+              block.id == _slashMenuBlockId &&
+              block is TextLikeBlock &&
+              parseSlashQuery(block.text) != null,
+        )) {
+      _slashMenuBlockId = null;
+      _slashHighlightIndex = 0;
+      _slashPreHistory = null;
     }
     if (_hoveredBlockId != null &&
         !widget.document.blocks.any((block) => block.id == _hoveredBlockId)) {
@@ -505,6 +589,14 @@ class _DEditorViewState extends State<DEditorView> {
       node.dispose();
     }
     _captionFocusNodes.clear();
+    for (final entry in _chooseImageFocusListeners.entries) {
+      _chooseImageFocusNodes[entry.key]?.removeListener(entry.value);
+    }
+    _chooseImageFocusListeners.clear();
+    for (final node in _chooseImageFocusNodes.values) {
+      node.dispose();
+    }
+    _chooseImageFocusNodes.clear();
     for (final controller in _controllers.values) {
       controller.dispose();
     }
@@ -668,11 +760,18 @@ class _DEditorViewState extends State<DEditorView> {
     }
     if (_historyEnabled) {
       if (amendPresent) {
-        _historyState = replaceHistoryPresent(
-          _historyState,
-          nextDoc,
-          coalesceKey: amendCoalesceKey,
-        );
+        _historyState = hasSelectionAfter
+            ? replaceHistoryPresent(
+                _historyState,
+                nextDoc,
+                coalesceKey: amendCoalesceKey,
+                selection: selectionAfter,
+              )
+            : replaceHistoryPresent(
+                _historyState,
+                nextDoc,
+                coalesceKey: amendCoalesceKey,
+              );
       } else {
         final resolvedBefore = hasSelectionBefore
             ? selectionBefore
@@ -721,7 +820,6 @@ class _DEditorViewState extends State<DEditorView> {
 
     if (restoredBlock == null) {
       setState(() {
-        _openSlotIndex = null;
         _focusedBlockId = null;
         _openMenuBlockId = null;
       });
@@ -743,7 +841,6 @@ class _DEditorViewState extends State<DEditorView> {
     final field = selection?.field;
     final caret = selection?.caretOffset;
     setState(() {
-      _openSlotIndex = null;
       _focusedBlockId = targetId;
       _openMenuBlockId = field == HistorySelectionField.alt ? targetId : null;
     });
@@ -824,6 +921,9 @@ class _DEditorViewState extends State<DEditorView> {
 
     _historyState = result.state;
     _pastedUploadBlockIds.clear();
+    _slashPreHistory = null;
+    _slashMenuBlockId = null;
+    _slashHighlightIndex = 0;
 
     final nextIds = result.document.blocks.map((block) => block.id).toSet();
     for (final block in prevDoc.blocks) {
@@ -856,7 +956,45 @@ class _DEditorViewState extends State<DEditorView> {
       document: widget.document,
     );
     _pastedUploadBlockIds.clear();
+    _slashPreHistory = null;
     _publishHistoryStatus();
+  }
+
+  String? get _activeSlashMenuBlockId {
+    final targetId = _slashMenuBlockId;
+    if (targetId == null || widget.onChanged == null) {
+      return null;
+    }
+    for (final block in widget.document.blocks) {
+      if (block.id == targetId &&
+          block is TextLikeBlock &&
+          parseSlashQuery(block.text) != null) {
+        return targetId;
+      }
+    }
+    return null;
+  }
+
+  void _dismissSlashMenu({String? blockId, bool commitBarrier = false}) {
+    if (_slashMenuBlockId == null) {
+      return;
+    }
+    if (blockId != null && _slashMenuBlockId != blockId) {
+      return;
+    }
+    _slashPreHistory = null;
+    if (commitBarrier && _historyEnabled) {
+      _historyState = commitHistoryBarrier(_historyState);
+    }
+    if (mounted) {
+      setState(() {
+        _slashMenuBlockId = null;
+        _slashHighlightIndex = 0;
+      });
+    } else {
+      _slashMenuBlockId = null;
+      _slashHighlightIndex = 0;
+    }
   }
 
   void _syncScrollPosition() {
@@ -967,15 +1105,27 @@ class _DEditorViewState extends State<DEditorView> {
         return;
       }
       if (node.hasFocus && _focusedBlockId != blockId) {
+        if (!_isVerticalArrowNavigating) {
+          _preferredCaretGlobalX = null;
+        }
         _historyState = commitHistoryBarrier(_historyState);
+        if (_slashMenuBlockId != null && _slashMenuBlockId != blockId) {
+          _slashPreHistory = null;
+        }
         setState(() {
           _focusedBlockId = blockId;
-          _openSlotIndex = null;
           if (_openMenuBlockId != blockId) {
             _openMenuBlockId = null;
           }
+          if (_slashMenuBlockId != null && _slashMenuBlockId != blockId) {
+            _slashMenuBlockId = null;
+            _slashHighlightIndex = 0;
+          }
         });
       } else if (!node.hasFocus) {
+        if (_slashMenuBlockId == blockId) {
+          _dismissSlashMenu(blockId: blockId, commitBarrier: true);
+        }
         _historyState = commitHistoryBarrier(_historyState);
       }
     }
@@ -996,7 +1146,6 @@ class _DEditorViewState extends State<DEditorView> {
           _historyState = commitHistoryBarrier(_historyState);
           setState(() {
             _focusedBlockId = blockId;
-            _openSlotIndex = null;
             if (_openMenuBlockId != blockId) {
               _openMenuBlockId = null;
             }
@@ -1014,16 +1163,20 @@ class _DEditorViewState extends State<DEditorView> {
     if (!_captionFocusNodes.containsKey(blockId)) {
       final captionNode = FocusNode(
         debugLabel: 'd-editor-image-caption-$blockId',
+        onKeyEvent: (FocusNode focusNode, KeyEvent event) =>
+            _handleImageCaptionKeyEvent(blockId, focusNode, event),
       );
       void captionListener() {
         if (!mounted) {
           return;
         }
         if (captionNode.hasFocus && _focusedBlockId != blockId) {
+          if (!_isVerticalArrowNavigating) {
+            _preferredCaretGlobalX = null;
+          }
           _historyState = commitHistoryBarrier(_historyState);
           setState(() {
             _focusedBlockId = blockId;
-            _openSlotIndex = null;
             if (_openMenuBlockId != blockId) {
               _openMenuBlockId = null;
             }
@@ -1036,6 +1189,417 @@ class _DEditorViewState extends State<DEditorView> {
       captionNode.addListener(captionListener);
       _captionFocusNodes[blockId] = captionNode;
       _captionFocusListeners[blockId] = captionListener;
+    }
+
+    if (!_chooseImageFocusNodes.containsKey(blockId)) {
+      final chooseNode = FocusNode(
+        debugLabel: 'd-editor-image-choose-$blockId',
+      );
+      void chooseListener() {
+        if (!mounted) {
+          return;
+        }
+        if (chooseNode.hasFocus && _focusedBlockId != blockId) {
+          _historyState = commitHistoryBarrier(_historyState);
+          if (_slashMenuBlockId != null && _slashMenuBlockId != blockId) {
+            _slashPreHistory = null;
+          }
+          setState(() {
+            _focusedBlockId = blockId;
+            if (_openMenuBlockId != blockId) {
+              _openMenuBlockId = null;
+            }
+            if (_slashMenuBlockId != null && _slashMenuBlockId != blockId) {
+              _slashMenuBlockId = null;
+              _slashHighlightIndex = 0;
+            }
+          });
+        }
+      }
+
+      chooseNode.addListener(chooseListener);
+      _chooseImageFocusNodes[blockId] = chooseNode;
+      _chooseImageFocusListeners[blockId] = chooseListener;
+    }
+
+    if (!_chooseImageFocusNodes.containsKey(blockId)) {
+      final chooseNode = FocusNode(
+        debugLabel: 'd-editor-image-choose-$blockId',
+      );
+      void chooseListener() {
+        if (!mounted) {
+          return;
+        }
+        if (chooseNode.hasFocus && _focusedBlockId != blockId) {
+          _historyState = commitHistoryBarrier(_historyState);
+          if (_slashMenuBlockId != null && _slashMenuBlockId != blockId) {
+            _slashPreHistory = null;
+          }
+          setState(() {
+            _focusedBlockId = blockId;
+            if (_openMenuBlockId != blockId) {
+              _openMenuBlockId = null;
+            }
+            if (_slashMenuBlockId != null && _slashMenuBlockId != blockId) {
+              _slashMenuBlockId = null;
+              _slashHighlightIndex = 0;
+            }
+          });
+        }
+      }
+
+      chooseNode.addListener(chooseListener);
+      _chooseImageFocusNodes[blockId] = chooseNode;
+      _chooseImageFocusListeners[blockId] = chooseListener;
+    }
+  }
+
+  _ArrowNavDirection? _arrowDirectionForKey(LogicalKeyboardKey key) {
+    if (key == LogicalKeyboardKey.arrowUp) {
+      return _ArrowNavDirection.up;
+    }
+    if (key == LogicalKeyboardKey.arrowDown) {
+      return _ArrowNavDirection.down;
+    }
+    if (key == LogicalKeyboardKey.arrowLeft) {
+      return _ArrowNavDirection.left;
+    }
+    if (key == LogicalKeyboardKey.arrowRight) {
+      return _ArrowNavDirection.right;
+    }
+    return null;
+  }
+
+  _ArrowNavTarget? _resolveAdjacentBlockNavigation(
+    String currentBlockId,
+    _ArrowNavField currentField,
+    _ArrowNavDirection direction,
+  ) {
+    final blocks = widget.document.blocks;
+    final currentIndex = blocks.indexWhere((b) => b.id == currentBlockId);
+    if (currentIndex == -1) {
+      return null;
+    }
+    final currentBlock = blocks[currentIndex];
+    final isBackward =
+        direction == _ArrowNavDirection.up ||
+        direction == _ArrowNavDirection.left;
+    final isVertical =
+        direction == _ArrowNavDirection.up ||
+        direction == _ArrowNavDirection.down;
+
+    if (currentBlock is ImageBlock) {
+      if (currentField == _ArrowNavField.block && !isBackward) {
+        return _ArrowNavTarget(
+          blockId: currentBlock.id,
+          field: _ArrowNavField.caption,
+          placement: isVertical
+              ? _ArrowNavPlacement.firstLine
+              : _ArrowNavPlacement.start,
+        );
+      }
+      if (currentField == _ArrowNavField.caption && isBackward) {
+        return _ArrowNavTarget(
+          blockId: currentBlock.id,
+          field: _ArrowNavField.block,
+          placement: _ArrowNavPlacement.start,
+        );
+      }
+    }
+
+    final adjacentIndex = isBackward ? currentIndex - 1 : currentIndex + 1;
+    if (adjacentIndex < 0 || adjacentIndex >= blocks.length) {
+      return null;
+    }
+    final targetBlock = blocks[adjacentIndex];
+    if (targetBlock is ImageBlock) {
+      if (isBackward) {
+        return _ArrowNavTarget(
+          blockId: targetBlock.id,
+          field: _ArrowNavField.caption,
+          placement: isVertical
+              ? _ArrowNavPlacement.lastLine
+              : _ArrowNavPlacement.end,
+        );
+      }
+      return _ArrowNavTarget(
+        blockId: targetBlock.id,
+        field: _ArrowNavField.block,
+        placement: _ArrowNavPlacement.start,
+      );
+    }
+
+    return _ArrowNavTarget(
+      blockId: targetBlock.id,
+      field: _ArrowNavField.text,
+      placement: isBackward
+          ? (isVertical ? _ArrowNavPlacement.lastLine : _ArrowNavPlacement.end)
+          : (isVertical
+                ? _ArrowNavPlacement.firstLine
+                : _ArrowNavPlacement.start),
+    );
+  }
+
+  ({bool isFirstLine, bool isLastLine, double? caretGlobalX})
+  _inspectTextCaretVisualState(FocusNode? node, String text, int offset) {
+    final clamped = offset.clamp(0, text.length);
+    final editableState = node?.context
+        ?.findAncestorStateOfType<EditableTextState>();
+    final renderEditable = editableState?.renderEditable;
+    if (renderEditable == null || !renderEditable.hasSize) {
+      return (
+        isFirstLine: !text.substring(0, clamped).contains('\n'),
+        isLastLine: !text.substring(clamped).contains('\n'),
+        caretGlobalX: null,
+      );
+    }
+    if (text.isEmpty) {
+      final rect = renderEditable.getLocalRectForCaret(
+        const TextPosition(offset: 0),
+      );
+      final globalX = renderEditable.localToGlobal(Offset(rect.left, 0)).dx;
+      return (isFirstLine: true, isLastLine: true, caretGlobalX: globalX);
+    }
+    final caretRect = renderEditable.getLocalRectForCaret(
+      TextPosition(offset: clamped),
+    );
+    final firstRect = renderEditable.getLocalRectForCaret(
+      const TextPosition(offset: 0),
+    );
+    final lastRect = renderEditable.getLocalRectForCaret(
+      TextPosition(offset: text.length),
+    );
+    final tolerance = (caretRect.height > 0 ? caretRect.height * 0.5 : 4.0)
+        .clamp(2.0, double.infinity);
+    final isFirstLine = (caretRect.top - firstRect.top).abs() < tolerance;
+    final isLastLine = text.endsWith('\n') && clamped < text.length
+        ? false
+        : (lastRect.top - caretRect.top).abs() < tolerance;
+    final globalX = renderEditable.localToGlobal(Offset(caretRect.left, 0)).dx;
+    return (
+      isFirstLine: isFirstLine,
+      isLastLine: isLastLine,
+      caretGlobalX: globalX,
+    );
+  }
+
+  int _resolveVisualLineCaretOffset(
+    FocusNode? node,
+    String text, {
+    required bool isFirstLine,
+    required double? preferredGlobalX,
+  }) {
+    final fallback = isFirstLine ? 0 : text.length;
+    if (text.isEmpty || preferredGlobalX == null) {
+      return fallback;
+    }
+    if (!isFirstLine && text.endsWith('\n')) {
+      return text.length;
+    }
+    final editableState = node?.context
+        ?.findAncestorStateOfType<EditableTextState>();
+    final renderEditable = editableState?.renderEditable;
+    if (renderEditable == null || !renderEditable.hasSize) {
+      return fallback;
+    }
+    final edgeRect = renderEditable.getLocalRectForCaret(
+      TextPosition(offset: fallback),
+    );
+    final localX = renderEditable
+        .globalToLocal(Offset(preferredGlobalX, 0))
+        .dx
+        .clamp(0.0, renderEditable.size.width);
+    final globalPoint = renderEditable.localToGlobal(
+      Offset(localX, edgeRect.center.dy),
+    );
+    final pos = renderEditable.getPositionForPoint(globalPoint);
+    return pos.offset.clamp(0, text.length);
+  }
+
+  bool _performArrowNavigation(
+    String blockId,
+    _ArrowNavField sourceField,
+    _ArrowNavDirection direction,
+    double? caretGlobalX,
+  ) {
+    final target = _resolveAdjacentBlockNavigation(
+      blockId,
+      sourceField,
+      direction,
+    );
+    if (target == null) {
+      return false;
+    }
+
+    final isVertical =
+        direction == _ArrowNavDirection.up ||
+        direction == _ArrowNavDirection.down;
+    if (!isVertical) {
+      _preferredCaretGlobalX = null;
+    } else if (_preferredCaretGlobalX == null && caretGlobalX != null) {
+      _preferredCaretGlobalX = caretGlobalX;
+    }
+
+    final capturedPreferredX = isVertical ? _preferredCaretGlobalX : null;
+    _historyState = commitHistoryBarrier(_historyState);
+    _isVerticalArrowNavigating = isVertical;
+    setState(() {
+      _openMenuBlockId = null;
+      _focusedBlockId = target.blockId;
+    });
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) {
+        return;
+      }
+      _isVerticalArrowNavigating = false;
+      final FocusNode? targetNode;
+      final TextEditingController? targetController;
+      switch (target.field) {
+        case _ArrowNavField.block:
+          targetNode = _focusNodes[target.blockId];
+          targetController = null;
+        case _ArrowNavField.text:
+          targetNode = _focusNodes[target.blockId];
+          targetController = _controllers[target.blockId];
+        case _ArrowNavField.caption:
+          targetNode = _captionFocusNodes[target.blockId];
+          targetController = _captionControllers[target.blockId];
+      }
+
+      targetNode?.requestFocus();
+      if (targetController != null) {
+        final targetText = targetController.text;
+        final int nextOffset;
+        switch (target.placement) {
+          case _ArrowNavPlacement.start:
+            nextOffset = 0;
+          case _ArrowNavPlacement.end:
+            nextOffset = targetText.length;
+          case _ArrowNavPlacement.firstLine:
+            nextOffset = _resolveVisualLineCaretOffset(
+              targetNode,
+              targetText,
+              isFirstLine: true,
+              preferredGlobalX: capturedPreferredX,
+            );
+          case _ArrowNavPlacement.lastLine:
+            nextOffset = _resolveVisualLineCaretOffset(
+              targetNode,
+              targetText,
+              isFirstLine: false,
+              preferredGlobalX: capturedPreferredX,
+            );
+        }
+        targetController.selection = TextSelection.collapsed(
+          offset: nextOffset.clamp(0, targetText.length),
+        );
+      } else {
+        final targetContext = _blockRowKeys[target.blockId]?.currentContext;
+        if (targetContext != null && targetContext.mounted) {
+          Scrollable.ensureVisible(
+            targetContext,
+            alignmentPolicy: isVertical && direction == _ArrowNavDirection.up
+                ? ScrollPositionAlignmentPolicy.keepVisibleAtStart
+                : ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+          );
+        }
+      }
+    });
+
+    return true;
+  }
+
+  KeyEventResult _handleImageCaptionKeyEvent(
+    String blockId,
+    FocusNode node,
+    KeyEvent event,
+  ) {
+    if (widget.onChanged == null) {
+      return KeyEventResult.ignored;
+    }
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final hardware = HardwareKeyboard.instance;
+    if (hardware.isShiftPressed ||
+        hardware.isControlPressed ||
+        hardware.isMetaPressed ||
+        hardware.isAltPressed) {
+      return KeyEventResult.ignored;
+    }
+
+    final arrowDirection = _arrowDirectionForKey(event.logicalKey);
+    if (arrowDirection == null) {
+      return KeyEventResult.ignored;
+    }
+
+    final controller = _captionControllers[blockId];
+    if (controller == null) {
+      return KeyEventResult.ignored;
+    }
+    if (controller.value.composing.isValid &&
+        !controller.value.composing.isCollapsed) {
+      return KeyEventResult.ignored;
+    }
+    final selection = controller.selection;
+    if (!selection.isValid || !selection.isCollapsed) {
+      _preferredCaretGlobalX = null;
+      return KeyEventResult.ignored;
+    }
+
+    final text = controller.text;
+    final offset = selection.baseOffset.clamp(0, text.length);
+
+    switch (arrowDirection) {
+      case _ArrowNavDirection.left:
+        if (offset == 0 &&
+            _performArrowNavigation(
+              blockId,
+              _ArrowNavField.caption,
+              _ArrowNavDirection.left,
+              null,
+            )) {
+          return KeyEventResult.handled;
+        }
+        _preferredCaretGlobalX = null;
+        return KeyEventResult.ignored;
+      case _ArrowNavDirection.right:
+        if (offset == text.length &&
+            _performArrowNavigation(
+              blockId,
+              _ArrowNavField.caption,
+              _ArrowNavDirection.right,
+              null,
+            )) {
+          return KeyEventResult.handled;
+        }
+        _preferredCaretGlobalX = null;
+        return KeyEventResult.ignored;
+      case _ArrowNavDirection.up:
+        final visual = _inspectTextCaretVisualState(node, text, offset);
+        if (visual.isFirstLine &&
+            _performArrowNavigation(
+              blockId,
+              _ArrowNavField.caption,
+              _ArrowNavDirection.up,
+              visual.caretGlobalX,
+            )) {
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      case _ArrowNavDirection.down:
+        final visual = _inspectTextCaretVisualState(node, text, offset);
+        if (visual.isLastLine &&
+            _performArrowNavigation(
+              blockId,
+              _ArrowNavField.caption,
+              _ArrowNavDirection.down,
+              visual.caretGlobalX,
+            )) {
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
     }
   }
 
@@ -1057,11 +1621,175 @@ class _DEditorViewState extends State<DEditorView> {
 
     final key = event.logicalKey;
 
+    if (_activeSlashMenuBlockId == blockId) {
+      final controller = _controllers[blockId];
+      final isComposing =
+          controller != null &&
+          controller.value.composing.isValid &&
+          !controller.value.composing.isCollapsed;
+      if (!isComposing) {
+        TextLikeBlock? slashBlock;
+        for (final item in widget.document.blocks) {
+          if (item.id == blockId && item is TextLikeBlock) {
+            slashBlock = item;
+            break;
+          }
+        }
+        final slashQuery = slashBlock != null
+            ? parseSlashQuery(slashBlock.text)
+            : null;
+        if (slashQuery != null) {
+          final slashOptions = filterSlashOptions(slashQuery);
+          final clampedIndex = slashOptions.isEmpty
+              ? 0
+              : _slashHighlightIndex.clamp(0, slashOptions.length - 1);
+
+          if (key == LogicalKeyboardKey.escape) {
+            if (event is KeyDownEvent) {
+              _dismissSlashMenu(blockId: blockId, commitBarrier: true);
+            }
+            return KeyEventResult.handled;
+          }
+          if (key == LogicalKeyboardKey.arrowDown ||
+              key == LogicalKeyboardKey.arrowUp) {
+            if ((event is KeyDownEvent || event is KeyRepeatEvent) &&
+                slashOptions.isNotEmpty) {
+              setState(() {
+                _slashHighlightIndex = stepSlashHighlightIndex(
+                  clampedIndex,
+                  slashOptions.length,
+                  next: key == LogicalKeyboardKey.arrowDown,
+                );
+              });
+            }
+            return KeyEventResult.handled;
+          }
+          if (key == LogicalKeyboardKey.enter ||
+              key == LogicalKeyboardKey.numpadEnter ||
+              key == LogicalKeyboardKey.tab) {
+            if (slashOptions.isNotEmpty) {
+              if (event is KeyDownEvent) {
+                _handleSelectSlashComponent(
+                  blockId,
+                  slashOptions[clampedIndex].kind,
+                );
+              }
+              return KeyEventResult.handled;
+            }
+            if (key == LogicalKeyboardKey.enter ||
+                key == LogicalKeyboardKey.numpadEnter) {
+              if (event is KeyDownEvent) {
+                _dismissSlashMenu(blockId: blockId, commitBarrier: true);
+              }
+              return KeyEventResult.handled;
+            }
+          }
+        }
+      }
+    }
+
     if (key == LogicalKeyboardKey.escape &&
         event is KeyDownEvent &&
         _openMenuBlockId != null) {
       _closeBlockMenu();
       return KeyEventResult.handled;
+    }
+
+    final arrowDirection = _arrowDirectionForKey(key);
+    if (arrowDirection != null) {
+      if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+        return KeyEventResult.ignored;
+      }
+      if (!node.hasPrimaryFocus) {
+        return KeyEventResult.ignored;
+      }
+      final blockIndex = widget.document.blocks.indexWhere(
+        (block) => block.id == blockId,
+      );
+      if (blockIndex == -1) {
+        return KeyEventResult.ignored;
+      }
+      final block = widget.document.blocks[blockIndex];
+
+      if (block is ImageBlock) {
+        return _performArrowNavigation(
+              blockId,
+              _ArrowNavField.block,
+              arrowDirection,
+              null,
+            )
+            ? KeyEventResult.handled
+            : KeyEventResult.ignored;
+      }
+
+      if (block is TextLikeBlock) {
+        final controller = _controllers[blockId];
+        if (controller == null) {
+          return KeyEventResult.ignored;
+        }
+        if (controller.value.composing.isValid &&
+            !controller.value.composing.isCollapsed) {
+          return KeyEventResult.ignored;
+        }
+        final selection = controller.selection;
+        if (!selection.isValid || !selection.isCollapsed) {
+          _preferredCaretGlobalX = null;
+          return KeyEventResult.ignored;
+        }
+        final text = controller.text;
+        final offset = selection.baseOffset.clamp(0, text.length);
+
+        switch (arrowDirection) {
+          case _ArrowNavDirection.left:
+            if (offset == 0 &&
+                _performArrowNavigation(
+                  blockId,
+                  _ArrowNavField.text,
+                  _ArrowNavDirection.left,
+                  null,
+                )) {
+              return KeyEventResult.handled;
+            }
+            _preferredCaretGlobalX = null;
+            return KeyEventResult.ignored;
+          case _ArrowNavDirection.right:
+            if (offset == text.length &&
+                _performArrowNavigation(
+                  blockId,
+                  _ArrowNavField.text,
+                  _ArrowNavDirection.right,
+                  null,
+                )) {
+              return KeyEventResult.handled;
+            }
+            _preferredCaretGlobalX = null;
+            return KeyEventResult.ignored;
+          case _ArrowNavDirection.up:
+            final visual = _inspectTextCaretVisualState(node, text, offset);
+            if (visual.isFirstLine &&
+                _performArrowNavigation(
+                  blockId,
+                  _ArrowNavField.text,
+                  _ArrowNavDirection.up,
+                  visual.caretGlobalX,
+                )) {
+              return KeyEventResult.handled;
+            }
+            return KeyEventResult.ignored;
+          case _ArrowNavDirection.down:
+            final visual = _inspectTextCaretVisualState(node, text, offset);
+            if (visual.isLastLine &&
+                _performArrowNavigation(
+                  blockId,
+                  _ArrowNavField.text,
+                  _ArrowNavDirection.down,
+                  visual.caretGlobalX,
+                )) {
+              return KeyEventResult.handled;
+            }
+            return KeyEventResult.ignored;
+        }
+      }
     }
 
     if (key == LogicalKeyboardKey.enter ||
@@ -1121,23 +1849,163 @@ class _DEditorViewState extends State<DEditorView> {
           _handleRemoveBlockWithFocus(blockId, direction: direction);
           return KeyEventResult.handled;
         }
+        if (!isComposing &&
+            key == LogicalKeyboardKey.backspace &&
+            blockIndex > 0 &&
+            widget.document.blocks[blockIndex - 1] is TextLikeBlock &&
+            controller != null &&
+            controller.selection.isValid &&
+            controller.selection.isCollapsed &&
+            controller.selection.baseOffset == 0) {
+          _handleMergeWithPreviousTextBlock(blockId);
+          return KeyEventResult.handled;
+        }
       }
     }
 
     return KeyEventResult.ignored;
   }
 
+  void _handleMergeWithPreviousTextBlock(String blockId) {
+    if (widget.onChanged == null) {
+      return;
+    }
+    final blockIndex = widget.document.blocks.indexWhere(
+      (block) => block.id == blockId,
+    );
+    if (blockIndex <= 0) {
+      return;
+    }
+    final existing = widget.document.blocks[blockIndex];
+    final previous = widget.document.blocks[blockIndex - 1];
+    if (existing is! TextLikeBlock || previous is! TextLikeBlock) {
+      return;
+    }
+
+    final mergeResult = mergeTextBlockWithPrevious(widget.document, blockId);
+    final targetId = mergeResult.targetBlockId;
+    final targetCaret = mergeResult.caretOffset;
+
+    setState(() {
+      _openMenuBlockId = null;
+      _focusedBlockId = targetId;
+    });
+    _commitDocumentChange(
+      mergeResult.document,
+      selectionBefore: HistorySelection(
+        blockId: blockId,
+        field: HistorySelectionField.text,
+        caretOffset: 0,
+      ),
+      hasSelectionBefore: true,
+      selectionAfter: HistorySelection(
+        blockId: targetId,
+        field: HistorySelectionField.text,
+        caretOffset: targetCaret,
+      ),
+      hasSelectionAfter: true,
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) {
+        return;
+      }
+      _focusNodes[targetId]?.requestFocus();
+      final targetController = _controllers[targetId];
+      if (targetController != null) {
+        final clamped = targetCaret.clamp(0, targetController.text.length);
+        targetController.selection = TextSelection.collapsed(offset: clamped);
+      }
+    });
+  }
+
   void _handleInsertTextAfterBlock(String blockId) {
     if (widget.onChanged == null) {
       return;
     }
-    final currentIndex = widget.document.blocks.indexWhere(
-      (block) => block.id == blockId,
-    );
-    if (currentIndex == -1) {
+    if (_activeSlashMenuBlockId == blockId) {
+      TextLikeBlock? slashBlock;
+      for (final item in widget.document.blocks) {
+        if (item.id == blockId && item is TextLikeBlock) {
+          slashBlock = item;
+          break;
+        }
+      }
+      final query = slashBlock != null
+          ? parseSlashQuery(slashBlock.text)
+          : null;
+      if (query != null) {
+        final options = filterSlashOptions(query);
+        if (options.isNotEmpty) {
+          final clamped = _slashHighlightIndex.clamp(0, options.length - 1);
+          _handleSelectSlashComponent(blockId, options[clamped].kind);
+        } else {
+          _dismissSlashMenu(blockId: blockId, commitBarrier: true);
+        }
+        return;
+      }
+    }
+    TextLikeBlock? existing;
+    for (final block in widget.document.blocks) {
+      if (block.id == blockId && block is TextLikeBlock) {
+        existing = block;
+        break;
+      }
+    }
+    if (existing == null) {
       return;
     }
-    _handleInsert(currentIndex + 1, _InsertableComponent.text);
+
+    final controller = _controllers[blockId];
+    final selection = controller?.selection;
+    final textLen = existing.text.length;
+    final int selectionStart;
+    final int selectionEnd;
+    if (selection != null && selection.isValid) {
+      selectionStart = selection.start.clamp(0, textLen);
+      selectionEnd = selection.end.clamp(selectionStart, textLen);
+    } else {
+      selectionStart = textLen;
+      selectionEnd = textLen;
+    }
+
+    final splitResult = splitTextBlock(
+      widget.document,
+      blockId,
+      selectionStart,
+      selectionEnd,
+    );
+    final nextId = splitResult.insertedBlockId;
+    final selectionBefore = HistorySelection(
+      blockId: blockId,
+      field: HistorySelectionField.text,
+      caretOffset: selectionStart,
+    );
+
+    setState(() {
+      _openMenuBlockId = null;
+      _focusedBlockId = nextId;
+    });
+    _commitDocumentChange(
+      splitResult.document,
+      selectionBefore: selectionBefore,
+      hasSelectionBefore: true,
+      selectionAfter: HistorySelection(
+        blockId: nextId,
+        field: HistorySelectionField.text,
+        caretOffset: 0,
+      ),
+      hasSelectionAfter: true,
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) {
+        return;
+      }
+      _focusNodes[nextId]?.requestFocus();
+      final nextController = _controllers[nextId];
+      if (nextController != null) {
+        nextController.selection = const TextSelection.collapsed(offset: 0);
+      }
+    });
   }
 
   void _syncController(
@@ -1240,6 +2108,14 @@ class _DEditorViewState extends State<DEditorView> {
         }
         captionNode.dispose();
       }
+      final chooseListener = _chooseImageFocusListeners.remove(id);
+      final chooseNode = _chooseImageFocusNodes.remove(id);
+      if (chooseNode != null) {
+        if (chooseListener != null) {
+          chooseNode.removeListener(chooseListener);
+        }
+        chooseNode.dispose();
+      }
     }
 
     final staleFocusIds = _focusNodes.keys
@@ -1257,19 +2133,12 @@ class _DEditorViewState extends State<DEditorView> {
     }
   }
 
-  void _toggleSlot(int index) {
-    setState(() {
-      _openMenuBlockId = null;
-      _openSlotIndex = _openSlotIndex == index ? null : index;
-    });
-  }
-
   void _toggleBlockMenu(String blockId) {
     if (widget.onChanged == null) {
       return;
     }
+    _dismissSlashMenu(commitBarrier: true);
     setState(() {
-      _openSlotIndex = null;
       _openMenuBlockId = _openMenuBlockId == blockId ? null : blockId;
     });
   }
@@ -1286,37 +2155,20 @@ class _DEditorViewState extends State<DEditorView> {
     });
   }
 
-  void _handleInsert(int index, _InsertableComponent kind) {
+  void _handleInsert(int index) {
     final callback = widget.onChanged;
     if (callback == null) {
       return;
     }
     final nextId = generateNextBlockId(widget.document);
-    final EditorBlock nextBlock = switch (kind) {
-      _InsertableComponent.heading1 => createBlockFromVariant(
-        nextId,
-        TextBlockVariant.heading1,
-      ),
-      _InsertableComponent.heading2 => createBlockFromVariant(
-        nextId,
-        TextBlockVariant.heading2,
-      ),
-      _InsertableComponent.heading3 => createBlockFromVariant(
-        nextId,
-        TextBlockVariant.heading3,
-      ),
-      _InsertableComponent.text => createBlockFromVariant(
-        nextId,
-        TextBlockVariant.text,
-      ),
-      _InsertableComponent.image => createImageBlock(nextId),
-    };
+    final nextBlock = createBlockFromVariant(nextId, TextBlockVariant.text);
     final selectionBefore = _captureCurrentSelection();
     final nextDoc = insertBlock(widget.document, nextBlock, index: index);
-    final isImage = kind == _InsertableComponent.image;
+    _slashPreHistory = null;
     setState(() {
-      _openSlotIndex = null;
       _openMenuBlockId = null;
+      _slashMenuBlockId = null;
+      _slashHighlightIndex = 0;
       _focusedBlockId = nextId;
     });
     _commitDocumentChange(
@@ -1325,10 +2177,8 @@ class _DEditorViewState extends State<DEditorView> {
       hasSelectionBefore: true,
       selectionAfter: HistorySelection(
         blockId: nextId,
-        field: isImage
-            ? HistorySelectionField.block
-            : HistorySelectionField.text,
-        caretOffset: isImage ? null : 0,
+        field: HistorySelectionField.text,
+        caretOffset: 0,
       ),
       hasSelectionAfter: true,
     );
@@ -1337,17 +2187,19 @@ class _DEditorViewState extends State<DEditorView> {
         return;
       }
       _focusNodes[nextId]?.requestFocus();
+      final controller = _controllers[nextId];
+      if (controller != null) {
+        controller.selection = const TextSelection.collapsed(offset: 0);
+      }
     });
   }
 
   void _handleFocusBlock(String blockId) {
     if (_focusedBlockId != blockId ||
-        _openSlotIndex != null ||
         (_openMenuBlockId != null && _openMenuBlockId != blockId)) {
       _historyState = commitHistoryBarrier(_historyState);
       setState(() {
         _focusedBlockId = blockId;
-        _openSlotIndex = null;
         if (_openMenuBlockId != blockId) {
           _openMenuBlockId = null;
         }
@@ -1360,13 +2212,21 @@ class _DEditorViewState extends State<DEditorView> {
     if (_focusedBlockId != blockId) {
       return;
     }
+    if (_slashMenuBlockId == blockId) {
+      _slashPreHistory = null;
+    }
     _historyState = commitHistoryBarrier(_historyState);
     _focusNodes[blockId]?.unfocus();
     _altFocusNodes[blockId]?.unfocus();
     _captionFocusNodes[blockId]?.unfocus();
+    _chooseImageFocusNodes[blockId]?.unfocus();
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
       _focusedBlockId = null;
+      if (_slashMenuBlockId == blockId) {
+        _slashMenuBlockId = null;
+        _slashHighlightIndex = 0;
+      }
     });
   }
 
@@ -1379,6 +2239,7 @@ class _DEditorViewState extends State<DEditorView> {
     if (widget.onChanged == null) {
       return;
     }
+    _preferredCaretGlobalX = null;
     TextLikeBlock? existing;
     for (final block in widget.document.blocks) {
       if (block.id == blockId && block is TextLikeBlock) {
@@ -1388,6 +2249,10 @@ class _DEditorViewState extends State<DEditorView> {
     }
     final prevLen = existing?.text.length ?? 0;
     final controller = _controllers[blockId];
+    final isComposing =
+        controller != null &&
+        controller.value.composing.isValid &&
+        !controller.value.composing.isCollapsed;
     final nextCaret = controller != null && controller.selection.isValid
         ? controller.selection.baseOffset.clamp(0, nextText.length)
         : nextText.length;
@@ -1398,6 +2263,92 @@ class _DEditorViewState extends State<DEditorView> {
       caretAfter: nextCaret,
       activeStyles: activeStyles,
     );
+
+    final isSlashActiveForBlock = _activeSlashMenuBlockId == blockId;
+    if (!isSlashActiveForBlock &&
+        existing != null &&
+        existing.text.isEmpty &&
+        nextText == '/' &&
+        !forceNewEntry &&
+        !isComposing) {
+      _slashPreHistory = _historyEnabled ? _historyState : null;
+      setState(() {
+        _openMenuBlockId = null;
+        _slashMenuBlockId = blockId;
+        _slashHighlightIndex = 0;
+      });
+      _commitDocumentChange(
+        nextDoc,
+        coalesceKey: 'slash:$blockId',
+        selectionBefore: HistorySelection(
+          blockId: blockId,
+          field: HistorySelectionField.text,
+          caretOffset: 0,
+        ),
+        hasSelectionBefore: true,
+        selectionAfter: HistorySelection(
+          blockId: blockId,
+          field: HistorySelectionField.text,
+          caretOffset: nextCaret,
+        ),
+        hasSelectionAfter: true,
+      );
+      return;
+    }
+
+    if (isSlashActiveForBlock) {
+      final nextSlashQuery = parseSlashQuery(nextText);
+      if (nextSlashQuery != null) {
+        setState(() {
+          _slashHighlightIndex = 0;
+        });
+        _commitDocumentChange(
+          nextDoc,
+          amendPresent: true,
+          amendCoalesceKey: 'slash:$blockId',
+          selectionAfter: HistorySelection(
+            blockId: blockId,
+            field: HistorySelectionField.text,
+            caretOffset: nextCaret,
+          ),
+          hasSelectionAfter: true,
+        );
+        return;
+      }
+
+      final preHistory = _slashPreHistory;
+      _slashPreHistory = null;
+      setState(() {
+        _slashMenuBlockId = null;
+        _slashHighlightIndex = 0;
+      });
+      if (nextText.isEmpty &&
+          preHistory != null &&
+          _historyEnabled &&
+          areDocumentsEqual(preHistory.present.document, nextDoc)) {
+        _historyState = preHistory;
+        _publishHistoryStatus();
+        widget.onChanged?.call(nextDoc);
+        return;
+      }
+      _commitDocumentChange(
+        nextDoc,
+        selectionBefore: HistorySelection(
+          blockId: blockId,
+          field: HistorySelectionField.text,
+          caretOffset: prevLen,
+        ),
+        hasSelectionBefore: true,
+        selectionAfter: HistorySelection(
+          blockId: blockId,
+          field: HistorySelectionField.text,
+          caretOffset: nextCaret,
+        ),
+        hasSelectionAfter: true,
+      );
+      return;
+    }
+
     _commitDocumentChange(
       nextDoc,
       coalesceKey: 'text:$blockId',
@@ -1415,6 +2366,112 @@ class _DEditorViewState extends State<DEditorView> {
       ),
       hasSelectionAfter: true,
     );
+  }
+
+  void _handleSelectSlashComponent(String blockId, SlashComponentKind kind) {
+    final callback = widget.onChanged;
+    if (callback == null) {
+      return;
+    }
+    TextLikeBlock? existing;
+    for (final block in widget.document.blocks) {
+      if (block.id == blockId && block is TextLikeBlock) {
+        existing = block;
+        break;
+      }
+    }
+    if (existing == null) {
+      _dismissSlashMenu(blockId: blockId);
+      return;
+    }
+    final EditorBlock nextBlock = switch (kind) {
+      SlashComponentKind.heading1 => createBlockFromVariant(
+        blockId,
+        TextBlockVariant.heading1,
+      ),
+      SlashComponentKind.heading2 => createBlockFromVariant(
+        blockId,
+        TextBlockVariant.heading2,
+      ),
+      SlashComponentKind.heading3 => createBlockFromVariant(
+        blockId,
+        TextBlockVariant.heading3,
+      ),
+      SlashComponentKind.text => createBlockFromVariant(
+        blockId,
+        TextBlockVariant.text,
+      ),
+      SlashComponentKind.image => createImageBlock(blockId),
+    };
+    final nextDoc = updateBlock(widget.document, blockId, nextBlock);
+    final isImage = kind == SlashComponentKind.image;
+    if (isImage) {
+      _ensureImageFieldFocusNodes(blockId);
+    }
+
+    final preHistory = _slashPreHistory;
+    _slashPreHistory = null;
+    setState(() {
+      _slashMenuBlockId = null;
+      _slashHighlightIndex = 0;
+      _openMenuBlockId = null;
+      _focusedBlockId = blockId;
+    });
+
+    final selectionAfter = HistorySelection(
+      blockId: blockId,
+      field: isImage ? HistorySelectionField.block : HistorySelectionField.text,
+      caretOffset: isImage ? null : 0,
+    );
+
+    if (_historyEnabled &&
+        preHistory != null &&
+        areDocumentsEqual(preHistory.present.document, nextDoc)) {
+      _historyState = preHistory;
+      _publishHistoryStatus();
+      callback(nextDoc);
+    } else if (_historyEnabled &&
+        _historyState.present.coalesceKey == 'slash:$blockId' &&
+        _historyState.past.isNotEmpty) {
+      _commitDocumentChange(
+        nextDoc,
+        amendPresent: true,
+        selectionAfter: selectionAfter,
+        hasSelectionAfter: true,
+      );
+    } else {
+      _commitDocumentChange(
+        nextDoc,
+        selectionBefore: HistorySelection(
+          blockId: blockId,
+          field: HistorySelectionField.text,
+          caretOffset: existing.text.length,
+        ),
+        hasSelectionBefore: true,
+        selectionAfter: selectionAfter,
+        hasSelectionAfter: true,
+      );
+    }
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) {
+        return;
+      }
+      if (isImage) {
+        final chooseNode = _chooseImageFocusNodes[blockId];
+        if (chooseNode != null && chooseNode.context != null) {
+          chooseNode.requestFocus();
+        } else {
+          _focusNodes[blockId]?.requestFocus();
+        }
+        return;
+      }
+      _focusNodes[blockId]?.requestFocus();
+      final controller = _controllers[blockId];
+      if (controller != null) {
+        controller.selection = const TextSelection.collapsed(offset: 0);
+      }
+    });
   }
 
   void _handleToggleTextStyle(
@@ -1703,11 +2760,13 @@ class _DEditorViewState extends State<DEditorView> {
 
     FocusManager.instance.primaryFocus?.unfocus();
 
+    _slashPreHistory = null;
     setState(() {
       _hasPromotedDrag = true;
       _focusedBlockId = null;
       _openMenuBlockId = null;
-      _openSlotIndex = null;
+      _slashMenuBlockId = null;
+      _slashHighlightIndex = 0;
       _draggingBlockId = blockId;
       _dragFromIndex = fromIndex;
       _dragStartLocalY = startLocalY;
@@ -1930,8 +2989,12 @@ class _DEditorViewState extends State<DEditorView> {
     }
     _dropQueuedUploadsForBlock(blockId);
     final nextDoc = removeBlock(widget.document, blockId);
+    if (_slashMenuBlockId == blockId) {
+      _slashPreHistory = null;
+    }
     if (_focusedBlockId == blockId ||
         _openMenuBlockId == blockId ||
+        _slashMenuBlockId == blockId ||
         _hoveredBlockId == blockId) {
       setState(() {
         if (_focusedBlockId == blockId) {
@@ -1939,6 +3002,10 @@ class _DEditorViewState extends State<DEditorView> {
         }
         if (_openMenuBlockId == blockId) {
           _openMenuBlockId = null;
+        }
+        if (_slashMenuBlockId == blockId) {
+          _slashMenuBlockId = null;
+          _slashHighlightIndex = 0;
         }
         if (_hoveredBlockId == blockId) {
           _hoveredBlockId = null;
@@ -1998,11 +3065,17 @@ class _DEditorViewState extends State<DEditorView> {
     final nextDoc = removeBlock(widget.document, blockId);
     _focusNodes[blockId]?.unfocus();
     if (nextDoc.blocks.isEmpty) {
+      if (_slashMenuBlockId == blockId) {
+        _slashPreHistory = null;
+      }
       setState(() {
-        _openSlotIndex = null;
         _focusedBlockId = null;
         if (_openMenuBlockId == blockId) {
           _openMenuBlockId = null;
+        }
+        if (_slashMenuBlockId == blockId) {
+          _slashMenuBlockId = null;
+          _slashHighlightIndex = 0;
         }
         if (_hoveredBlockId == blockId) {
           _hoveredBlockId = null;
@@ -2035,11 +3108,17 @@ class _DEditorViewState extends State<DEditorView> {
               : 0)
         : null;
 
+    if (_slashMenuBlockId == blockId) {
+      _slashPreHistory = null;
+    }
     setState(() {
-      _openSlotIndex = null;
       _focusedBlockId = targetBlock.id;
       if (_openMenuBlockId == blockId) {
         _openMenuBlockId = null;
+      }
+      if (_slashMenuBlockId == blockId) {
+        _slashMenuBlockId = null;
+        _slashHighlightIndex = 0;
       }
       if (_hoveredBlockId == blockId) {
         _hoveredBlockId = null;
@@ -2124,13 +3203,22 @@ class _DEditorViewState extends State<DEditorView> {
       return;
     }
     _dropQueuedUploadsForBlock(blockId);
-    if (_focusedBlockId == blockId || _openMenuBlockId == blockId) {
+    if (_slashMenuBlockId == blockId) {
+      _slashPreHistory = null;
+    }
+    if (_focusedBlockId == blockId ||
+        _openMenuBlockId == blockId ||
+        _slashMenuBlockId == blockId) {
       setState(() {
         if (_focusedBlockId == blockId) {
           _focusedBlockId = null;
         }
         if (_openMenuBlockId == blockId) {
           _openMenuBlockId = null;
+        }
+        if (_slashMenuBlockId == blockId) {
+          _slashMenuBlockId = null;
+          _slashHighlightIndex = 0;
         }
       });
     }
@@ -2164,9 +3252,11 @@ class _DEditorViewState extends State<DEditorView> {
       }
     }
     final caretOffset = cloned is TextLikeBlock ? cloned.text.length : null;
+    _slashPreHistory = null;
     setState(() {
-      _openSlotIndex = null;
       _openMenuBlockId = null;
+      _slashMenuBlockId = null;
+      _slashHighlightIndex = 0;
       _focusedBlockId = duplicatedId;
     });
     _commitDocumentChange(
@@ -2254,9 +3344,11 @@ class _DEditorViewState extends State<DEditorView> {
     );
 
     final focusBlockId = result.focusBlockId;
+    _slashPreHistory = null;
     setState(() {
-      _openSlotIndex = null;
       _openMenuBlockId = null;
+      _slashMenuBlockId = null;
+      _slashHighlightIndex = 0;
       if (focusBlockId != null) {
         _focusedBlockId = focusBlockId;
       }
@@ -2369,7 +3461,7 @@ class _DEditorViewState extends State<DEditorView> {
     final PasteTarget effectiveTarget;
     switch (target) {
       case EmptyPasteTarget(:final index):
-        effectiveTarget = EmptyPasteTarget(index: index ?? _openSlotIndex);
+        effectiveTarget = EmptyPasteTarget(index: index);
       case BlockPasteTarget(:final blockId):
         if (!widget.document.blocks.any((item) => item.id == blockId)) {
           return;
@@ -2422,9 +3514,11 @@ class _DEditorViewState extends State<DEditorView> {
         }
       }
     }
+    _slashPreHistory = null;
     setState(() {
-      _openSlotIndex = null;
       _openMenuBlockId = null;
+      _slashMenuBlockId = null;
+      _slashHighlightIndex = 0;
       if (focusBlockId != null) {
         _focusedBlockId = focusBlockId;
       }
@@ -2532,6 +3626,171 @@ class _DEditorViewState extends State<DEditorView> {
     final enabled = widget.onChanged != null;
     final visibilityMode = _resolveInsertSlotVisibilityMode(context);
 
+    final Widget editorBody = doc.blocks.isEmpty
+        ? Shortcuts(
+            shortcuts: const <ShortcutActivator, Intent>{
+              SingleActivator(LogicalKeyboardKey.keyV, meta: true):
+                  _PasteBlockIntent(),
+              SingleActivator(LogicalKeyboardKey.keyV, control: true):
+                  _PasteBlockIntent(),
+              SingleActivator(LogicalKeyboardKey.keyV, meta: true, shift: true):
+                  _PastePlainTextIntent(),
+              SingleActivator(
+                LogicalKeyboardKey.keyV,
+                control: true,
+                shift: true,
+              ): _PastePlainTextIntent(),
+            },
+            child: Actions(
+              actions: <Type, Action<Intent>>{
+                _PasteBlockIntent: CallbackAction<_PasteBlockIntent>(
+                  onInvoke: (_) {
+                    if (enabled) {
+                      unawaited(
+                        _handlePasteAtTarget(const EmptyPasteTarget(index: 0)),
+                      );
+                    }
+                    return null;
+                  },
+                ),
+                _PastePlainTextIntent: CallbackAction<_PastePlainTextIntent>(
+                  onInvoke: (_) {
+                    if (enabled) {
+                      unawaited(
+                        _handlePasteAtTarget(
+                          const EmptyPasteTarget(index: 0),
+                          plainTextOnly: true,
+                        ),
+                      );
+                    }
+                    return null;
+                  },
+                ),
+              },
+              child: Focus(
+                focusNode: _emptyFocusNode,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.translucent,
+                  onTap: enabled ? _emptyFocusNode.requestFocus : null,
+                  child: Column(
+                    key: ValueKey<String>('d-editor-${doc.id}'),
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      Container(
+                        key: const ValueKey<String>('d-editor-empty'),
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: theme.colorScheme.outlineVariant,
+                          ),
+                          color: theme.colorScheme.surfaceContainerLowest,
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: <Widget>[
+                            Text(
+                              'Start your document by inserting a component or pasting content.',
+                              textAlign: TextAlign.center,
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                color: theme.colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            _InsertSlot(
+                              index: 0,
+                              positionLabel: 'first component',
+                              enabled: enabled,
+                              triggerFocusNode: _emptyInsertTriggerFocusNode,
+                              onInsert: _handleInsert,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          )
+        : Builder(
+            builder: (BuildContext context) {
+              final isDraggingAnyBlock = _draggingBlockId != null;
+
+              Widget buildSlotOverlay(
+                int slotIndex,
+                String positionLabel, {
+                double verticalOffset = 0.0,
+              }) {
+                if (isDraggingAnyBlock && _dropInsertionIndex == slotIndex) {
+                  return _EditorOverlayChild(
+                    paintOrder: 2,
+                    verticalOffset: verticalOffset,
+                    child: _DropIndicatorSlot(
+                      key: ValueKey<String>(
+                        'd-editor-drop-indicator-$slotIndex',
+                      ),
+                    ),
+                  );
+                }
+                return _EditorOverlayChild(
+                  verticalOffset: verticalOffset,
+                  child: _CompactInsertSlotTrigger(
+                    index: slotIndex,
+                    positionLabel: positionLabel,
+                    enabled: enabled && !isDraggingAnyBlock,
+                    forceHidden: isDraggingAnyBlock,
+                    visibilityMode: visibilityMode,
+                    isScrollVisible: _isScrollSlotsVisible,
+                    onInsert: _handleInsert,
+                  ),
+                );
+              }
+
+              return KeyedSubtree(
+                key: ValueKey<String>('d-editor-${doc.id}'),
+                child: _EditorStack(
+                  key: _editorStackKey,
+                  children: <Widget>[
+                    buildSlotOverlay(0, 'at top', verticalOffset: 0.5),
+                    for (var i = 0; i < doc.blocks.length; i++) ...<Widget>[
+                      if (i > 0) buildSlotOverlay(i, 'between'),
+                      _buildDraggableBlockRow(
+                        block: doc.blocks[i],
+                        index: i,
+                        enabled: enabled,
+                      ),
+                    ],
+                    buildSlotOverlay(
+                      doc.blocks.length,
+                      'at bottom',
+                      verticalOffset: -0.5,
+                    ),
+                  ],
+                ),
+              );
+            },
+          );
+
+    final Widget paddedBody = widget.padding.isResponsive
+        ? LayoutBuilder(
+            builder: (BuildContext context, BoxConstraints constraints) {
+              final availableWidth = constraints.maxWidth.isFinite
+                  ? constraints.maxWidth
+                  : (MediaQuery.maybeSizeOf(context)?.width ?? 0.0);
+              return Padding(
+                key: const ValueKey<String>('d-editor-padding'),
+                padding: widget.padding.resolveForWidth(availableWidth),
+                child: editorBody,
+              );
+            },
+          )
+        : Padding(
+            key: const ValueKey<String>('d-editor-padding'),
+            padding: widget.padding.compact,
+            child: editorBody,
+          );
+
     return _EditorHistoryShortcuts(
       enabled: enabled && _historyEnabled,
       onUndo: _performShortcutUndo,
@@ -2543,192 +3802,7 @@ class _DEditorViewState extends State<DEditorView> {
           container: true,
           explicitChildNodes: true,
           label: 'd-editor:${doc.id}',
-          child: Padding(
-            padding: const EdgeInsets.symmetric(
-              vertical: _kEditorVerticalPadding,
-            ),
-            child: doc.blocks.isEmpty
-                ? Shortcuts(
-                    shortcuts: const <ShortcutActivator, Intent>{
-                      SingleActivator(LogicalKeyboardKey.keyV, meta: true):
-                          _PasteBlockIntent(),
-                      SingleActivator(LogicalKeyboardKey.keyV, control: true):
-                          _PasteBlockIntent(),
-                      SingleActivator(
-                        LogicalKeyboardKey.keyV,
-                        meta: true,
-                        shift: true,
-                      ): _PastePlainTextIntent(),
-                      SingleActivator(
-                        LogicalKeyboardKey.keyV,
-                        control: true,
-                        shift: true,
-                      ): _PastePlainTextIntent(),
-                    },
-                    child: Actions(
-                      actions: <Type, Action<Intent>>{
-                        _PasteBlockIntent: CallbackAction<_PasteBlockIntent>(
-                          onInvoke: (_) {
-                            if (enabled) {
-                              unawaited(
-                                _handlePasteAtTarget(
-                                  const EmptyPasteTarget(index: 0),
-                                ),
-                              );
-                            }
-                            return null;
-                          },
-                        ),
-                        _PastePlainTextIntent:
-                            CallbackAction<_PastePlainTextIntent>(
-                              onInvoke: (_) {
-                                if (enabled) {
-                                  unawaited(
-                                    _handlePasteAtTarget(
-                                      const EmptyPasteTarget(index: 0),
-                                      plainTextOnly: true,
-                                    ),
-                                  );
-                                }
-                                return null;
-                              },
-                            ),
-                      },
-                      child: Focus(
-                        focusNode: _emptyFocusNode,
-                        child: GestureDetector(
-                          behavior: HitTestBehavior.translucent,
-                          onTap: enabled ? _emptyFocusNode.requestFocus : null,
-                          child: Column(
-                            key: ValueKey<String>('d-editor-${doc.id}'),
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: <Widget>[
-                              Container(
-                                key: const ValueKey<String>('d-editor-empty'),
-                                padding: const EdgeInsets.all(16),
-                                decoration: BoxDecoration(
-                                  borderRadius: BorderRadius.circular(10),
-                                  border: Border.all(
-                                    color: theme.colorScheme.outlineVariant,
-                                  ),
-                                  color:
-                                      theme.colorScheme.surfaceContainerLowest,
-                                ),
-                                child: Column(
-                                  crossAxisAlignment:
-                                      CrossAxisAlignment.stretch,
-                                  children: <Widget>[
-                                    Text(
-                                      'Start your document by inserting a component or pasting content.',
-                                      textAlign: TextAlign.center,
-                                      style: theme.textTheme.bodyMedium
-                                          ?.copyWith(
-                                            color: theme
-                                                .colorScheme
-                                                .onSurfaceVariant,
-                                          ),
-                                    ),
-                                    const SizedBox(height: 10),
-                                    _InsertSlot(
-                                      index: 0,
-                                      positionLabel: 'first component',
-                                      isOpen: _openSlotIndex == 0,
-                                      enabled: enabled,
-                                      triggerFocusNode:
-                                          _emptyInsertTriggerFocusNode,
-                                      onToggle: _toggleSlot,
-                                      onSelect: _handleInsert,
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  )
-                : LayoutBuilder(
-                    builder:
-                        (BuildContext context, BoxConstraints constraints) {
-                          final slotWidth = constraints.hasBoundedWidth
-                              ? constraints.maxWidth
-                              : null;
-                          final isDraggingAnyBlock = _draggingBlockId != null;
-
-                          Widget buildSlotOverlay(
-                            int slotIndex,
-                            String positionLabel, {
-                            double verticalOffset = 0.0,
-                          }) {
-                            if (isDraggingAnyBlock &&
-                                _dropInsertionIndex == slotIndex) {
-                              return _EditorOverlayChild(
-                                paintOrder: 2,
-                                verticalOffset: verticalOffset,
-                                child: _DropIndicatorSlot(
-                                  key: ValueKey<String>(
-                                    'd-editor-drop-indicator-$slotIndex',
-                                  ),
-                                ),
-                              );
-                            }
-                            return _EditorOverlayChild(
-                              verticalOffset: verticalOffset,
-                              child: _CompactInsertSlotTrigger(
-                                index: slotIndex,
-                                positionLabel: positionLabel,
-                                isOpen:
-                                    !isDraggingAnyBlock &&
-                                    _openSlotIndex == slotIndex,
-                                enabled: enabled && !isDraggingAnyBlock,
-                                forceHidden: isDraggingAnyBlock,
-                                visibilityMode: visibilityMode,
-                                isScrollVisible: _isScrollSlotsVisible,
-                                slotWidth: slotWidth,
-                                onToggle: _toggleSlot,
-                                onSelect: _handleInsert,
-                              ),
-                            );
-                          }
-
-                          return KeyedSubtree(
-                            key: ValueKey<String>('d-editor-${doc.id}'),
-                            child: _EditorStack(
-                              key: _editorStackKey,
-                              children: <Widget>[
-                                buildSlotOverlay(
-                                  0,
-                                  'at top',
-                                  verticalOffset: 0.5,
-                                ),
-                                for (
-                                  var i = 0;
-                                  i < doc.blocks.length;
-                                  i++
-                                ) ...<Widget>[
-                                  if (i > 0) ...<Widget>[
-                                    const SizedBox(height: _kHalfBlockStackGap),
-                                    buildSlotOverlay(i, 'between'),
-                                    const SizedBox(height: _kHalfBlockStackGap),
-                                  ],
-                                  _buildDraggableBlockRow(
-                                    block: doc.blocks[i],
-                                    index: i,
-                                    enabled: enabled,
-                                  ),
-                                ],
-                                buildSlotOverlay(
-                                  doc.blocks.length,
-                                  'at bottom',
-                                  verticalOffset: -0.5,
-                                ),
-                              ],
-                            ),
-                          );
-                        },
-                  ),
-          ),
+          child: paddedBody,
         ),
       ),
     );
@@ -2759,64 +3833,67 @@ class _DEditorViewState extends State<DEditorView> {
           setState(() => _hoveredBlockId = null);
         }
       },
-      child: Container(
+      child: Padding(
         key: rowKey,
-        decoration: isDraggingThis
-            ? BoxDecoration(
-                borderRadius: BorderRadius.circular(8),
-                color: theme.colorScheme.surface,
-                border: Border.all(color: theme.colorScheme.outlineVariant),
-                boxShadow: <BoxShadow>[
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.14),
-                    blurRadius: 16,
-                    offset: const Offset(0, 6),
-                  ),
-                ],
-              )
-            : const BoxDecoration(),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            TapRegion(
-              groupId: 'd-editor-menu-group-${block.id}',
-              child: _BlockDragHandle(
-                key: ValueKey<String>('d-editor-drag-handle-${block.id}'),
+        padding: blockVerticalPadding(block),
+        child: Container(
+          decoration: isDraggingThis
+              ? BoxDecoration(
+                  borderRadius: BorderRadius.circular(8),
+                  color: theme.colorScheme.surface,
+                  border: Border.all(color: theme.colorScheme.outlineVariant),
+                  boxShadow: <BoxShadow>[
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.14),
+                      blurRadius: 16,
+                      offset: const Offset(0, 6),
+                    ),
+                  ],
+                )
+              : const BoxDecoration(),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              TapRegion(
+                groupId: 'd-editor-menu-group-${block.id}',
+                child: _BlockDragHandle(
+                  key: ValueKey<String>('d-editor-drag-handle-${block.id}'),
+                  blockId: block.id,
+                  label: _labelForBlock(block),
+                  topPadding: _dragHandleTopOffset(block),
+                  enabled: enabled,
+                  isVisible:
+                      enabled &&
+                      (isHoveredThis ||
+                          isFocusedThis ||
+                          isMenuOpenThis ||
+                          isDraggingThis ||
+                          isPressedThis),
+                  isMenuOpen: isMenuOpenThis,
+                  isPressed: isPressedThis,
+                  isDragging: isDraggingThis,
+                  onDragStart: enabled
+                      ? (Offset globalPosition) =>
+                            _startBlockDrag(index, block.id, globalPosition)
+                      : null,
+                ),
+              ),
+              const SizedBox(width: 4),
+              Expanded(
+                child: _buildEditableBlock(block: block, enabled: enabled),
+              ),
+              const SizedBox(width: 4),
+              _BlockDeleteButton(
+                key: ValueKey<String>('d-editor-remove-${block.id}'),
                 blockId: block.id,
                 label: _labelForBlock(block),
                 topPadding: _dragHandleTopOffset(block),
                 enabled: enabled,
-                isVisible:
-                    enabled &&
-                    (isHoveredThis ||
-                        isFocusedThis ||
-                        isMenuOpenThis ||
-                        isDraggingThis ||
-                        isPressedThis),
-                isMenuOpen: isMenuOpenThis,
-                isPressed: isPressedThis,
-                isDragging: isDraggingThis,
-                onDragStart: enabled
-                    ? (Offset globalPosition) =>
-                          _startBlockDrag(index, block.id, globalPosition)
-                    : null,
+                isVisible: enabled && isHoveredThis && _draggingBlockId == null,
+                onRemove: () => _handleRemove(block.id),
               ),
-            ),
-            const SizedBox(width: 4),
-            Expanded(
-              child: _buildEditableBlock(block: block, enabled: enabled),
-            ),
-            const SizedBox(width: 4),
-            _BlockDeleteButton(
-              key: ValueKey<String>('d-editor-remove-${block.id}'),
-              blockId: block.id,
-              label: _labelForBlock(block),
-              topPadding: _dragHandleTopOffset(block),
-              enabled: enabled,
-              isVisible: enabled && isHoveredThis && _draggingBlockId == null,
-              onRemove: () => _handleRemove(block.id),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -2845,6 +3922,7 @@ class _DEditorViewState extends State<DEditorView> {
         altFocusNode: _altFocusNodes[block.id]!,
         captionController: _captionControllers[block.id]!,
         captionFocusNode: _captionFocusNodes[block.id]!,
+        chooseImageFocusNode: _chooseImageFocusNodes[block.id]!,
         focusNode: _focusNodes[block.id]!,
         isFocused: _focusedBlockId == block.id,
         isMenuOpen: _openMenuBlockId == block.id,
@@ -2888,6 +3966,7 @@ class _DEditorViewState extends State<DEditorView> {
     }
 
     final textBlock = block as TextLikeBlock;
+    final isSlashOpenThis = _activeSlashMenuBlockId == textBlock.id;
     return _EditableTextBlockItem(
       key: ValueKey<String>('d-editor-block-${textBlock.id}'),
       block: textBlock,
@@ -2895,12 +3974,22 @@ class _DEditorViewState extends State<DEditorView> {
       focusNode: _focusNodes[textBlock.id]!,
       isFocused: _focusedBlockId == textBlock.id,
       isMenuOpen: _openMenuBlockId == textBlock.id,
+      isSlashMenuOpen: isSlashOpenThis,
+      slashHighlightIndex: isSlashOpenThis ? _slashHighlightIndex : 0,
       enabled: enabled,
       historyShortcutsEnabled: enabled && _historyEnabled,
       onUndo: _performShortcutUndo,
       onRedo: _performShortcutRedo,
       onDismissFocus: () => _handleDismissFocus(textBlock.id),
       onCloseMenu: () => _closeBlockMenu(textBlock.id),
+      onSlashHighlightChanged: (nextIndex) {
+        if (_slashMenuBlockId == textBlock.id &&
+            _slashHighlightIndex != nextIndex) {
+          setState(() => _slashHighlightIndex = nextIndex);
+        }
+      },
+      onSelectSlashComponent: (kind) =>
+          _handleSelectSlashComponent(textBlock.id, kind),
       onTextChanged: _handleTextChanged,
       onToggleTextStyle: _handleToggleTextStyle,
       onVariantChanged: _handleVariantChanged,
@@ -2930,59 +4019,20 @@ class _DEditorViewState extends State<DEditorView> {
   }
 }
 
-class _InsertSlotPicker extends StatelessWidget {
-  const _InsertSlotPicker({required this.index, required this.onSelect});
-
-  final int index;
-  final void Function(int index, _InsertableComponent kind) onSelect;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Container(
-      key: ValueKey<String>('d-editor-picker-$index'),
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(8),
-        color: theme.colorScheme.surfaceContainerLow,
-        border: Border.all(color: theme.colorScheme.outlineVariant),
-      ),
-      child: Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        alignment: WrapAlignment.center,
-        children: _InsertableComponent.values
-            .map(
-              (kind) => FilledButton.tonal(
-                key: ValueKey<String>('d-editor-picker-$index-${kind.name}'),
-                onPressed: () => onSelect(index, kind),
-                child: Text(_labelForInsertable(kind)),
-              ),
-            )
-            .toList(growable: false),
-      ),
-    );
-  }
-}
-
 class _InsertSlot extends StatelessWidget {
   const _InsertSlot({
     required this.index,
     required this.positionLabel,
-    required this.isOpen,
     required this.enabled,
     this.triggerFocusNode,
-    required this.onToggle,
-    required this.onSelect,
+    required this.onInsert,
   });
 
   final int index;
   final String positionLabel;
-  final bool isOpen;
   final bool enabled;
   final FocusNode? triggerFocusNode;
-  final ValueChanged<int> onToggle;
-  final void Function(int index, _InsertableComponent kind) onSelect;
+  final ValueChanged<int> onInsert;
 
   @override
   Widget build(BuildContext context) {
@@ -3003,9 +4053,9 @@ class _InsertSlot extends StatelessWidget {
             OutlinedButton.icon(
               key: ValueKey<String>('d-editor-insert-trigger-$index'),
               focusNode: triggerFocusNode,
-              onPressed: enabled ? () => onToggle(index) : null,
-              icon: Icon(isOpen ? Icons.close : Icons.add, size: 16),
-              label: Text(isOpen ? 'Close picker' : 'Insert $positionLabel'),
+              onPressed: enabled ? () => onInsert(index) : null,
+              icon: const Icon(Icons.add, size: 16),
+              label: Text('Insert $positionLabel'),
               style: OutlinedButton.styleFrom(
                 visualDensity: VisualDensity.compact,
                 textStyle: const TextStyle(
@@ -3023,10 +4073,6 @@ class _InsertSlot extends StatelessWidget {
             ),
           ],
         ),
-        if (isOpen) ...<Widget>[
-          const SizedBox(height: 8),
-          _InsertSlotPicker(index: index, onSelect: onSelect),
-        ],
       ],
     );
   }
@@ -3036,26 +4082,20 @@ class _CompactInsertSlotTrigger extends StatefulWidget {
   const _CompactInsertSlotTrigger({
     required this.index,
     required this.positionLabel,
-    required this.isOpen,
     required this.enabled,
     this.forceHidden = false,
     required this.visibilityMode,
     required this.isScrollVisible,
-    required this.slotWidth,
-    required this.onToggle,
-    required this.onSelect,
+    required this.onInsert,
   });
 
   final int index;
   final String positionLabel;
-  final bool isOpen;
   final bool enabled;
   final bool forceHidden;
   final _InsertSlotVisibilityMode visibilityMode;
   final bool isScrollVisible;
-  final double? slotWidth;
-  final ValueChanged<int> onToggle;
-  final void Function(int index, _InsertableComponent kind) onSelect;
+  final ValueChanged<int> onInsert;
 
   @override
   State<_CompactInsertSlotTrigger> createState() =>
@@ -3063,37 +4103,7 @@ class _CompactInsertSlotTrigger extends StatefulWidget {
 }
 
 class _CompactInsertSlotTriggerState extends State<_CompactInsertSlotTrigger> {
-  final LayerLink _pickerLink = LayerLink();
-  final OverlayPortalController _pickerOverlayController =
-      OverlayPortalController();
   bool _isHovered = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _schedulePickerOverlaySync();
-  }
-
-  @override
-  void didUpdateWidget(covariant _CompactInsertSlotTrigger oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.isOpen != widget.isOpen) {
-      _schedulePickerOverlaySync();
-    }
-  }
-
-  void _schedulePickerOverlaySync() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) {
-        return;
-      }
-      if (widget.isOpen && !_pickerOverlayController.isShowing) {
-        _pickerOverlayController.show();
-      } else if (!widget.isOpen && _pickerOverlayController.isShowing) {
-        _pickerOverlayController.hide();
-      }
-    });
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -3102,112 +4112,62 @@ class _CompactInsertSlotTriggerState extends State<_CompactInsertSlotTrigger> {
         ? false
         : switch (widget.visibilityMode) {
             _InsertSlotVisibilityMode.alwaysVisible => true,
-            _InsertSlotVisibilityMode.hoverTriggered =>
-              widget.isOpen || _isHovered,
-            _InsertSlotVisibilityMode.scrollTriggered =>
-              widget.isOpen || widget.isScrollVisible,
+            _InsertSlotVisibilityMode.hoverTriggered => _isHovered,
+            _InsertSlotVisibilityMode.scrollTriggered => widget.isScrollVisible,
           };
 
-    Widget slotVisual = OverlayPortal(
-      controller: _pickerOverlayController,
-      overlayChildBuilder: (BuildContext overlayContext) {
-        return Positioned(
-          left: 0,
-          top: 0,
-          child: CompositedTransformFollower(
-            link: _pickerLink,
-            showWhenUnlinked: false,
-            targetAnchor: Alignment.bottomCenter,
-            followerAnchor: Alignment.topCenter,
-            offset: const Offset(0, 6),
-            child: SizedBox(
-              width: widget.slotWidth,
-              child: Material(
-                elevation: 6,
-                borderRadius: BorderRadius.circular(8),
-                color: Colors.transparent,
-                child: _InsertSlotPicker(
-                  index: widget.index,
-                  onSelect: widget.onSelect,
+    Widget slotVisual = ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 22),
+      child: Stack(
+        alignment: Alignment.center,
+        children: <Widget>[
+          IgnorePointer(
+            child: AnimatedOpacity(
+              key: ValueKey<String>('d-editor-insert-opacity-${widget.index}'),
+              opacity: isVisible ? 1.0 : 0.0,
+              duration: const Duration(milliseconds: 150),
+              child: Divider(
+                height: 1,
+                thickness: 1,
+                color: theme.colorScheme.outlineVariant,
+              ),
+            ),
+          ),
+          IgnorePointer(
+            ignoring: !isVisible,
+            child: AnimatedOpacity(
+              opacity: isVisible ? 1.0 : 0.0,
+              duration: const Duration(milliseconds: 150),
+              child: OutlinedButton.icon(
+                key: ValueKey<String>(
+                  'd-editor-insert-trigger-${widget.index}',
+                ),
+                onPressed: widget.enabled
+                    ? () => widget.onInsert(widget.index)
+                    : null,
+                icon: const Icon(Icons.add, size: 13),
+                label: Text('Insert ${widget.positionLabel}'),
+                style: OutlinedButton.styleFrom(
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  minimumSize: Size.zero,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 3,
+                  ),
+                  backgroundColor: theme.colorScheme.surface,
+                  foregroundColor: theme.colorScheme.onSurfaceVariant,
+                  side: BorderSide(color: theme.colorScheme.outlineVariant),
+                  shape: const StadiumBorder(),
+                  textStyle: const TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    height: 1.2,
+                  ),
                 ),
               ),
             ),
           ),
-        );
-      },
-      child: CompositedTransformTarget(
-        link: _pickerLink,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 22),
-          child: Stack(
-            alignment: Alignment.center,
-            children: <Widget>[
-              IgnorePointer(
-                child: AnimatedOpacity(
-                  key: ValueKey<String>(
-                    'd-editor-insert-opacity-${widget.index}',
-                  ),
-                  opacity: isVisible ? 1.0 : 0.0,
-                  duration: const Duration(milliseconds: 150),
-                  child: Divider(
-                    height: 1,
-                    thickness: 1,
-                    color: theme.colorScheme.outlineVariant,
-                  ),
-                ),
-              ),
-              IgnorePointer(
-                ignoring: !isVisible,
-                child: AnimatedOpacity(
-                  opacity: isVisible ? 1.0 : 0.0,
-                  duration: const Duration(milliseconds: 150),
-                  child: OutlinedButton.icon(
-                    key: ValueKey<String>(
-                      'd-editor-insert-trigger-${widget.index}',
-                    ),
-                    onPressed: widget.enabled
-                        ? () => widget.onToggle(widget.index)
-                        : null,
-                    icon: Icon(
-                      widget.isOpen ? Icons.close : Icons.add,
-                      size: 13,
-                    ),
-                    label: Text(
-                      widget.isOpen
-                          ? 'Close picker'
-                          : 'Insert ${widget.positionLabel}',
-                    ),
-                    style: OutlinedButton.styleFrom(
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      minimumSize: Size.zero,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 3,
-                      ),
-                      backgroundColor: widget.isOpen
-                          ? theme.colorScheme.onSurface
-                          : theme.colorScheme.surface,
-                      foregroundColor: widget.isOpen
-                          ? theme.colorScheme.surface
-                          : theme.colorScheme.onSurfaceVariant,
-                      side: BorderSide(
-                        color: widget.isOpen
-                            ? theme.colorScheme.onSurface
-                            : theme.colorScheme.outlineVariant,
-                      ),
-                      shape: const StadiumBorder(),
-                      textStyle: const TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                        height: 1.2,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
+        ],
       ),
     );
 
@@ -3842,12 +4802,16 @@ class _EditableTextBlockItem extends StatefulWidget {
     required this.focusNode,
     required this.isFocused,
     required this.isMenuOpen,
+    required this.isSlashMenuOpen,
+    required this.slashHighlightIndex,
     required this.enabled,
     required this.historyShortcutsEnabled,
     required this.onUndo,
     required this.onRedo,
     required this.onDismissFocus,
     required this.onCloseMenu,
+    required this.onSlashHighlightChanged,
+    required this.onSelectSlashComponent,
     required this.onTextChanged,
     required this.onToggleTextStyle,
     required this.onVariantChanged,
@@ -3866,12 +4830,16 @@ class _EditableTextBlockItem extends StatefulWidget {
   final FocusNode focusNode;
   final bool isFocused;
   final bool isMenuOpen;
+  final bool isSlashMenuOpen;
+  final int slashHighlightIndex;
   final bool enabled;
   final bool historyShortcutsEnabled;
   final VoidCallback onUndo;
   final VoidCallback onRedo;
   final VoidCallback onDismissFocus;
   final VoidCallback onCloseMenu;
+  final ValueChanged<int> onSlashHighlightChanged;
+  final ValueChanged<SlashComponentKind> onSelectSlashComponent;
   final void Function(
     String blockId,
     String nextText, {
@@ -3911,6 +4879,8 @@ class _EditableTextBlockItemState extends State<_EditableTextBlockItem> {
       OverlayPortalController();
   final OverlayPortalController _selectionOverlayController =
       OverlayPortalController();
+  final OverlayPortalController _slashOverlayController =
+      OverlayPortalController();
   final ValueNotifier<List<InlineTextStyle>?> _pendingTypingStyles =
       ValueNotifier<List<InlineTextStyle>?>(null);
   bool _isMenuOpen = false;
@@ -3941,6 +4911,7 @@ class _EditableTextBlockItemState extends State<_EditableTextBlockItem> {
     }
     if (oldWidget.isFocused != widget.isFocused ||
         oldWidget.isMenuOpen != widget.isMenuOpen ||
+        oldWidget.isSlashMenuOpen != widget.isSlashMenuOpen ||
         oldWidget.block.type != widget.block.type) {
       if (!widget.isFocused || oldWidget.block.type != widget.block.type) {
         _pendingTypingStyles.value = null;
@@ -4031,6 +5002,13 @@ class _EditableTextBlockItemState extends State<_EditableTextBlockItem> {
       } else if (!shouldShowSelectionOverlay &&
           _selectionOverlayController.isShowing) {
         _selectionOverlayController.hide();
+      }
+
+      final shouldShowSlashOverlay = widget.isSlashMenuOpen && widget.enabled;
+      if (shouldShowSlashOverlay && !_slashOverlayController.isShowing) {
+        _slashOverlayController.show();
+      } else if (!shouldShowSlashOverlay && _slashOverlayController.isShowing) {
+        _slashOverlayController.hide();
       }
     });
   }
@@ -4319,150 +5297,335 @@ class _EditableTextBlockItemState extends State<_EditableTextBlockItem> {
             },
           );
         },
-        child: CompositedTransformTarget(
-          link: _layerLink,
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              _textFieldMaxWidth = constraints.maxWidth;
-              return TapRegion(
-                groupId: _tapGroupId,
-                onTapOutside: (_) {
-                  if (!_isMenuOpen && widget.isFocused) {
-                    widget.onDismissFocus();
-                  }
-                },
-                child: Shortcuts(
-                  shortcuts: <ShortcutActivator, Intent>{
-                    const SingleActivator(LogicalKeyboardKey.keyD, meta: true):
-                        const _DuplicateBlockIntent(),
-                    const SingleActivator(
-                      LogicalKeyboardKey.keyD,
-                      control: true,
-                    ): const _DuplicateBlockIntent(),
-                    const SingleActivator(
-                      LogicalKeyboardKey.keyV,
-                      meta: true,
-                      shift: true,
-                    ): const _PastePlainTextIntent(),
-                    const SingleActivator(
-                      LogicalKeyboardKey.keyV,
-                      control: true,
-                      shift: true,
-                    ): const _PastePlainTextIntent(),
-                    if (isRichText) ...const <ShortcutActivator, Intent>{
-                      SingleActivator(LogicalKeyboardKey.keyB, meta: true):
-                          _ToggleInlineStyleIntent(InlineTextStyle.bold),
-                      SingleActivator(LogicalKeyboardKey.keyB, control: true):
-                          _ToggleInlineStyleIntent(InlineTextStyle.bold),
-                      SingleActivator(LogicalKeyboardKey.keyI, meta: true):
-                          _ToggleInlineStyleIntent(InlineTextStyle.italic),
-                      SingleActivator(LogicalKeyboardKey.keyI, control: true):
-                          _ToggleInlineStyleIntent(InlineTextStyle.italic),
-                      SingleActivator(LogicalKeyboardKey.keyU, meta: true):
-                          _ToggleInlineStyleIntent(InlineTextStyle.underline),
-                      SingleActivator(LogicalKeyboardKey.keyU, control: true):
-                          _ToggleInlineStyleIntent(InlineTextStyle.underline),
-                      SingleActivator(
-                        LogicalKeyboardKey.keyX,
+        child: OverlayPortal(
+          controller: _slashOverlayController,
+          overlayChildBuilder: (overlayContext) {
+            if (!widget.isSlashMenuOpen || !widget.enabled) {
+              return const SizedBox.shrink();
+            }
+            final query = parseSlashQuery(widget.block.text);
+            if (query == null) {
+              return const SizedBox.shrink();
+            }
+            final options = filterSlashOptions(query);
+            final clampedIndex = options.isEmpty
+                ? 0
+                : widget.slashHighlightIndex.clamp(0, options.length - 1);
+            return Positioned(
+              left: 0,
+              top: 0,
+              child: CompositedTransformFollower(
+                link: _layerLink,
+                showWhenUnlinked: false,
+                targetAnchor: Alignment.bottomLeft,
+                offset: const Offset(0, 6),
+                child: TapRegion(
+                  groupId: _tapGroupId,
+                  child: _SlashCommandMenu(
+                    blockId: widget.block.id,
+                    options: options,
+                    highlightedIndex: clampedIndex,
+                    onHighlightChanged: widget.onSlashHighlightChanged,
+                    onSelect: widget.onSelectSlashComponent,
+                  ),
+                ),
+              ),
+            );
+          },
+          child: CompositedTransformTarget(
+            link: _layerLink,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                _textFieldMaxWidth = constraints.maxWidth;
+                return TapRegion(
+                  groupId: _tapGroupId,
+                  onTapOutside: (_) {
+                    if (!_isMenuOpen && widget.isFocused) {
+                      widget.onDismissFocus();
+                    }
+                  },
+                  child: Shortcuts(
+                    shortcuts: <ShortcutActivator, Intent>{
+                      const SingleActivator(
+                        LogicalKeyboardKey.keyD,
+                        meta: true,
+                      ): const _DuplicateBlockIntent(),
+                      const SingleActivator(
+                        LogicalKeyboardKey.keyD,
+                        control: true,
+                      ): const _DuplicateBlockIntent(),
+                      const SingleActivator(
+                        LogicalKeyboardKey.keyV,
                         meta: true,
                         shift: true,
-                      ): _ToggleInlineStyleIntent(
-                        InlineTextStyle.strikethrough,
-                      ),
-                      SingleActivator(
-                        LogicalKeyboardKey.keyX,
+                      ): const _PastePlainTextIntent(),
+                      const SingleActivator(
+                        LogicalKeyboardKey.keyV,
                         control: true,
                         shift: true,
-                      ): _ToggleInlineStyleIntent(
-                        InlineTextStyle.strikethrough,
-                      ),
+                      ): const _PastePlainTextIntent(),
+                      if (isRichText) ...const <ShortcutActivator, Intent>{
+                        SingleActivator(LogicalKeyboardKey.keyB, meta: true):
+                            _ToggleInlineStyleIntent(InlineTextStyle.bold),
+                        SingleActivator(LogicalKeyboardKey.keyB, control: true):
+                            _ToggleInlineStyleIntent(InlineTextStyle.bold),
+                        SingleActivator(LogicalKeyboardKey.keyI, meta: true):
+                            _ToggleInlineStyleIntent(InlineTextStyle.italic),
+                        SingleActivator(LogicalKeyboardKey.keyI, control: true):
+                            _ToggleInlineStyleIntent(InlineTextStyle.italic),
+                        SingleActivator(LogicalKeyboardKey.keyU, meta: true):
+                            _ToggleInlineStyleIntent(InlineTextStyle.underline),
+                        SingleActivator(LogicalKeyboardKey.keyU, control: true):
+                            _ToggleInlineStyleIntent(InlineTextStyle.underline),
+                        SingleActivator(
+                          LogicalKeyboardKey.keyX,
+                          meta: true,
+                          shift: true,
+                        ): _ToggleInlineStyleIntent(
+                          InlineTextStyle.strikethrough,
+                        ),
+                        SingleActivator(
+                          LogicalKeyboardKey.keyX,
+                          control: true,
+                          shift: true,
+                        ): _ToggleInlineStyleIntent(
+                          InlineTextStyle.strikethrough,
+                        ),
+                      },
                     },
-                  },
-                  child: Actions(
-                    actions: <Type, Action<Intent>>{
-                      _DuplicateBlockIntent:
-                          CallbackAction<_DuplicateBlockIntent>(
-                            onInvoke: (_) {
-                              if (widget.enabled) {
-                                widget.onDuplicate();
-                              }
-                              return null;
-                            },
-                          ),
-                      _ToggleInlineStyleIntent:
-                          CallbackAction<_ToggleInlineStyleIntent>(
-                            onInvoke: (intent) {
-                              _handleToggleStyle(intent.style);
-                              return null;
-                            },
-                          ),
-                      _PastePlainTextIntent:
-                          CallbackAction<_PastePlainTextIntent>(
-                            onInvoke: (_) {
-                              _triggerPaste(plainTextOnly: true);
-                              return null;
-                            },
-                          ),
-                      PasteTextIntent: CallbackAction<PasteTextIntent>(
-                        onInvoke: (_) {
-                          _triggerPaste(plainTextOnly: false);
-                          return null;
-                        },
-                      ),
-                      CopySelectionTextIntent:
-                          CallbackAction<CopySelectionTextIntent>(
-                            onInvoke: (intent) {
-                              _handleSelectionCopyOrCut(
-                                isCut: intent.collapseSelection,
-                              );
-                              return null;
-                            },
-                          ),
-                    },
-                    child: TextField(
-                      key: ValueKey<String>(
-                        'd-editor-input-${widget.block.id}',
-                      ),
-                      controller: widget.controller,
-                      focusNode: widget.focusNode,
-                      enabled: widget.enabled,
-                      keyboardType: TextInputType.text,
-                      textInputAction: TextInputAction.next,
-                      minLines: 1,
-                      maxLines: null,
-                      contentInsertionConfiguration: widget.enabled
-                          ? ContentInsertionConfiguration(
-                              allowedMimeTypes: const <String>[
-                                'image/png',
-                                'image/jpeg',
-                                'image/gif',
-                                'image/webp',
-                                'image/heic',
-                                'image/heif',
-                              ],
-                              onContentInserted: widget.onInsertKeyboardContent,
-                            )
-                          : null,
-                      style: meta.textStyle,
-                      decoration: InputDecoration(
-                        hintText: meta.placeholder,
-                        border: InputBorder.none,
-                        isDense: true,
-                        isCollapsed: true,
-                        contentPadding: EdgeInsets.zero,
-                      ),
-                      onEditingComplete: () {},
-                      onSubmitted: (_) => widget.onEnterPressed(),
-                      onChanged: (nextText) => widget.onTextChanged(
-                        widget.block.id,
-                        nextText,
-                        activeStyles: _pendingTypingStyles.value,
+                    child: Actions(
+                      actions: <Type, Action<Intent>>{
+                        _DuplicateBlockIntent:
+                            CallbackAction<_DuplicateBlockIntent>(
+                              onInvoke: (_) {
+                                if (widget.enabled) {
+                                  widget.onDuplicate();
+                                }
+                                return null;
+                              },
+                            ),
+                        _ToggleInlineStyleIntent:
+                            CallbackAction<_ToggleInlineStyleIntent>(
+                              onInvoke: (intent) {
+                                _handleToggleStyle(intent.style);
+                                return null;
+                              },
+                            ),
+                        _PastePlainTextIntent:
+                            CallbackAction<_PastePlainTextIntent>(
+                              onInvoke: (_) {
+                                _triggerPaste(plainTextOnly: true);
+                                return null;
+                              },
+                            ),
+                        PasteTextIntent: CallbackAction<PasteTextIntent>(
+                          onInvoke: (_) {
+                            _triggerPaste(plainTextOnly: false);
+                            return null;
+                          },
+                        ),
+                        CopySelectionTextIntent:
+                            CallbackAction<CopySelectionTextIntent>(
+                              onInvoke: (intent) {
+                                _handleSelectionCopyOrCut(
+                                  isCut: intent.collapseSelection,
+                                );
+                                return null;
+                              },
+                            ),
+                      },
+                      child: TextField(
+                        key: ValueKey<String>(
+                          'd-editor-input-${widget.block.id}',
+                        ),
+                        controller: widget.controller,
+                        focusNode: widget.focusNode,
+                        enabled: widget.enabled,
+                        keyboardType: TextInputType.text,
+                        textInputAction: TextInputAction.next,
+                        minLines: 1,
+                        maxLines: null,
+                        contentInsertionConfiguration: widget.enabled
+                            ? ContentInsertionConfiguration(
+                                allowedMimeTypes: const <String>[
+                                  'image/png',
+                                  'image/jpeg',
+                                  'image/gif',
+                                  'image/webp',
+                                  'image/heic',
+                                  'image/heif',
+                                ],
+                                onContentInserted:
+                                    widget.onInsertKeyboardContent,
+                              )
+                            : null,
+                        style: meta.textStyle,
+                        decoration: InputDecoration(
+                          hintText: meta.placeholder,
+                          border: InputBorder.none,
+                          isDense: true,
+                          isCollapsed: true,
+                          contentPadding: EdgeInsets.zero,
+                        ),
+                        onEditingComplete: () {},
+                        onSubmitted: (_) => widget.onEnterPressed(),
+                        onChanged: (nextText) => widget.onTextChanged(
+                          widget.block.id,
+                          nextText,
+                          activeStyles: _pendingTypingStyles.value,
+                        ),
                       ),
                     ),
                   ),
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SlashCommandMenu extends StatelessWidget {
+  const _SlashCommandMenu({
+    required this.blockId,
+    required this.options,
+    required this.highlightedIndex,
+    required this.onHighlightChanged,
+    required this.onSelect,
+  });
+
+  final String blockId;
+  final List<SlashComponentOption> options;
+  final int highlightedIndex;
+  final ValueChanged<int> onHighlightChanged;
+  final ValueChanged<SlashComponentKind> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Material(
+      key: ValueKey<String>('d-editor-slash-menu-$blockId'),
+      elevation: 4,
+      color: theme.colorScheme.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(8),
+        side: BorderSide(color: theme.colorScheme.outlineVariant),
+      ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minWidth: 220, maxWidth: 280),
+        child: Padding(
+          padding: const EdgeInsets.all(4),
+          child: options.isEmpty
+              ? Padding(
+                  key: ValueKey<String>('d-editor-slash-empty-$blockId'),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  child: Text(
+                    'No matching components',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                )
+              : Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    for (var i = 0; i < options.length; i++)
+                      _SlashCommandMenuItem(
+                        option: options[i],
+                        isHighlighted: i == highlightedIndex,
+                        onHover: () => onHighlightChanged(i),
+                        onTap: () => onSelect(options[i].kind),
+                      ),
+                  ],
                 ),
-              );
-            },
+        ),
+      ),
+    );
+  }
+}
+
+class _SlashCommandMenuItem extends StatelessWidget {
+  const _SlashCommandMenuItem({
+    required this.option,
+    required this.isHighlighted,
+    required this.onHover,
+    required this.onTap,
+  });
+
+  final SlashComponentOption option;
+  final bool isHighlighted;
+  final VoidCallback onHover;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Semantics(
+      button: true,
+      selected: isHighlighted,
+      label: option.label,
+      child: MouseRegion(
+        onEnter: (_) => onHover(),
+        cursor: SystemMouseCursors.click,
+        child: InkWell(
+          key: ValueKey<String>('d-editor-slash-option-${option.kind.name}'),
+          borderRadius: BorderRadius.circular(6),
+          onTap: onTap,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(6),
+              color: isHighlighted
+                  ? theme.colorScheme.surfaceContainerHighest
+                  : Colors.transparent,
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Container(
+                  constraints: const BoxConstraints(minWidth: 34),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 5,
+                    vertical: 2,
+                  ),
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(4),
+                    color: isHighlighted
+                        ? theme.colorScheme.onSurface
+                        : theme.colorScheme.surfaceContainerLowest,
+                    border: Border.all(color: theme.colorScheme.outlineVariant),
+                  ),
+                  child: Text(
+                    option.shortLabel,
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: isHighlighted
+                          ? theme.colorScheme.surface
+                          : theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Text(
+                  option.label,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    fontSize: 13,
+                    fontWeight: isHighlighted
+                        ? FontWeight.w600
+                        : FontWeight.w500,
+                    color: theme.colorScheme.onSurface,
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -4477,6 +5640,7 @@ class _EditableImageBlockItem extends StatefulWidget {
     required this.altFocusNode,
     required this.captionController,
     required this.captionFocusNode,
+    required this.chooseImageFocusNode,
     required this.focusNode,
     required this.isFocused,
     required this.isMenuOpen,
@@ -4505,6 +5669,7 @@ class _EditableImageBlockItem extends StatefulWidget {
   final FocusNode altFocusNode;
   final DRichTextEditingController captionController;
   final FocusNode captionFocusNode;
+  final FocusNode chooseImageFocusNode;
   final FocusNode focusNode;
   final bool isFocused;
   final bool isMenuOpen;
@@ -5404,6 +6569,7 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
             const SizedBox(height: 10),
             OutlinedButton.icon(
               key: ValueKey<String>('d-editor-image-choose-${widget.block.id}'),
+              focusNode: widget.chooseImageFocusNode,
               onPressed: _isUploading ? null : _pickAndUpload,
               icon: const Icon(Icons.upload_outlined, size: 16),
               label: const Text('Choose image'),

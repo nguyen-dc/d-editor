@@ -13,6 +13,15 @@ const String _sandboxTealPngBase64 =
 
 enum SandboxMode { edit, readOnly }
 
+enum SandboxPaddingPreset { responsive, custom, zero }
+
+const DEditorPadding _customSandboxPadding = DEditorPadding.responsive(
+  compact: EdgeInsets.symmetric(vertical: 12, horizontal: 8),
+  medium: EdgeInsets.symmetric(vertical: 20, horizontal: 24),
+  wide: EdgeInsets.symmetric(vertical: 32, horizontal: 56),
+  extraWide: EdgeInsets.symmetric(vertical: 48, horizontal: 112),
+);
+
 /// Interactive Widgetbook sandbox shell displaying [DEditorView] (edit mode)
 /// and [DEditorViewer] (separate read-only mode) alongside a toggleable live
 /// serialized JSON output drawer.
@@ -20,11 +29,13 @@ class EditorSandboxShell extends StatefulWidget {
   const EditorSandboxShell({
     required this.preset,
     this.initialMode = SandboxMode.edit,
+    this.autoCreateFirstBlock = false,
     super.key,
   });
 
   final FixturePreset preset;
   final SandboxMode initialMode;
+  final bool autoCreateFirstBlock;
 
   @override
   State<EditorSandboxShell> createState() => _EditorSandboxShellState();
@@ -36,7 +47,9 @@ class _EditorSandboxShellState extends State<EditorSandboxShell> {
   final DEditorHistoryController _historyController =
       DEditorHistoryController();
 
+  int _resetVersion = 0;
   late SandboxMode _mode;
+  SandboxPaddingPreset _paddingPreset = SandboxPaddingPreset.responsive;
   DocumentEnvelopeV1? _baseline;
   DocumentEnvelopeV1? _document;
   String? _loadError;
@@ -185,12 +198,20 @@ class _EditorSandboxShellState extends State<EditorSandboxShell> {
     if (baseline == null) {
       return;
     }
+    _historyController.clear();
     setState(() {
       _document = baseline;
+      _resetVersion += 1;
       _idController.text = baseline.id;
       _validationError = null;
     });
   }
+
+  DEditorPadding get _activePadding => switch (_paddingPreset) {
+    SandboxPaddingPreset.responsive => DEditorPadding.defaults,
+    SandboxPaddingPreset.custom => _customSandboxPadding,
+    SandboxPaddingPreset.zero => DEditorPadding.zero,
+  };
 
   void _toggleJsonDrawer() {
     final state = _scaffoldKey.currentState;
@@ -317,6 +338,29 @@ class _EditorSandboxShellState extends State<EditorSandboxShell> {
                           );
                         },
                       ),
+                    SegmentedButton<SandboxPaddingPreset>(
+                      key: const ValueKey<String>('sandbox-padding-toggle'),
+                      segments: const <ButtonSegment<SandboxPaddingPreset>>[
+                        ButtonSegment<SandboxPaddingPreset>(
+                          value: SandboxPaddingPreset.responsive,
+                          label: Text('Responsive Pad'),
+                        ),
+                        ButtonSegment<SandboxPaddingPreset>(
+                          value: SandboxPaddingPreset.custom,
+                          label: Text('Custom'),
+                        ),
+                        ButtonSegment<SandboxPaddingPreset>(
+                          value: SandboxPaddingPreset.zero,
+                          label: Text('Zero'),
+                        ),
+                      ],
+                      selected: <SandboxPaddingPreset>{_paddingPreset},
+                      onSelectionChanged: (selection) {
+                        setState(() {
+                          _paddingPreset = selection.first;
+                        });
+                      },
+                    ),
                     TextButton(
                       onPressed: _resetFixture,
                       child: const Text('Reset Fixture'),
@@ -350,21 +394,24 @@ class _EditorSandboxShellState extends State<EditorSandboxShell> {
                 ),
                 const SizedBox(height: 16),
                 Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: _mode == SandboxMode.edit
-                        ? DEditorView(
-                            document: doc,
-                            imageConfig: _sandboxImageConfig,
-                            clipboardConfig: _sandboxClipboardConfig,
-                            historyController: _historyController,
-                            onChanged: _handleDocumentChanged,
-                          )
-                        : DEditorViewer(
-                            document: doc,
-                            emptyMessage: 'Empty document (0 blocks).',
-                          ),
-                  ),
+                  child: _mode == SandboxMode.edit
+                      ? DEditorView(
+                          key: widget.autoCreateFirstBlock
+                              ? ValueKey<int>(_resetVersion)
+                              : null,
+                          document: doc,
+                          autoCreateFirstBlock: widget.autoCreateFirstBlock,
+                          imageConfig: _sandboxImageConfig,
+                          clipboardConfig: _sandboxClipboardConfig,
+                          historyController: _historyController,
+                          padding: _activePadding,
+                          onChanged: _handleDocumentChanged,
+                        )
+                      : DEditorViewer(
+                          document: doc,
+                          padding: _activePadding,
+                          emptyMessage: 'Empty document (0 blocks).',
+                        ),
                 ),
               ],
             ),

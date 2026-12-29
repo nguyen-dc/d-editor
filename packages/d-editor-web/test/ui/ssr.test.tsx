@@ -43,17 +43,29 @@ describe('DEditor (edit mode) SSR safety', () => {
     expect(html).toContain('class="editor-shell"');
     expect(html).toContain('data-d-editor-insert-slot="0"');
     expect(html).toContain('data-d-editor-insert-compact="false"');
+    expect(html).toContain('+ Insert first component');
+    expect(html).not.toContain('data-d-editor-picker=');
+    expect(html).not.toContain('data-d-editor-insert-open=');
   });
 
-  it('renders content-only text blocks with zero-space floating insert slots matching viewer gap and hides floating menus until focused', () => {
+  it('renders content-only text blocks with zero-space floating insert slots, zero stack gap, per-component padding, and hidden floating menus until focused', () => {
     const doc = buildSampleTextDocument();
     const html = renderToString(
       <DEditor document={doc} onChange={() => {}} className="editor-shell" />,
     );
 
     expect(html).toContain('data-block-count="4"');
-    expect(html).toContain('gap:14px');
-    expect(html).toContain('padding-block:24px');
+    expect(html).not.toContain('gap:14px');
+    expect(html).toContain('container-type: inline-size');
+    expect(html).toContain('@container d-editor (min-width: 640px)');
+    expect(html).toContain('@container d-editor (min-width: 960px)');
+    expect(html).toContain('@container d-editor (min-width: 1300px)');
+    expect(html).toContain('data-d-editor-content=""');
+    expect(html).toContain('padding-block-start:35px;padding-block-end:7px');
+    expect(html).toContain('padding-block-start:25px;padding-block-end:4px');
+    expect(html).toContain('padding-block-start:19px;padding-block-end:4px');
+    expect(html).toContain('padding-block-start:4px;padding-block-end:4px');
+    expect(html).toContain('data-d-editor-block-row="blk_001"');
     expect(html).toContain('data-d-editor-insert-slot="0"');
     expect(html).toContain('data-d-editor-insert-slot="2"');
     expect(html).toContain('data-d-editor-insert-slot="4"');
@@ -136,6 +148,8 @@ describe('DEditor (edit mode) SSR safety', () => {
     );
 
     expect(html).toContain('data-block-type="image"');
+    expect(html).not.toContain('gap:14px');
+    expect(html).toContain('padding-block-start:8px;padding-block-end:8px');
     expect(html).toContain('data-d-editor-drag-handle="blk_img_1"');
     expect(html).toContain('data-d-editor-drag-handle="blk_img_2"');
     expect(html).toContain('aria-label="Toggle Image menu or drag to reorder"');
@@ -168,6 +182,16 @@ describe('DEditorViewer (read-only mode) SSR safety', () => {
     expect(html).toContain('data-document-id="doc_ssr_text"');
     expect(html).toContain('data-block-count="4"');
     expect(html).toContain('class="viewer-shell"');
+    expect(html).toContain('container-type: inline-size');
+    expect(html).toContain('@container d-editor (min-width: 640px)');
+    expect(html).toContain('@container d-editor (min-width: 960px)');
+    expect(html).toContain('@container d-editor (min-width: 1300px)');
+    expect(html).toContain('data-d-editor-viewer-content=""');
+    expect(html).not.toContain('gap:14px');
+    expect(html).toContain('padding-block-start:35px;padding-block-end:7px');
+    expect(html).toContain('padding-block-start:25px;padding-block-end:4px');
+    expect(html).toContain('padding-block-start:19px;padding-block-end:4px');
+    expect(html).toContain('padding-block-start:4px;padding-block-end:4px');
 
     // Semantic read-only elements: Heading 1 -> h1, Heading 2 -> h2, Heading 3 -> h3
     expect(html).toContain('<h1 ');
@@ -226,6 +250,8 @@ describe('DEditorViewer (read-only mode) SSR safety', () => {
 
     expect(html).toContain('<figure ');
     expect(html).toContain('data-block-type="image"');
+    expect(html).not.toContain('gap:14px');
+    expect(html).toContain('padding-block-start:8px;padding-block-end:8px');
     expect(html).toContain('src="https://cdn.example.com/one.jpg"');
     expect(html).toContain('alt="First photo"');
     expect(html).toContain('<figcaption data-d-editor-viewer-image-caption="blk_img_1"');
@@ -524,5 +550,115 @@ describe('DEditorViewer (read-only mode) SSR safety', () => {
     expect(viewerHtml).toContain('<strong>Bold</strong>');
     expect(viewerHtml).toContain('<em><u>Italic</u></em>');
     expect(viewerHtml).not.toContain('contenteditable');
+  });
+
+  it('renders slash placeholder hint on empty Plain text without opening the slash combobox during SSR', () => {
+    let doc = createEmptyDocument('doc_ssr_slash');
+    doc = insertBlock(doc, createTextBlock('blk_empty_text', ''));
+    doc = insertBlock(doc, createHeadingBlock('blk_empty_h1', 1, ''));
+
+    const editHtml = renderToString(<DEditor document={doc} onChange={() => {}} />);
+    expect(editHtml).toContain('data-placeholder="Press / or plain text"');
+    expect(editHtml).toContain('placeholder="Heading 1…"');
+    expect(editHtml).not.toContain('data-d-editor-slash-menu=');
+    expect(editHtml).not.toContain('role="combobox"');
+
+    const viewerHtml = renderToString(<DEditorViewer document={doc} />);
+    expect(viewerHtml).not.toContain('data-d-editor-slash-menu=');
+    expect(viewerHtml).not.toContain('Press / or plain text');
+  });
+
+  it('remains SSR-safe when autoCreateFirstBlock is enabled on an empty document', () => {
+    const emptyDoc = createEmptyDocument('doc_ssr_auto_first');
+    let changeCount = 0;
+    const html = renderToString(
+      <DEditor
+        document={emptyDoc}
+        autoCreateFirstBlock
+        onChange={() => {
+          changeCount += 1;
+        }}
+      />,
+    );
+
+    expect(changeCount).toBe(0);
+    expect(html).toContain('data-document-id="doc_ssr_auto_first"');
+    expect(html).toContain('data-d-editor-empty=""');
+  });
+
+  it('supports fixed, zero, side, and custom-breakpoint responsive padding props in SSR for both DEditor and DEditorViewer', () => {
+    const doc = buildSampleTextDocument();
+
+    const zeroEditHtml = renderToString(
+      <DEditor document={doc} onChange={() => {}} padding={0} />,
+    );
+    expect(zeroEditHtml).toContain('--d-editor-padding-top:0px');
+    expect(zeroEditHtml).toContain('--d-editor-padding-bottom:0px');
+    expect(zeroEditHtml).toContain('--d-editor-padding-left:0px');
+    expect(zeroEditHtml).toContain('--d-editor-padding-right:0px');
+
+    const customResponsiveEditHtml = renderToString(
+      <DEditor
+        document={doc}
+        onChange={() => {}}
+        padding={{
+          compact: { block: 12, inline: 8 },
+          medium: 20,
+          wide: { block: 40, inline: 64 },
+          extraWide: { block: 48, inline: 112 },
+          breakpoints: { medium: 520, wide: 880, extraWide: 1240 },
+        }}
+      />,
+    );
+    expect(customResponsiveEditHtml).toContain(
+      'data-d-editor-custom-bp="520-880-1240"',
+    );
+    expect(customResponsiveEditHtml).toContain(
+      '@container d-editor (min-width: 520px)',
+    );
+    expect(customResponsiveEditHtml).toContain(
+      '@container d-editor (min-width: 880px)',
+    );
+    expect(customResponsiveEditHtml).toContain(
+      '@container d-editor (min-width: 1240px)',
+    );
+    expect(customResponsiveEditHtml).toContain(
+      '--d-editor-padding-left-wide:64px',
+    );
+    expect(customResponsiveEditHtml).toContain(
+      '--d-editor-padding-left-extra-wide:112px',
+    );
+
+    const customViewerHtml = renderToString(
+      <DEditorViewer
+        document={doc}
+        padding={{
+          compact: '10px 12px',
+          wide: { inline: 56 },
+          extraWide: { inline: 104 },
+          breakpoints: { medium: 540, wide: 900, extraWide: 1320 },
+        }}
+      />,
+    );
+    expect(customViewerHtml).toContain(
+      'data-d-editor-custom-bp="540-900-1320"',
+    );
+    expect(customViewerHtml).toContain(
+      '@container d-editor (min-width: 540px)',
+    );
+    expect(customViewerHtml).toContain(
+      '@container d-editor (min-width: 900px)',
+    );
+    expect(customViewerHtml).toContain(
+      '@container d-editor (min-width: 1320px)',
+    );
+    expect(customViewerHtml).toContain('--d-editor-padding-top-compact:10px');
+    expect(customViewerHtml).toContain('--d-editor-padding-left-compact:12px');
+    expect(customViewerHtml).toContain('--d-editor-padding-left-wide:56px');
+    expect(customViewerHtml).toContain(
+      '--d-editor-padding-left-extra-wide:104px',
+    );
+    expect(customViewerHtml).not.toContain('<button');
+    expect(customViewerHtml).not.toContain('<input');
   });
 });

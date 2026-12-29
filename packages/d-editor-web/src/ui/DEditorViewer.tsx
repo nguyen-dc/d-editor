@@ -17,9 +17,27 @@ import {
 } from './imageUpload.js';
 import { renderReadOnlySegments } from './richTextDom.js';
 import { TEXT_BLOCK_VARIANT_META } from './textBlockMeta.js';
+import { getBlockVerticalPadding } from './blockSpacing.js';
+import {
+  EDITOR_PADDING_BASE_STYLES,
+  resolveEditorPaddingPresentation,
+  type DEditorPadding,
+} from './editorPadding.js';
 
 export interface DEditorViewerProps {
   readonly document: DocumentEnvelopeV1;
+  /**
+   * Optional outer padding configuration for the read-only viewer.
+   * Defaults to the same container-width responsive tiers as `DEditor`:
+   * - `< 640px`: `16px` vertical × `12px` horizontal
+   * - `640px–959px`: `24px` vertical × `24px` horizontal
+   * - `960px–1299px`: `32px` vertical × `48px` horizontal
+   * - `>= 1300px`: `40px` vertical × `96px` horizontal
+   *
+   * Pass `0` to disable built-in padding, a fixed/per-side value, or custom
+   * responsive tiers/breakpoints.
+   */
+  readonly padding?: DEditorPadding;
   readonly className?: string;
   readonly emptyMessage?: string;
 }
@@ -120,6 +138,8 @@ function renderReadOnlyBlock(
   block: EditorBlock,
   isFirstImage: boolean,
 ): ReactElement {
+  const blockPadding = getBlockVerticalPadding(block);
+
   if (isImageBlock(block)) {
     const safeSrc = isSafeImageSrc(block.src) ? block.src : null;
     return (
@@ -129,7 +149,11 @@ function renderReadOnlyBlock(
         data-block-id={block.id}
         data-block-type="image"
         data-image-empty={safeSrc === null ? 'true' : undefined}
-        style={{ margin: 0 }}
+        style={{
+          margin: 0,
+          paddingBlockStart: `${blockPadding.top}px`,
+          paddingBlockEnd: `${blockPadding.bottom}px`,
+        }}
       >
         {safeSrc !== null ? (
           <SafeViewerImage
@@ -177,6 +201,8 @@ function renderReadOnlyBlock(
   const baseStyle: CSSProperties = {
     ...meta.typographyStyle,
     margin: 0,
+    paddingBlockStart: `${blockPadding.top}px`,
+    paddingBlockEnd: `${blockPadding.bottom}px`,
     whiteSpace: 'pre-wrap',
     wordBreak: 'break-word',
     color: 'inherit',
@@ -233,10 +259,15 @@ function renderReadOnlyBlock(
  */
 export function DEditorViewer({
   document,
+  padding,
   className,
   emptyMessage,
 }: DEditorViewerProps): ReactElement {
   let seenFirstImage = false;
+  const paddingPresentation = resolveEditorPaddingPresentation(padding);
+  const viewerStyles = paddingPresentation.extraStyleCss
+    ? `${EDITOR_PADDING_BASE_STYLES}\n${paddingPresentation.extraStyleCss}`
+    : EDITOR_PADDING_BASE_STYLES;
 
   return (
     <article
@@ -244,32 +275,34 @@ export function DEditorViewer({
       data-document-id={document.id}
       data-schema-version={String(document.schemaVersion)}
       data-block-count={String(document.blocks.length)}
+      data-d-editor-custom-bp={paddingPresentation.customBreakpointKey}
       className={className}
       style={{
-        display: 'flex',
-        flexDirection: 'column',
-        gap: '14px',
+        ...paddingPresentation.cssVars,
         color: '#0f172a',
       }}
     >
-      {document.blocks.length === 0 ? (
-        emptyMessage ? (
-          <p
-            data-d-editor-viewer-empty=""
-            style={{ margin: 0, fontSize: '0.875rem', color: '#64748b' }}
-          >
-            {emptyMessage}
-          </p>
-        ) : null
-      ) : (
-        document.blocks.map((block) => {
-          const isFirstImage = isImageBlock(block) && !seenFirstImage;
-          if (isFirstImage) {
-            seenFirstImage = true;
-          }
-          return renderReadOnlyBlock(block, isFirstImage);
-        })
-      )}
+      <style>{viewerStyles}</style>
+      <div data-d-editor-viewer-content="">
+        {document.blocks.length === 0 ? (
+          emptyMessage ? (
+            <p
+              data-d-editor-viewer-empty=""
+              style={{ margin: 0, fontSize: '0.875rem', color: '#64748b' }}
+            >
+              {emptyMessage}
+            </p>
+          ) : null
+        ) : (
+          document.blocks.map((block) => {
+            const isFirstImage = isImageBlock(block) && !seenFirstImage;
+            if (isFirstImage) {
+              seenFirstImage = true;
+            }
+            return renderReadOnlyBlock(block, isFirstImage);
+          })
+        )}
+      </div>
     </article>
   );
 }
