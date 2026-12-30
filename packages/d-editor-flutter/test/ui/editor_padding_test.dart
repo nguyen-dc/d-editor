@@ -15,6 +15,23 @@ void main() {
       const padding = DEditorPadding.defaults;
       expect(padding.isResponsive, isTrue);
 
+      expect(
+        defaultEditorPaddingCompact,
+        equals(const EdgeInsets.symmetric(vertical: 16, horizontal: 32)),
+      );
+      expect(
+        defaultEditorPaddingMedium,
+        equals(const EdgeInsets.symmetric(vertical: 24, horizontal: 40)),
+      );
+      expect(
+        defaultEditorPaddingWide,
+        equals(const EdgeInsets.symmetric(vertical: 32, horizontal: 64)),
+      );
+      expect(
+        defaultEditorPaddingExtraWide,
+        equals(const EdgeInsets.symmetric(vertical: 40, horizontal: 112)),
+      );
+
       // Compact (< 640)
       expect(padding.resolveForWidth(320), equals(defaultEditorPaddingCompact));
       expect(
@@ -56,10 +73,10 @@ void main() {
       expect(all16.resolveForWidth(400), equals(const EdgeInsets.all(16)));
       expect(all16.resolveForWidth(1400), equals(const EdgeInsets.all(16)));
 
-      final symmetric = DEditorPadding.symmetric(vertical: 20, horizontal: 12);
+      final symmetric = DEditorPadding.symmetric(vertical: 20, horizontal: 36);
       expect(
         symmetric.resolveForWidth(800),
-        equals(const EdgeInsets.symmetric(vertical: 20, horizontal: 12)),
+        equals(const EdgeInsets.symmetric(vertical: 20, horizontal: 36)),
       );
 
       final only = DEditorPadding.only(left: 4, top: 8, right: 12, bottom: 16);
@@ -129,7 +146,7 @@ void main() {
       ('extraWide (>= 1300px)', 1400, defaultEditorPaddingExtraWide),
     ]) {
       testWidgets(
-        'DEditorView and DEditorViewer apply matching $label padding',
+        'DEditorView and DEditorViewer align block content identically at $label while floating edit buttons over horizontal padding',
         (tester) async {
           final doc = _buildSampleDoc();
 
@@ -145,15 +162,62 @@ void main() {
             ),
           );
 
-          final editorPadding = tester.widget<Padding>(
+          final editorRect = tester.getRect(find.byType(DEditorView));
+          final viewerRect = tester.getRect(find.byType(DEditorViewer));
+          final editBlockRect = tester.getRect(
+            find.byKey(const ValueKey<String>('d-editor-block-blk_1')),
+          );
+          final viewerBlockRect = tester.getRect(
+            find.byKey(const ValueKey<String>('d-editor-viewer-block-blk_1')),
+          );
+          final handleRect = tester.getRect(
+            find.byKey(const ValueKey<String>('d-editor-drag-handle-blk_1')),
+          );
+          final deleteRect = tester.getRect(
+            find.byKey(const ValueKey<String>('d-editor-remove-blk_1')),
+          );
+
+          final editorVerticalPadding = tester.widget<Padding>(
             find.byKey(const ValueKey<String>('d-editor-padding')),
           );
-          final viewerPadding = tester.widget<Padding>(
+          final viewerVerticalPadding = tester.widget<Padding>(
             find.byKey(const ValueKey<String>('d-editor-viewer-padding')),
           );
 
-          expect(editorPadding.padding, equals(expected));
-          expect(viewerPadding.padding, equals(expected));
+          expect(
+            editorVerticalPadding.padding,
+            equals(EdgeInsets.only(top: expected.top, bottom: expected.bottom)),
+          );
+          expect(
+            viewerVerticalPadding.padding,
+            equals(EdgeInsets.only(top: expected.top, bottom: expected.bottom)),
+          );
+
+          // Content fills the full padded width identically across Edit & Read-Only
+          expect(
+            editBlockRect.left - editorRect.left,
+            closeTo(expected.left, 0.1),
+          );
+          expect(
+            editorRect.right - editBlockRect.right,
+            closeTo(expected.right, 0.1),
+          );
+          expect(
+            viewerBlockRect.left - viewerRect.left,
+            closeTo(expected.left, 0.1),
+          );
+          expect(
+            viewerRect.right - viewerBlockRect.right,
+            closeTo(expected.right, 0.1),
+          );
+          expect(editBlockRect.left, closeTo(viewerBlockRect.left, 0.1));
+          expect(editBlockRect.right, closeTo(viewerBlockRect.right, 0.1));
+
+          // 6-dot and Delete buttons float inside the horizontal padding gutters
+          expect(handleRect.left, greaterThanOrEqualTo(editorRect.left));
+          expect(handleRect.right, lessThanOrEqualTo(editBlockRect.left));
+          expect(deleteRect.left, greaterThanOrEqualTo(editBlockRect.right));
+          expect(deleteRect.right, lessThanOrEqualTo(editorRect.right));
         },
       );
     }
@@ -171,7 +235,7 @@ void main() {
               body: SingleChildScrollView(
                 child: Align(
                   alignment: Alignment.topLeft,
-                  // Wide viewport (1440px) but narrow 420px container!
+                  // Wide viewport (1440px) but narrow 420px container
                   child: SizedBox(
                     width: 420,
                     child: Column(
@@ -189,21 +253,29 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(
-          tester
-              .widget<Padding>(
-                find.byKey(const ValueKey<String>('d-editor-padding')),
-              )
-              .padding,
-          equals(defaultEditorPaddingCompact),
+        final editorRect = tester.getRect(find.byType(DEditorView));
+        final viewerRect = tester.getRect(find.byType(DEditorViewer));
+        final editBlockRect = tester.getRect(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_1')),
+        );
+        final viewerBlockRect = tester.getRect(
+          find.byKey(const ValueKey<String>('d-editor-viewer-block-blk_1')),
         );
         expect(
-          tester
-              .widget<Padding>(
-                find.byKey(const ValueKey<String>('d-editor-viewer-padding')),
-              )
-              .padding,
-          equals(defaultEditorPaddingCompact),
+          editBlockRect.left - editorRect.left,
+          closeTo(defaultEditorPaddingCompact.left, 0.1),
+        );
+        expect(
+          editorRect.right - editBlockRect.right,
+          closeTo(defaultEditorPaddingCompact.right, 0.1),
+        );
+        expect(
+          viewerBlockRect.left - viewerRect.left,
+          closeTo(defaultEditorPaddingCompact.left, 0.1),
+        );
+        expect(
+          viewerRect.right - viewerBlockRect.right,
+          closeTo(defaultEditorPaddingCompact.right, 0.1),
         );
       },
     );
@@ -219,13 +291,21 @@ void main() {
         child: DEditorView(document: emptyDoc, onChanged: (_) {}),
       );
 
+      final editorRect = tester.getRect(find.byType(DEditorView));
+      final emptyRect = tester.getRect(
+        find.byKey(const ValueKey<String>('d-editor-empty')),
+      );
       expect(
-        tester
-            .widget<Padding>(
-              find.byKey(const ValueKey<String>('d-editor-padding')),
-            )
-            .padding,
-        equals(defaultEditorPaddingExtraWide),
+        emptyRect.top - editorRect.top,
+        closeTo(defaultEditorPaddingExtraWide.top, 0.1),
+      );
+      expect(
+        emptyRect.left - editorRect.left,
+        closeTo(defaultEditorPaddingExtraWide.left, 0.1),
+      );
+      expect(
+        editorRect.right - emptyRect.right,
+        closeTo(defaultEditorPaddingExtraWide.right, 0.1),
       );
     });
 
@@ -247,12 +327,24 @@ void main() {
               ),
               DEditorViewer(
                 document: doc,
-                padding: DEditorPadding.symmetric(vertical: 10, horizontal: 18),
+                padding: DEditorPadding.symmetric(vertical: 10, horizontal: 36),
               ),
             ],
           ),
         );
 
+        final editorRect = tester.getRect(find.byType(DEditorView));
+        final viewerRect = tester.getRect(find.byType(DEditorViewer));
+        final editBlockRect = tester.getRect(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_1')),
+        );
+        final viewerBlockRect = tester.getRect(
+          find.byKey(const ValueKey<String>('d-editor-viewer-block-blk_1')),
+        );
+        expect(editBlockRect.left - editorRect.left, closeTo(0.0, 0.1));
+        expect(editorRect.right - editBlockRect.right, closeTo(0.0, 0.1));
+        expect(viewerBlockRect.left - viewerRect.left, closeTo(36.0, 0.1));
+        expect(viewerRect.right - viewerBlockRect.right, closeTo(36.0, 0.1));
         expect(
           tester
               .widget<Padding>(
@@ -267,13 +359,13 @@ void main() {
                 find.byKey(const ValueKey<String>('d-editor-viewer-padding')),
               )
               .padding,
-          equals(const EdgeInsets.symmetric(vertical: 10, horizontal: 18)),
+          equals(const EdgeInsets.only(top: 10, bottom: 10)),
         );
 
         const customResponsive = DEditorPadding.responsive(
-          compact: EdgeInsets.all(8),
-          medium: EdgeInsets.all(16),
-          wide: EdgeInsets.all(32),
+          compact: EdgeInsets.all(28),
+          medium: EdgeInsets.all(36),
+          wide: EdgeInsets.all(48),
           extraWide: EdgeInsets.all(64),
           mediumBreakpoint: 500,
           wideBreakpoint: 800,
@@ -290,13 +382,25 @@ void main() {
           ),
         );
 
+        final customEditorRect = tester.getRect(find.byType(DEditorView));
+        final customBlockRect = tester.getRect(
+          find.byKey(const ValueKey<String>('d-editor-block-blk_1')),
+        );
+        expect(
+          customBlockRect.left - customEditorRect.left,
+          closeTo(64.0, 0.1),
+        );
+        expect(
+          customEditorRect.right - customBlockRect.right,
+          closeTo(64.0, 0.1),
+        );
         expect(
           tester
               .widget<Padding>(
                 find.byKey(const ValueKey<String>('d-editor-padding')),
               )
               .padding,
-          equals(const EdgeInsets.all(64)),
+          equals(const EdgeInsets.only(top: 64, bottom: 64)),
         );
       },
     );

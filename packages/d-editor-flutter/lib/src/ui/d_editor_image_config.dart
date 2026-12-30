@@ -157,12 +157,23 @@ bool isSafeImageSrc(String src) {
       lower.startsWith('data:image/');
 }
 
+const int _kMaxDecodedDataUriCacheEntries = 32;
+final Map<String, Uint8List> _decodedDataUriCache = <String, Uint8List>{};
+
 /// Decodes a base64 `data:image/...;base64,...` URI into raw bytes, or returns
 /// `null` when [src] is not a base64 image data URI or cannot be decoded.
+///
+/// Decoded byte buffers are cached by [src] so repeated widget rebuilds (such
+/// as hover or focus transitions) preserve [Uint8List] identity for
+/// [MemoryImage] cache hits without flickering.
 Uint8List? tryDecodeBase64ImageDataUri(String src) {
   final trimmed = src.trim();
   if (!trimmed.toLowerCase().startsWith('data:image/')) {
     return null;
+  }
+  final cached = _decodedDataUriCache[trimmed];
+  if (cached != null) {
+    return cached;
   }
   final commaIndex = trimmed.indexOf(',');
   if (commaIndex == -1) {
@@ -176,7 +187,12 @@ Uint8List? tryDecodeBase64ImageDataUri(String src) {
     final cleaned = trimmed
         .substring(commaIndex + 1)
         .replaceAll(RegExp(r'\s+'), '');
-    return base64Decode(base64.normalize(cleaned));
+    final decoded = base64Decode(base64.normalize(cleaned));
+    if (_decodedDataUriCache.length >= _kMaxDecodedDataUriCacheEntries) {
+      _decodedDataUriCache.remove(_decodedDataUriCache.keys.first);
+    }
+    _decodedDataUriCache[trimmed] = decoded;
+    return decoded;
   } on FormatException {
     return null;
   }
@@ -189,13 +205,16 @@ Widget buildSafeEditorImage({
   required String alt,
   required Widget Function(BuildContext context) fallbackBuilder,
   Key? imageKey,
+  BoxFit fit = BoxFit.contain,
+  double? width,
 }) {
   final decodedBytes = tryDecodeBase64ImageDataUri(src);
   if (decodedBytes != null) {
     return Image.memory(
       decodedBytes,
       key: imageKey,
-      fit: BoxFit.contain,
+      width: width,
+      fit: fit,
       semanticLabel: alt.isEmpty ? null : alt,
       errorBuilder: (context, _, _) => fallbackBuilder(context),
     );
@@ -203,7 +222,8 @@ Widget buildSafeEditorImage({
   return Image.network(
     src,
     key: imageKey,
-    fit: BoxFit.contain,
+    width: width,
+    fit: fit,
     semanticLabel: alt.isEmpty ? null : alt,
     errorBuilder: (context, _, _) => fallbackBuilder(context),
   );

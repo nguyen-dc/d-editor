@@ -93,7 +93,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('id: doc_image_stack_001'), findsOneWidget);
-      expect(find.text('blocks: 5'), findsOneWidget);
+      expect(find.text('blocks: 6'), findsOneWidget);
       expect(find.byType(DEditorView), findsOneWidget);
 
       // Switch to separate Read-Only viewer mode

@@ -15,35 +15,36 @@ const double defaultEditorPaddingExtraWideBreakpoint = 1300.0;
 /// Default outer padding for compact containers (`< 640px`).
 const EdgeInsets defaultEditorPaddingCompact = EdgeInsets.symmetric(
   vertical: 16,
-  horizontal: 12,
+  horizontal: 32,
 );
 
 /// Default outer padding for medium containers (`640px–959px`).
 const EdgeInsets defaultEditorPaddingMedium = EdgeInsets.symmetric(
   vertical: 24,
-  horizontal: 24,
+  horizontal: 40,
 );
 
 /// Default outer padding for wide containers (`960px–1299px`).
 const EdgeInsets defaultEditorPaddingWide = EdgeInsets.symmetric(
   vertical: 32,
-  horizontal: 48,
+  horizontal: 64,
 );
 
 /// Default outer padding for extra-wide containers (`>= 1300px`).
 const EdgeInsets defaultEditorPaddingExtraWide = EdgeInsets.symmetric(
   vertical: 40,
-  horizontal: 96,
+  horizontal: 112,
 );
 
 /// Outer padding configuration for [DEditorView] and [DEditorViewer].
 ///
 /// By default ([DEditorPadding.defaults]), padding adapts to the widget's
-/// available container width across four balanced tiers:
-/// - Compact (`< 640`): `EdgeInsets.symmetric(vertical: 16, horizontal: 12)`
-/// - Medium (`640..959`): `EdgeInsets.symmetric(vertical: 24, horizontal: 24)`
-/// - Wide (`960..1299`): `EdgeInsets.symmetric(vertical: 32, horizontal: 48)`
-/// - Extra-wide (`>= 1300`): `EdgeInsets.symmetric(vertical: 40, horizontal: 96)`
+/// available container width across four balanced tiers (with enough
+/// horizontal room for the floating 6-dot and delete controls in edit mode):
+/// - Compact (`< 640`): `EdgeInsets.symmetric(vertical: 16, horizontal: 32)`
+/// - Medium (`640..959`): `EdgeInsets.symmetric(vertical: 24, horizontal: 40)`
+/// - Wide (`960..1299`): `EdgeInsets.symmetric(vertical: 32, horizontal: 64)`
+/// - Extra-wide (`>= 1300`): `EdgeInsets.symmetric(vertical: 40, horizontal: 112)`
 @immutable
 final class DEditorPadding {
   /// Creates a container-width responsive padding configuration.

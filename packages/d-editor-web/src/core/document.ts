@@ -37,11 +37,15 @@ export interface TextBlock {
   readonly marks?: readonly TextMark[];
 }
 
+export const IMAGE_WIDTHS = ['default', 'full'] as const;
+export type ImageBlockWidth = (typeof IMAGE_WIDTHS)[number];
+
 export interface ImageBlock {
   readonly id: string;
   readonly type: 'image';
   readonly src: string;
   readonly alt: string;
+  readonly width?: ImageBlockWidth;
   readonly caption?: string;
   readonly captionMarks?: readonly TextMark[];
 }
@@ -49,6 +53,7 @@ export interface ImageBlock {
 export interface UpdateImageBlockPatch {
   readonly src?: string;
   readonly alt?: string;
+  readonly width?: ImageBlockWidth;
   readonly caption?: string;
   readonly captionMarks?: readonly TextMark[] | undefined;
 }
@@ -119,10 +124,12 @@ const IMAGE_ALLOWED_KEYS = new Set([
   'type',
   'src',
   'alt',
+  'width',
   'caption',
   'captionMarks',
 ]);
 const VALID_HEADING_LEVELS = new Set<number>(HEADING_LEVELS);
+const VALID_IMAGE_WIDTHS = new Set<string>(IMAGE_WIDTHS);
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -163,6 +170,15 @@ function assertHeadingLevel(value: unknown, fieldPath: string): HeadingLevel {
     throw new DocumentValidationError(`"${fieldPath}" must be integer 1, 2, or 3.`);
   }
   return value as HeadingLevel;
+}
+
+function assertImageWidth(value: unknown, fieldPath: string): ImageBlockWidth {
+  if (typeof value !== 'string' || !VALID_IMAGE_WIDTHS.has(value)) {
+    throw new DocumentValidationError(
+      `"${fieldPath}" must be "default" or "full".`,
+    );
+  }
+  return value as ImageBlockWidth;
 }
 
 function assertIndexInRange(index: number, min: number, max: number, label: string): void {
@@ -245,10 +261,13 @@ export function createImageBlock(
   alt = '',
   caption?: string,
   captionMarks?: readonly TextMark[],
+  width?: ImageBlockWidth,
 ): ImageBlock {
   const validId = assertNonEmptyString(id, 'block.id');
   const validSrc = assertString(src, 'block.src');
   const validAlt = assertString(alt, 'block.alt');
+  const validWidth =
+    width === undefined ? undefined : assertImageWidth(width, 'block.width');
   const validCaption =
     caption === undefined ? undefined : assertString(caption, 'block.caption');
   const effectiveCaption = validCaption ?? '';
@@ -260,31 +279,20 @@ export function createImageBlock(
           effectiveCaption.length,
           'block.captionMarks',
         );
-  if (effectiveCaption.length > 0) {
-    if (validCaptionMarks !== undefined && validCaptionMarks.length > 0) {
-      return Object.freeze({
-        id: validId,
-        type: 'image',
-        src: validSrc,
-        alt: validAlt,
-        caption: effectiveCaption,
-        captionMarks: validCaptionMarks,
-      });
-    }
-    return Object.freeze({
-      id: validId,
-      type: 'image',
-      src: validSrc,
-      alt: validAlt,
-      caption: effectiveCaption,
-    });
-  }
-  return Object.freeze({
+  const block: ImageBlock = {
     id: validId,
     type: 'image',
     src: validSrc,
     alt: validAlt,
-  });
+    ...(validWidth === 'full' ? { width: 'full' as const } : {}),
+    ...(effectiveCaption.length > 0 ? { caption: effectiveCaption } : {}),
+    ...(effectiveCaption.length > 0 &&
+    validCaptionMarks !== undefined &&
+    validCaptionMarks.length > 0
+      ? { captionMarks: validCaptionMarks }
+      : {}),
+  };
+  return Object.freeze(block);
 }
 
 export function createBlockFromVariant(
@@ -355,6 +363,10 @@ export function parseBlock(value: unknown, index: number): EditorBlock {
       assertAllowedKeys(value, IMAGE_ALLOWED_KEYS, context);
       const src = assertString(value['src'], `${context}.src`);
       const alt = assertString(value['alt'], `${context}.alt`);
+      const hasWidth = Object.prototype.hasOwnProperty.call(value, 'width');
+      const width = hasWidth
+        ? assertImageWidth(value['width'], `${context}.width`)
+        : undefined;
       const hasCaption = Object.prototype.hasOwnProperty.call(value, 'caption');
       const caption = hasCaption
         ? assertString(value['caption'], `${context}.caption`)
@@ -371,26 +383,19 @@ export function parseBlock(value: unknown, index: number): EditorBlock {
             `${context}.captionMarks`,
           )
         : undefined;
-      if (effectiveCaption.length > 0) {
-        if (captionMarks !== undefined && captionMarks.length > 0) {
-          return Object.freeze({
-            id,
-            type: 'image',
-            src,
-            alt,
-            caption: effectiveCaption,
-            captionMarks,
-          });
-        }
-        return Object.freeze({
-          id,
-          type: 'image',
-          src,
-          alt,
-          caption: effectiveCaption,
-        });
-      }
-      return Object.freeze({ id, type: 'image', src, alt });
+      return Object.freeze({
+        id,
+        type: 'image',
+        src,
+        alt,
+        ...(width === 'full' ? { width: 'full' as const } : {}),
+        ...(effectiveCaption.length > 0 ? { caption: effectiveCaption } : {}),
+        ...(effectiveCaption.length > 0 &&
+        captionMarks !== undefined &&
+        captionMarks.length > 0
+          ? { captionMarks }
+          : {}),
+      });
     }
     default:
       throw new DocumentValidationError(
@@ -435,6 +440,7 @@ export function cloneBlockWithId(block: EditorBlock, nextId: string): EditorBloc
         block.alt,
         block.caption,
         block.captionMarks,
+        block.width,
       );
   }
 }
@@ -1101,6 +1107,10 @@ export function updateImageBlock(
     patch.src === undefined ? existing.src : assertString(patch.src, 'src');
   const nextAlt =
     patch.alt === undefined ? existing.alt : assertString(patch.alt, 'alt');
+  const nextWidth =
+    patch.width === undefined
+      ? existing.width
+      : assertImageWidth(patch.width, 'width');
   const nextCaption =
     patch.caption === undefined
       ? existing.caption
@@ -1124,6 +1134,7 @@ export function updateImageBlock(
       nextAlt,
       nextCaption,
       nextCaptionMarks,
+      nextWidth,
     ),
   );
 }
@@ -1158,6 +1169,7 @@ export function applyImageCaptionEdit(
       existing.alt,
       edited.text,
       edited.marks,
+      existing.width,
     ),
   );
 }
@@ -1194,6 +1206,7 @@ export function toggleImageCaptionStyle(
       existing.alt,
       existing.caption,
       nextMarks,
+      existing.width,
     ),
   );
 }
@@ -1232,6 +1245,7 @@ export function setImageCaptionStyle(
       existing.alt,
       existing.caption,
       nextMarks,
+      existing.width,
     ),
   );
 }
@@ -1504,34 +1518,27 @@ export function toCanonicalBlockObject(block: EditorBlock): EditorBlock {
             text: block.text,
           };
     case 'image':
-      if (block.caption !== undefined && block.caption.length > 0) {
-        if (block.captionMarks !== undefined && block.captionMarks.length > 0) {
-          return {
-            id: block.id,
-            type: 'image',
-            src: block.src,
-            alt: block.alt,
-            caption: block.caption,
-            captionMarks: block.captionMarks.map((mark) => ({
-              start: mark.start,
-              end: mark.end,
-              styles: [...mark.styles],
-            })),
-          };
-        }
-        return {
-          id: block.id,
-          type: 'image',
-          src: block.src,
-          alt: block.alt,
-          caption: block.caption,
-        };
-      }
       return {
         id: block.id,
         type: 'image',
         src: block.src,
         alt: block.alt,
+        ...(block.width === 'full' ? { width: 'full' as const } : {}),
+        ...(block.caption !== undefined && block.caption.length > 0
+          ? { caption: block.caption }
+          : {}),
+        ...(block.caption !== undefined &&
+        block.caption.length > 0 &&
+        block.captionMarks !== undefined &&
+        block.captionMarks.length > 0
+          ? {
+              captionMarks: block.captionMarks.map((mark) => ({
+                start: mark.start,
+                end: mark.end,
+                styles: [...mark.styles],
+              })),
+            }
+          : {}),
       };
   }
 }

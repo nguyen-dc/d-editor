@@ -127,13 +127,13 @@ function resolveViewerPadding(
     case 'none':
       return 0;
     case 'fixed':
-      return { block: 20, inline: 28 };
+      return { block: 20, inline: 36 };
     case 'custom-responsive':
       return {
-        compact: { block: 12, inline: 8 },
-        medium: { block: 20, inline: 24 },
+        compact: { block: 12, inline: 28 },
+        medium: { block: 20, inline: 36 },
         wide: { block: 32, inline: 56 },
-        extraWide: { block: 48, inline: 112 },
+        extraWide: { block: 48, inline: 120 },
       };
   }
 }
@@ -183,9 +183,9 @@ function DEditorViewerShowcase(args: DEditorViewerStoryArgs): ReactElement {
     args.paddingPreset === 'none'
       ? '\n      padding={0}'
       : args.paddingPreset === 'fixed'
-        ? '\n      padding={{ block: 20, inline: 28 }}'
+        ? '\n      padding={{ block: 20, inline: 36 }}'
         : args.paddingPreset === 'custom-responsive'
-          ? '\n      padding={{ compact: { block: 12, inline: 8 }, medium: { block: 20, inline: 24 }, wide: { block: 32, inline: 56 }, extraWide: { block: 48, inline: 112 } }}'
+          ? '\n      padding={{ compact: { block: 12, inline: 28 }, medium: { block: 20, inline: 36 }, wide: { block: 32, inline: 56 }, extraWide: { block: 48, inline: 120 } }}'
           : '';
 
   const codeSnippet = `import { deserializeDocument } from '@nguyendc/d-editor/core';

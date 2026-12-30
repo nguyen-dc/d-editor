@@ -16,10 +16,10 @@ enum SandboxMode { edit, readOnly }
 enum SandboxPaddingPreset { responsive, custom, zero }
 
 const DEditorPadding _customSandboxPadding = DEditorPadding.responsive(
-  compact: EdgeInsets.symmetric(vertical: 12, horizontal: 8),
-  medium: EdgeInsets.symmetric(vertical: 20, horizontal: 24),
+  compact: EdgeInsets.symmetric(vertical: 12, horizontal: 28),
+  medium: EdgeInsets.symmetric(vertical: 20, horizontal: 36),
   wide: EdgeInsets.symmetric(vertical: 32, horizontal: 56),
-  extraWide: EdgeInsets.symmetric(vertical: 48, horizontal: 112),
+  extraWide: EdgeInsets.symmetric(vertical: 48, horizontal: 120),
 );
 
 /// Interactive Widgetbook sandbox shell displaying [DEditorView] (edit mode)

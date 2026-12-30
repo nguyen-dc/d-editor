@@ -14,10 +14,10 @@ describe('editorPadding (Web responsive padding)', () => {
       extraWide: 1300,
     });
     expect(DEFAULT_EDITOR_PADDING).toEqual({
-      compact: { block: 16, inline: 12 },
-      medium: { block: 24, inline: 24 },
-      wide: { block: 32, inline: 48 },
-      extraWide: { block: 40, inline: 96 },
+      compact: { block: 16, inline: 32 },
+      medium: { block: 24, inline: 40 },
+      wide: { block: 32, inline: 64 },
+      extraWide: { block: 40, inline: 112 },
     });
 
     expect(EDITOR_PADDING_BASE_STYLES).toContain('container-type: inline-size;');

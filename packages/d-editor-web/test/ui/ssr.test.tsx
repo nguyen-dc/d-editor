@@ -66,6 +66,11 @@ describe('DEditor (edit mode) SSR safety', () => {
     expect(html).toContain('padding-block-start:19px;padding-block-end:4px');
     expect(html).toContain('padding-block-start:4px;padding-block-end:4px');
     expect(html).toContain('data-d-editor-block-row="blk_001"');
+    expect(html).toContain('data-d-editor-gutter-left="blk_001"');
+    expect(html).toContain('data-d-editor-gutter-right="blk_001"');
+    expect(html).toContain('inset-inline-start: -26px');
+    expect(html).toContain('inset-inline-end: -26px');
+    expect(html).not.toContain('grid-template-columns:auto minmax(0, 1fr) auto');
     expect(html).toContain('data-d-editor-insert-slot="0"');
     expect(html).toContain('data-d-editor-insert-slot="2"');
     expect(html).toContain('data-d-editor-insert-slot="4"');
@@ -560,6 +565,8 @@ describe('DEditorViewer (read-only mode) SSR safety', () => {
     const editHtml = renderToString(<DEditor document={doc} onChange={() => {}} />);
     expect(editHtml).toContain('data-placeholder="Press / or plain text"');
     expect(editHtml).toContain('placeholder="Heading 1…"');
+    expect(editHtml).toContain('[data-d-editor] input::placeholder,');
+    expect(editHtml).toContain('[data-d-editor] textarea::placeholder {');
     expect(editHtml).not.toContain('data-d-editor-slash-menu=');
     expect(editHtml).not.toContain('role="combobox"');
 
@@ -660,5 +667,48 @@ describe('DEditorViewer (read-only mode) SSR safety', () => {
     );
     expect(customViewerHtml).not.toContain('<button');
     expect(customViewerHtml).not.toContain('<input');
+  });
+
+  it('renders full-width images cleanly in SSR for both DEditor and DEditorViewer with top-right toggle only in edit mode', () => {
+    let doc = createEmptyDocument('doc_ssr_img_full');
+    doc = insertBlock(
+      doc,
+      createImageBlock(
+        'blk_img_default',
+        'https://cdn.example.com/normal.jpg',
+        'Normal photo',
+      ),
+    );
+    doc = insertBlock(
+      doc,
+      createImageBlock(
+        'blk_img_full',
+        'https://cdn.example.com/wide.jpg',
+        'Wide panorama',
+        'Edge-to-edge view',
+        undefined,
+        'full',
+      ),
+    );
+    doc = insertBlock(doc, createImageBlock('blk_img_empty', '', ''));
+
+    const editHtml = renderToString(<DEditor document={doc} onChange={() => {}} />);
+    expect(editHtml).toContain('data-d-editor-image-frame="blk_img_default"');
+    expect(editHtml).toContain('data-d-editor-image-frame="blk_img_full"');
+    expect(editHtml).toContain('data-image-width="full"');
+    expect(editHtml).toContain('data-d-editor-image-width-toggle="blk_img_default"');
+    expect(editHtml).toContain('data-d-editor-image-width-toggle="blk_img_full"');
+    expect(editHtml).toContain('aria-label="Expand image to full width"');
+    expect(editHtml).toContain('aria-label="Reset image width"');
+    expect(editHtml).toContain('border-radius:0');
+    // Empty placeholder does not render the width toggle button
+    expect(editHtml).not.toContain('data-d-editor-image-width-toggle="blk_img_empty"');
+
+    const viewerHtml = renderToString(<DEditorViewer document={doc} />);
+    expect(viewerHtml).toContain('data-d-editor-image-frame="blk_img_full"');
+    expect(viewerHtml).toContain('data-image-width="full"');
+    expect(viewerHtml).toContain('border-radius:0');
+    expect(viewerHtml).not.toContain('data-d-editor-image-width-toggle');
+    expect(viewerHtml).not.toContain('<button');
   });
 });

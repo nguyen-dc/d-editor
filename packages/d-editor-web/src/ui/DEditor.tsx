@@ -156,10 +156,10 @@ export interface DEditorProps {
   /**
    * Optional outer padding configuration for the editor canvas.
    * Defaults to container-width responsive tiers:
-   * - `< 640px`: `16px` vertical × `12px` horizontal
-   * - `640px–959px`: `24px` vertical × `24px` horizontal
-   * - `960px–1299px`: `32px` vertical × `48px` horizontal
-   * - `>= 1300px`: `40px` vertical × `96px` horizontal
+   * - `< 640px`: `16px` vertical × `32px` horizontal
+   * - `640px–959px`: `24px` vertical × `40px` horizontal
+   * - `960px–1299px`: `32px` vertical × `64px` horizontal
+   * - `>= 1300px`: `40px` vertical × `112px` horizontal
    *
    * Pass `0` to disable built-in padding, a fixed/per-side value, or custom
    * responsive tiers/breakpoints.
@@ -242,6 +242,26 @@ const INSERT_SLOT_STYLES = `
   outline-offset: 2px;
 }
 
+[data-d-editor] [data-d-editor-gutter-left],
+[data-d-editor] [data-d-editor-gutter-right] {
+  position: absolute;
+  inset-block: 0;
+  inline-size: 26px;
+  display: flex;
+  align-items: flex-start;
+  z-index: 5;
+}
+
+[data-d-editor] [data-d-editor-gutter-left] {
+  inset-inline-start: -26px;
+  justify-content: flex-start;
+}
+
+[data-d-editor] [data-d-editor-gutter-right] {
+  inset-inline-end: -26px;
+  justify-content: flex-end;
+}
+
 [data-d-editor] [data-d-editor-drag-handle],
 [data-d-editor] [data-d-editor-remove] {
   display: inline-flex;
@@ -277,9 +297,72 @@ const INSERT_SLOT_STYLES = `
 
 @media (prefers-reduced-motion: no-preference) {
   [data-d-editor] [data-d-editor-drag-handle],
-  [data-d-editor] [data-d-editor-remove] {
+  [data-d-editor] [data-d-editor-remove],
+  [data-d-editor] [data-d-editor-image-width-toggle] {
     transition: opacity 150ms ease-out, background-color 150ms ease-out, color 150ms ease-out;
   }
+}
+
+[data-d-editor] [data-d-editor-image-width-toggle] {
+  position: absolute;
+  inset-block-start: 8px;
+  inset-inline-end: 8px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 28px;
+  block-size: 28px;
+  padding: 0;
+  margin: 0;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 6px;
+  background-color: rgba(15, 23, 42, 0.72);
+  color: #ffffff;
+  backdrop-filter: blur(4px);
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+}
+
+[data-d-editor] [data-d-editor-image-frame][data-image-width="full"] [data-d-editor-image-width-toggle] {
+  inset-inline-end: calc(var(--_d-pad-inline-end, 0px) + 8px);
+}
+
+[data-d-editor] [data-d-editor-block-wrapper]:hover [data-d-editor-image-width-toggle]:not(:disabled),
+[data-d-editor] [data-d-editor-block-wrapper][data-d-editor-block-focused="true"] [data-d-editor-image-width-toggle]:not(:disabled),
+[data-d-editor] [data-d-editor-block-wrapper][data-d-editor-block-menu-open="true"] [data-d-editor-image-width-toggle]:not(:disabled),
+[data-d-editor] [data-d-editor-image-width-toggle]:not(:disabled):focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+[data-d-editor] [data-d-editor-image-width-toggle]:not(:disabled):is(:hover, :focus-visible) {
+  background-color: rgba(15, 23, 42, 0.9);
+}
+
+[data-d-editor] [data-d-editor-image-width-toggle]:focus-visible {
+  outline: 2px solid var(--drop-marker-color, #2563eb);
+  outline-offset: 2px;
+}
+
+[data-d-editor] [data-d-editor-image-width-toggle]:disabled {
+  cursor: not-allowed;
+  opacity: 0;
+  pointer-events: none;
+}
+
+[data-d-editor] [data-d-editor-block-wrapper][data-image-width="full"] [data-d-editor-drag-handle]:not(:disabled),
+[data-d-editor] [data-d-editor-block-wrapper][data-image-width="full"] [data-d-editor-remove]:not(:disabled) {
+  background-color: rgba(255, 255, 255, 0.88);
+  color: #0f172a;
+  box-shadow: 0 1px 4px rgb(15 23 42 / 0.18);
+  backdrop-filter: blur(4px);
+}
+
+[data-d-editor] [data-d-editor-block-wrapper][data-image-width="full"] [data-d-editor-drag-handle]:not(:disabled):is(:hover, :focus-visible),
+[data-d-editor] [data-d-editor-block-wrapper][data-image-width="full"] [data-d-editor-remove]:not(:disabled):is(:hover, :focus-visible) {
+  background-color: #ffffff;
 }
 
 [data-d-editor] [data-d-editor-block-wrapper]:hover [data-d-editor-drag-handle]:not(:disabled),
@@ -334,7 +417,8 @@ const INSERT_SLOT_STYLES = `
 }
 
 [data-d-editor][data-d-editor-dragging="true"] [data-d-editor-insert-compact="true"],
-[data-d-editor][data-d-editor-dragging="true"] [data-d-editor-remove] {
+[data-d-editor][data-d-editor-dragging="true"] [data-d-editor-remove],
+[data-d-editor][data-d-editor-dragging="true"] [data-d-editor-image-width-toggle] {
   opacity: 0;
   pointer-events: none;
 }
@@ -415,6 +499,12 @@ const INSERT_SLOT_STYLES = `
   content: attr(data-placeholder);
   color: #94a3b8;
   pointer-events: none;
+}
+
+[data-d-editor] input::placeholder,
+[data-d-editor] textarea::placeholder {
+  color: #94a3b8;
+  opacity: 1;
 }
 `;
 
@@ -737,6 +827,44 @@ function InsertSlot({
         />
       </div>
     </div>
+  );
+}
+
+function ImageWidthToggleIcon({
+  isFullWidth,
+}: {
+  readonly isFullWidth: boolean;
+}): ReactElement {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+      style={{ display: 'block', pointerEvents: 'none' }}
+    >
+      {isFullWidth ? (
+        <>
+          <path d="M6.5 2.5v4h-4" />
+          <path d="M2 2l4.5 4.5" />
+          <path d="M9.5 13.5v-4h4" />
+          <path d="M14 14l-4.5-4.5" />
+        </>
+      ) : (
+        <>
+          <path d="M10 2h4v4" />
+          <path d="M14 2l-4.5 4.5" />
+          <path d="M6 14H2v-4" />
+          <path d="M2 14l4.5-4.5" />
+        </>
+      )}
+    </svg>
   );
 }
 
@@ -3691,6 +3819,8 @@ function EditableImageBlockItem({
     onPasteAfterBlock(block.id, event);
   };
 
+  const isFullWidth = block.width === 'full';
+
   return (
     <div
       ref={containerRef}
@@ -3700,6 +3830,7 @@ function EditableImageBlockItem({
       data-d-editor-block=""
       data-block-id={block.id}
       data-block-type="image"
+      data-image-width={isFullWidth ? 'full' : 'default'}
       data-block-focused={isFocused ? 'true' : 'false'}
       onFocus={() => onFocusBlock(block.id)}
       onBlur={handleBlur}
@@ -3709,7 +3840,7 @@ function EditableImageBlockItem({
       onPaste={handleImageBlockPaste}
       style={{
         position: 'relative',
-        ...(isFocused ? FOCUSED_BLOCK_STYLE : {}),
+        ...(isFocused && !isFullWidth ? FOCUSED_BLOCK_STYLE : {}),
       }}
     >
       <input
@@ -3758,10 +3889,18 @@ function EditableImageBlockItem({
       <figure style={{ margin: 0 }}>
         {displaySrc !== null && !imageLoadFailed ? (
           <div
+            data-d-editor-image-frame={block.id}
+            data-image-width={isFullWidth ? 'full' : 'default'}
             style={{
               position: 'relative',
-              borderRadius: '8px',
+              ...(isFullWidth
+                ? {}
+                : { width: 'fit-content', maxWidth: '100%' }),
+              borderRadius: isFullWidth ? 0 : '8px',
               overflow: 'hidden',
+              ...(isFocused && isFullWidth
+                ? { outline: '2px solid #94a3b8', outlineOffset: '-2px' }
+                : {}),
             }}
           >
             <img
@@ -3771,12 +3910,40 @@ function EditableImageBlockItem({
               onError={handleImageElementError}
               style={{
                 display: 'block',
+                width: isFullWidth ? '100%' : undefined,
                 maxWidth: '100%',
                 height: 'auto',
-                borderRadius: '8px',
+                borderRadius: isFullWidth ? 0 : '8px',
                 opacity: isUploading ? 0.6 : 1,
               }}
             />
+
+            <button
+              type="button"
+              disabled={disabled}
+              aria-label={
+                isFullWidth
+                  ? 'Reset image width'
+                  : 'Expand image to full width'
+              }
+              aria-pressed={isFullWidth}
+              title={
+                isFullWidth
+                  ? 'Reset image width'
+                  : 'Expand image to full width'
+              }
+              data-d-editor-image-width-toggle={block.id}
+              onClick={(event) => {
+                event.stopPropagation();
+                if (!disabled) {
+                  onImageChange(block.id, {
+                    width: isFullWidth ? 'default' : 'full',
+                  });
+                }
+              }}
+            >
+              <ImageWidthToggleIcon isFullWidth={isFullWidth} />
+            </button>
 
             {uploadState.status === 'uploading' ? (
               <div
@@ -6806,6 +6973,9 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
                 }
               }}
               data-d-editor-block-wrapper={block.id}
+              data-image-width={
+                isImageBlock(block) ? (block.width ?? 'default') : undefined
+              }
               data-d-editor-block-focused={isFocusedThis ? 'true' : undefined}
               data-d-editor-block-menu-open={isMenuOpenThis ? 'true' : undefined}
               data-d-editor-block-dragging={isDraggingThis ? 'true' : undefined}
@@ -6830,36 +7000,35 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
               <div
                 data-d-editor-block-row={block.id}
                 style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'auto minmax(0, 1fr) auto',
-                  columnGap: '4px',
-                  alignItems: 'start',
+                  position: 'relative',
                 }}
               >
-                <DragHandleButton
-                  blockId={block.id}
-                  label={blockLabel}
-                  topOffsetPx={getDragHandleTopOffsetPx(block)}
-                  disabled={disabled}
-                  isMenuOpen={isMenuOpenThis}
-                  menuId={menuId}
-                  isKeyboardGrabbed={isKeyboardGrabbed}
-                  buttonRef={(node) => {
-                    if (node) {
-                      dragHandleRefs.current.set(block.id, node);
-                    } else {
-                      dragHandleRefs.current.delete(block.id);
+                <div data-d-editor-gutter-left={block.id}>
+                  <DragHandleButton
+                    blockId={block.id}
+                    label={blockLabel}
+                    topOffsetPx={getDragHandleTopOffsetPx(block)}
+                    disabled={disabled}
+                    isMenuOpen={isMenuOpenThis}
+                    menuId={menuId}
+                    isKeyboardGrabbed={isKeyboardGrabbed}
+                    buttonRef={(node) => {
+                      if (node) {
+                        dragHandleRefs.current.set(block.id, node);
+                      } else {
+                        dragHandleRefs.current.delete(block.id);
+                      }
+                    }}
+                    onPointerDown={(event) =>
+                      handleDragHandlePointerDown(event, block, index)
                     }
-                  }}
-                  onPointerDown={(event) =>
-                    handleDragHandlePointerDown(event, block, index)
-                  }
-                  onClick={() => handleDragHandleClick(block)}
-                  onKeyDown={(event) =>
-                    handleDragHandleKeyDown(event, block, index)
-                  }
-                  onBlur={() => handleDragHandleBlur(block.id)}
-                />
+                    onClick={() => handleDragHandleClick(block)}
+                    onKeyDown={(event) =>
+                      handleDragHandleKeyDown(event, block, index)
+                    }
+                    onBlur={() => handleDragHandleBlur(block.id)}
+                  />
+                </div>
 
                 <div style={{ minWidth: 0 }}>
                   {isImageBlock(block) ? (
@@ -6972,13 +7141,15 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
                   )}
                 </div>
 
-                <DeleteBlockButton
-                  blockId={block.id}
-                  label={blockLabel}
-                  topOffsetPx={getDragHandleTopOffsetPx(block)}
-                  disabled={disabled}
-                  onRemove={handleRemove}
-                />
+                <div data-d-editor-gutter-right={block.id}>
+                  <DeleteBlockButton
+                    blockId={block.id}
+                    label={blockLabel}
+                    topOffsetPx={getDragHandleTopOffsetPx(block)}
+                    disabled={disabled}
+                    onRemove={handleRemove}
+                  />
+                </div>
               </div>
 
               <InsertSlot

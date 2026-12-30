@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   DOCUMENT_SCHEMA_VERSION,
   DocumentValidationError,
+  applyImageCaptionEdit,
+  areDocumentsEqual,
   convertTextBlock,
   createBlockFromVariant,
   createEmptyDocument,
@@ -23,6 +25,7 @@ import {
   removeBlock,
   serializeDocument,
   splitTextBlock,
+  toggleImageCaptionStyle,
   updateImageBlock,
   updateTextBlockContent,
 } from '../../src/core/index.js';
@@ -511,5 +514,89 @@ describe('d-editor-web core document serialization and stack operations', () => 
     expect(() => mergeTextBlockWithPrevious(imgDoc, 'blk_img')).toThrow(
       DocumentValidationError,
     );
+  });
+
+  it('supports optional image width ("default" | "full"), omits "default" in canonical JSON, and preserves width across edits & duplication', () => {
+    const defaultImg = createImageBlock(
+      'blk_img_1',
+      'https://cdn.example.com/a.jpg',
+      'Default',
+      undefined,
+      undefined,
+      'default',
+    );
+    expect(defaultImg).toEqual({
+      id: 'blk_img_1',
+      type: 'image',
+      src: 'https://cdn.example.com/a.jpg',
+      alt: 'Default',
+    });
+
+    const fullImg = createImageBlock(
+      'blk_img_2',
+      'https://cdn.example.com/b.jpg',
+      'Wide',
+      'Panorama',
+      undefined,
+      'full',
+    );
+    expect(fullImg.width).toBe('full');
+
+    let doc = insertBlock(createEmptyDocument('doc_img_width'), defaultImg);
+    doc = insertBlock(doc, fullImg);
+    const json = serializeDocument(doc);
+    expect(json).not.toContain('"width":"default"');
+    expect(json).toContain(
+      '"src":"https://cdn.example.com/b.jpg","alt":"Wide","width":"full","caption":"Panorama"',
+    );
+    expect(deserializeDocument(json)).toEqual(doc);
+
+    // Updating alt, caption, or duplicating preserves width: "full"
+    const editedAlt = updateImageBlock(doc, 'blk_img_2', { alt: 'Updated' });
+    expect(editedAlt.blocks[1]).toMatchObject({ width: 'full', alt: 'Updated' });
+
+    const editedCaption = applyImageCaptionEdit(
+      editedAlt,
+      'blk_img_2',
+      'New caption',
+    );
+    expect(editedCaption.blocks[1]).toMatchObject({
+      width: 'full',
+      caption: 'New caption',
+    });
+
+    const styledCaption = toggleImageCaptionStyle(
+      editedCaption,
+      'blk_img_2',
+      'bold',
+      0,
+      3,
+    );
+    expect(styledCaption.blocks[1]).toMatchObject({ width: 'full' });
+
+    const dup = duplicateBlock(styledCaption, 'blk_img_2');
+    expect(dup.document.blocks[2]).toMatchObject({ width: 'full' });
+
+    // Toggling back to "default" omits width in canonical JSON
+    const resetDoc = updateImageBlock(doc, 'blk_img_2', { width: 'default' });
+    expect(serializeDocument(resetDoc)).not.toContain('"width"');
+    expect(areDocumentsEqual(doc, resetDoc)).toBe(false);
+
+    // Invalid width values are rejected
+    expect(() =>
+      parseDocument({
+        schemaVersion: 1,
+        id: 'doc_bad_width',
+        blocks: [
+          {
+            id: 'blk_1',
+            type: 'image',
+            src: 'https://cdn.example.com/a.jpg',
+            alt: 'Bad',
+            width: 'wide',
+          },
+        ],
+      }),
+    ).toThrow(DocumentValidationError);
   });
 });

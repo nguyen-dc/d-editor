@@ -2106,6 +2106,9 @@ void main() {
             onDocChanged: (next) => latestDoc = next,
           ),
         );
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
         await tester.pumpAndSettle();
 
         // 1. Opening Heading's floating menu via 6-dot button shows menu WITHOUT B/I/U/S buttons
@@ -2365,6 +2368,9 @@ void main() {
             historyController: historyController,
             onDocChanged: (next) => latestDoc = next,
           ),
+        );
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
         );
         await tester.pumpAndSettle();
 
@@ -3647,6 +3653,149 @@ void main() {
         await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
         await tester.pumpAndSettle();
         expect(latestDoc.blocks, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'top-right image width button shows on hover/focus, toggles full-bleed width with zero border radius and non-overlapping controls, and supports Undo/Redo',
+      (tester) async {
+        const sample120x60PngDataUri =
+            'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAHgAAAA8CAIAAAAiz+n/AAAAhklEQVR4nO3QQQkAIADAQHvZztC+baEwDxZg3Jhr60Lj+cEngQbdCjToVqBBtwINuhVo0K1Ag24FGnQr0KBbgQbdCjToVqBBtwINuhVo0K1Ag24FGnQr0KBbgQbdCjToVqBBtwINuhVo0K1Ag24FGnQr0KBbgQbdCjToVqBBtwINuhVo0K0OrqfNIotgRa0AAAAASUVORK5CYII=';
+        final historyController = DEditorHistoryController();
+        addTearDown(historyController.dispose);
+
+        var latestDoc = insertBlock(
+          createEmptyDocument('doc_img_wide'),
+          createImageBlock(
+            'blk_img',
+            src: sample120x60PngDataUri,
+            alt: 'Alpine ridge',
+            caption: 'Morning light',
+          ),
+        );
+        latestDoc = insertBlock(latestDoc, createImageBlock('blk_empty_img'));
+
+        await tester.pumpWidget(
+          _EditorTestHost(
+            initialDocument: latestDoc,
+            historyController: historyController,
+            onDocChanged: (next) => latestDoc = next,
+          ),
+        );
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pumpAndSettle();
+
+        final toggleFinder = find.byKey(
+          const ValueKey<String>('d-editor-image-width-toggle-blk_img'),
+        );
+        final toggleOpacityFinder = find.byKey(
+          const ValueKey<String>('d-editor-image-width-toggle-opacity-blk_img'),
+        );
+        final frameFinder = find.byKey(
+          const ValueKey<String>('d-editor-image-frame-blk_img'),
+        );
+        final deleteFinder = find.byKey(
+          const ValueKey<String>('d-editor-remove-blk_img'),
+        );
+
+        // Empty placeholder never renders the width toggle button
+        expect(
+          find.byKey(
+            const ValueKey<String>('d-editor-image-width-toggle-blk_empty_img'),
+          ),
+          findsNothing,
+        );
+
+        // Hidden at rest (not hovered or focused)
+        expect(
+          tester.widget<AnimatedOpacity>(toggleOpacityFinder).opacity,
+          equals(0.0),
+        );
+        expect(
+          tester.widget<ClipRRect>(frameFinder).borderRadius,
+          equals(BorderRadius.circular(8)),
+        );
+
+        // Hover reveals the top-right toggle button
+        final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+        await mouse.addPointer(location: Offset.zero);
+        addTearDown(mouse.removePointer);
+        await tester.pump();
+        await mouse.moveTo(tester.getCenter(frameFinder));
+        await tester.pumpAndSettle();
+
+        expect(
+          tester.widget<AnimatedOpacity>(toggleOpacityFinder).opacity,
+          equals(1.0),
+        );
+
+        // Tap to expand to full editor width
+        await tester.tap(toggleFinder);
+        await tester.pumpAndSettle();
+
+        expect(
+          (latestDoc.blocks.first as ImageBlock).width,
+          equals(ImageBlockWidth.full),
+        );
+        expect(
+          tester.widget<ClipRRect>(frameFinder).borderRadius,
+          equals(BorderRadius.zero),
+        );
+
+        final editorRect = tester.getRect(find.byType(DEditorView));
+        final wideFrameRect = tester.getRect(frameFinder);
+        expect(wideFrameRect.left, closeTo(editorRect.left, 0.1));
+        expect(wideFrameRect.right, closeTo(editorRect.right, 0.1));
+
+        // Collapse button stays strictly to the left of Delete (no overlap)
+        final collapseRect = tester.getRect(toggleFinder);
+        final deleteRect = tester.getRect(deleteFinder);
+        expect(collapseRect.right, lessThan(deleteRect.left));
+
+        // Read-only DEditorViewer reflects full-width with zero border radius & zero toggle buttons
+        final viewerFrameFinder = find.byKey(
+          const ValueKey<String>('d-editor-viewer-image-frame-blk_img'),
+        );
+        final viewerRect = tester.getRect(find.byType(DEditorViewer));
+        final viewerFrameRect = tester.getRect(viewerFrameFinder);
+        expect(
+          tester.widget<ClipRRect>(viewerFrameFinder).borderRadius,
+          equals(BorderRadius.zero),
+        );
+        expect(viewerFrameRect.left, closeTo(viewerRect.left, 0.1));
+        expect(viewerFrameRect.right, closeTo(viewerRect.right, 0.1));
+
+        // Undo restores default width atomically; Redo re-expands
+        expect(historyController.undo(), isTrue);
+        await tester.pumpAndSettle();
+        expect(
+          (latestDoc.blocks.first as ImageBlock).width,
+          equals(ImageBlockWidth.standard),
+        );
+        expect(
+          tester.widget<ClipRRect>(frameFinder).borderRadius,
+          equals(BorderRadius.circular(8)),
+        );
+
+        expect(historyController.redo(), isTrue);
+        await tester.pumpAndSettle();
+        expect(
+          (latestDoc.blocks.first as ImageBlock).width,
+          equals(ImageBlockWidth.full),
+        );
+
+        // Moving pointer away while unfocused hides the button again
+        await mouse.moveTo(const Offset(5, 5));
+        await tester.tap(
+          find.byKey(const ValueKey<String>('outside-tap-target')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<AnimatedOpacity>(toggleOpacityFinder).opacity,
+          equals(0.0),
+        );
       },
     );
   });

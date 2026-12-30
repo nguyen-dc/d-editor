@@ -365,5 +365,70 @@ void main() {
         expect(contentGap('blk_h3', 'blk_img'), closeTo(12.0, 0.1)); // 4 + 8
       },
     );
+
+    testWidgets(
+      'renders full-width images edge-to-edge with zero border radius, padded captions, and zero editing controls',
+      (tester) async {
+        const pngDataUri =
+            'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+
+        var doc = createEmptyDocument('doc_viewer_full_img');
+        doc = insertBlock(
+          doc,
+          createImageBlock('blk_normal', src: pngDataUri, alt: 'Normal image'),
+        );
+        doc = insertBlock(
+          doc,
+          createImageBlock(
+            'blk_full',
+            src: pngDataUri,
+            alt: 'Full width image',
+            width: ImageBlockWidth.full,
+            caption: 'Padded caption beneath full-bleed photo',
+          ),
+        );
+
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: SingleChildScrollView(child: DEditorViewer(document: doc)),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final viewerRect = tester.getRect(find.byType(DEditorViewer));
+        final normalFrame = find.byKey(
+          const ValueKey<String>('d-editor-viewer-image-frame-blk_normal'),
+        );
+        final fullFrame = find.byKey(
+          const ValueKey<String>('d-editor-viewer-image-frame-blk_full'),
+        );
+        final captionFinder = find.byKey(
+          const ValueKey<String>('d-editor-viewer-image-caption-blk_full'),
+        );
+
+        expect(
+          tester.widget<ClipRRect>(normalFrame).borderRadius,
+          equals(BorderRadius.circular(8)),
+        );
+        expect(
+          tester.widget<ClipRRect>(fullFrame).borderRadius,
+          equals(BorderRadius.zero),
+        );
+
+        final fullRect = tester.getRect(fullFrame);
+        expect(fullRect.left, closeTo(viewerRect.left, 0.1));
+        expect(fullRect.right, closeTo(viewerRect.right, 0.1));
+
+        // Caption remains inset by horizontal padding
+        final captionRect = tester.getRect(captionFinder);
+        expect(captionRect.left, greaterThan(viewerRect.left));
+        expect(captionRect.right, lessThan(viewerRect.right));
+
+        // Zero editing controls
+        expect(find.byType(TextField), findsNothing);
+        expect(find.byType(IconButton), findsNothing);
+      },
+    );
   });
 }
