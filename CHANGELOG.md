@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.6](https://github.com/nguyen-dc/d-editor/compare/v0.1.5...v0.1.6) (2026-12-30)
+
+
+### Features
+
+* add full-bleed width support and floating gutter controls for image blocks ([ecd7ad7](https://github.com/nguyen-dc/d-editor/commit/ecd7ad7ff4e75a6af4e68d70d08d41b8ce676876))
+* add GitHub Sponsors funding configuration and documentation ([2156ce8](https://github.com/nguyen-dc/d-editor/commit/2156ce8c05922974ccd0c08be7f3564ee64c6ec2))
+
 ## [0.1.5](https://github.com/nguyen-dc/d-editor/compare/v0.1.4...v0.1.5) (2026-12-29)
 
 
