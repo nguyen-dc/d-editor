@@ -84,7 +84,7 @@ const CONVERSION_DOC: DocumentEnvelopeV1 = parseDocument({
       id: 'blk_h3',
       type: 'heading',
       level: 3,
-      text: 'Heading Level 3 — Hover between blocks to insert new ones',
+      text: 'Heading Level 3 — Click the "+" button under the left 6-dot handle to insert a new block below',
     },
   ],
 });
@@ -311,7 +311,7 @@ function BlockConversionAndStackGuide(): ReactElement {
       }
     >
       <Callout tone="info" title="Content-Only Canvas Design">
-        Unfocused blocks show zero card borders or persistent toolbars. Hover a block to reveal its left <strong>6-dot handle</strong> (click to open the top-left floating menu, drag to reorder) and right <strong>delete icon</strong>. Hover between blocks to insert new components at any stack index.
+        Unfocused blocks show zero card borders or persistent toolbars. Hover or focus a block to reveal its left <strong>6-dot handle</strong> (click to open the top-left floating menu, drag to reorder), the <strong>+ button</strong> directly underneath it (insert and focus a new Plain text block below), and the hover-revealed right <strong>delete icon</strong>. Hover the top edge for <strong>+ Insert at top</strong>.
       </Callout>
 
       <div className="d-story-split">

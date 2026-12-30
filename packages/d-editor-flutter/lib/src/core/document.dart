@@ -11,6 +11,37 @@ const List<int> headingLevels = <int>[1, 2, 3];
 /// Interchangeable text-type component variants supported in v1.
 enum TextBlockVariant { heading1, heading2, heading3, text }
 
+/// Display width presets for [ImageBlock] matching `document.v1.schema.json`.
+enum ImageBlockWidth {
+  /// Default width inside the editor's padded content column (omitted in canonical JSON).
+  standard('default'),
+
+  /// Full-bleed width spanning 100% of the editor width with no border radius.
+  full('full');
+
+  const ImageBlockWidth(this.wireValue);
+
+  final String wireValue;
+}
+
+ImageBlockWidth _assertImageWidth(Object? value, String fieldPath) {
+  if (value is! String) {
+    throw DocumentValidationException(
+      '"$fieldPath" must be "default" or "full".',
+    );
+  }
+  switch (value) {
+    case 'default':
+      return ImageBlockWidth.standard;
+    case 'full':
+      return ImageBlockWidth.full;
+    default:
+      throw DocumentValidationException(
+        '"$fieldPath" must be "default" or "full".',
+      );
+  }
+}
+
 const Set<String> _envelopeAllowedKeys = <String>{
   'schemaVersion',
   'id',
@@ -26,6 +57,7 @@ const Set<String> _imageAllowedKeys = <String>{
   'type',
   'src',
   'alt',
+  'width',
   'caption',
   'captionMarks',
 };
@@ -90,6 +122,9 @@ sealed class EditorBlock {
         _assertAllowedKeys(input, _imageAllowedKeys, context);
         final src = _assertString(input['src'], '$context.src');
         final alt = _assertString(input['alt'], '$context.alt');
+        final width = input.containsKey('width')
+            ? _assertImageWidth(input['width'], '$context.width')
+            : ImageBlockWidth.standard;
         final caption = input.containsKey('caption')
             ? _assertString(input['caption'], '$context.caption')
             : null;
@@ -104,6 +139,7 @@ sealed class EditorBlock {
           id: id,
           src: src,
           alt: alt,
+          width: width,
           caption: caption,
           captionMarks: captionMarks,
         );
@@ -221,6 +257,7 @@ final class ImageBlock extends EditorBlock {
     required super.id,
     this.src = '',
     this.alt = '',
+    this.width = ImageBlockWidth.standard,
     String? caption,
     List<TextMark> captionMarks = const <TextMark>[],
   }) : caption = (caption == null || caption.isEmpty) ? null : caption,
@@ -234,6 +271,7 @@ final class ImageBlock extends EditorBlock {
 
   final String src;
   final String alt;
+  final ImageBlockWidth width;
   final String? caption;
   final List<TextMark> captionMarks;
 
@@ -248,6 +286,7 @@ final class ImageBlock extends EditorBlock {
       'type': type,
       'src': src,
       'alt': alt,
+      if (width == ImageBlockWidth.full) 'width': width.wireValue,
       if (caption != null && caption!.isNotEmpty) 'caption': caption,
       if (caption != null && caption!.isNotEmpty && captionMarks.isNotEmpty)
         'captionMarks': captionMarks
@@ -265,17 +304,25 @@ final class ImageBlock extends EditorBlock {
         other.id == id &&
         other.src == src &&
         other.alt == alt &&
+        other.width == width &&
         other.caption == caption &&
         areTextMarksEqual(other.captionMarks, captionMarks);
   }
 
   @override
-  int get hashCode =>
-      Object.hash(type, id, src, alt, caption, Object.hashAll(captionMarks));
+  int get hashCode => Object.hash(
+    type,
+    id,
+    src,
+    alt,
+    width,
+    caption,
+    Object.hashAll(captionMarks),
+  );
 
   @override
   String toString() =>
-      'ImageBlock(id: $id, src: $src, alt: $alt, caption: $caption, captionMarks: $captionMarks)';
+      'ImageBlock(id: $id, src: $src, alt: $alt, width: ${width.wireValue}, caption: $caption, captionMarks: $captionMarks)';
 }
 
 /// Versioned document envelope matching `spec/schema/document.v1.schema.json`.
@@ -410,6 +457,7 @@ ImageBlock createImageBlock(
   String id, {
   String src = '',
   String alt = '',
+  ImageBlockWidth width = ImageBlockWidth.standard,
   String? caption,
   List<TextMark> captionMarks = const <TextMark>[],
 }) {
@@ -417,6 +465,7 @@ ImageBlock createImageBlock(
     id: id,
     src: src,
     alt: alt,
+    width: width,
     caption: caption,
     captionMarks: captionMarks,
   );
@@ -556,6 +605,7 @@ EditorBlock cloneBlockWithId(EditorBlock block, String nextId) {
       validId,
       src: block.src,
       alt: block.alt,
+      width: block.width,
       caption: block.caption,
       captionMarks: block.captionMarks,
     ),
@@ -1246,14 +1296,15 @@ DocumentEnvelopeV1 setTextBlockStyle(
   );
 }
 
-/// Updates the `src`, `alt`, `caption`, and/or `captionMarks` fields of the
-/// [ImageBlock] matching [blockId]. Passing an empty `caption` clears both
-/// caption and marks.
+/// Updates the `src`, `alt`, `width`, `caption`, and/or `captionMarks` fields
+/// of the [ImageBlock] matching [blockId]. Passing an empty `caption` clears
+/// both caption and marks.
 DocumentEnvelopeV1 updateImageBlock(
   DocumentEnvelopeV1 doc,
   String blockId, {
   String? src,
   String? alt,
+  ImageBlockWidth? width,
   String? caption,
   List<TextMark>? captionMarks,
 }) {
@@ -1281,6 +1332,7 @@ DocumentEnvelopeV1 updateImageBlock(
     id: existing.id,
     src: src ?? existing.src,
     alt: alt ?? existing.alt,
+    width: width ?? existing.width,
     caption: nextCaption,
     captionMarks: nextCaptionMarks,
   );
@@ -1320,6 +1372,7 @@ DocumentEnvelopeV1 applyImageCaptionEdit(
       id: existing.id,
       src: existing.src,
       alt: existing.alt,
+      width: existing.width,
       caption: edited.text,
       captionMarks: edited.marks,
     ),
@@ -1360,6 +1413,7 @@ DocumentEnvelopeV1 toggleImageCaptionStyle(
       id: existing.id,
       src: existing.src,
       alt: existing.alt,
+      width: existing.width,
       caption: existing.caption,
       captionMarks: nextMarks,
     ),
@@ -1402,6 +1456,7 @@ DocumentEnvelopeV1 setImageCaptionStyle(
       id: existing.id,
       src: existing.src,
       alt: existing.alt,
+      width: existing.width,
       caption: existing.caption,
       captionMarks: nextMarks,
     ),

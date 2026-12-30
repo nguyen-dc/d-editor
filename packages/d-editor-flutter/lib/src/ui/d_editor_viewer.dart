@@ -24,8 +24,8 @@ class DEditorViewer extends StatelessWidget {
   /// Outer padding configuration for the read-only viewer.
   ///
   /// Defaults to [DEditorPadding.defaults], matching [DEditorView] across
-  /// container widths (`16×12` compact → `24×24` medium at `640px` → `32×48`
-  /// wide at `960px` → `40×96` extra-wide at `1300px`). Pass
+  /// container widths (`16×32` compact → `24×40` medium at `640px` → `32×64`
+  /// wide at `960px` → `40×112` extra-wide at `1300px`). Pass
   /// [DEditorPadding.zero] to disable built-in padding.
   final DEditorPadding padding;
 
@@ -33,27 +33,50 @@ class DEditorViewer extends StatelessWidget {
   Widget build(BuildContext context) {
     final defaultColor = DefaultTextStyle.of(context).style.color;
 
-    final Widget content = Column(
-      key: ValueKey<String>('d-editor-viewer-${document.id}'),
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        if (document.blocks.isEmpty)
-          if (emptyMessage != null)
-            Text(
-              emptyMessage!,
-              key: const ValueKey<String>('d-editor-viewer-empty'),
-              style: TextStyle(
-                fontSize: 14,
-                color: defaultColor?.withValues(alpha: 0.65),
-              ),
-            )
-          else
-            const SizedBox.shrink()
-        else
-          for (final block in document.blocks)
-            _buildReadOnlyBlock(block, defaultColor),
-      ],
-    );
+    Widget buildWithPadding(
+      BuildContext context,
+      EdgeInsetsGeometry resolvedPadding,
+    ) {
+      final resolvedInsets = resolvedPadding.resolve(
+        Directionality.of(context),
+      );
+      final horizontalPadding = EdgeInsets.only(
+        left: resolvedInsets.left,
+        right: resolvedInsets.right,
+      );
+
+      return Padding(
+        key: const ValueKey<String>('d-editor-viewer-padding'),
+        padding: EdgeInsets.only(
+          top: resolvedInsets.top,
+          bottom: resolvedInsets.bottom,
+        ),
+        child: Column(
+          key: ValueKey<String>('d-editor-viewer-${document.id}'),
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            if (document.blocks.isEmpty)
+              if (emptyMessage != null)
+                Padding(
+                  padding: horizontalPadding,
+                  child: Text(
+                    emptyMessage!,
+                    key: const ValueKey<String>('d-editor-viewer-empty'),
+                    style: TextStyle(
+                      fontSize: 14,
+                      color: defaultColor?.withValues(alpha: 0.65),
+                    ),
+                  ),
+                )
+              else
+                const SizedBox.shrink()
+            else
+              for (final block in document.blocks)
+                _buildReadOnlyBlock(block, defaultColor, horizontalPadding),
+          ],
+        ),
+      );
+    }
 
     final Widget paddedContent = padding.isResponsive
         ? LayoutBuilder(
@@ -61,18 +84,13 @@ class DEditorViewer extends StatelessWidget {
               final availableWidth = constraints.maxWidth.isFinite
                   ? constraints.maxWidth
                   : (MediaQuery.maybeSizeOf(context)?.width ?? 0.0);
-              return Padding(
-                key: const ValueKey<String>('d-editor-viewer-padding'),
-                padding: padding.resolveForWidth(availableWidth),
-                child: content,
+              return buildWithPadding(
+                context,
+                padding.resolveForWidth(availableWidth),
               );
             },
           )
-        : Padding(
-            key: const ValueKey<String>('d-editor-viewer-padding'),
-            padding: padding.compact,
-            child: content,
-          );
+        : buildWithPadding(context, padding.compact);
 
     return Semantics(
       container: true,
@@ -82,7 +100,15 @@ class DEditorViewer extends StatelessWidget {
     );
   }
 
-  Widget _buildReadOnlyBlock(EditorBlock block, Color? defaultColor) {
+  Widget _buildReadOnlyBlock(
+    EditorBlock block,
+    Color? defaultColor,
+    EdgeInsets horizontalPadding,
+  ) {
+    final isFullWidthImage =
+        block is ImageBlock &&
+        block.width == ImageBlockWidth.full &&
+        isSafeImageSrc(block.src);
     final Widget content = switch (block) {
       HeadingBlock() => _ReadOnlyTextBlock(
         key: ValueKey<String>('d-editor-viewer-block-${block.id}'),
@@ -103,12 +129,18 @@ class DEditorViewer extends StatelessWidget {
         key: ValueKey<String>('d-editor-viewer-block-${block.id}'),
         block: block,
         defaultColor: defaultColor,
+        captionHorizontalPadding: isFullWidthImage
+            ? horizontalPadding
+            : EdgeInsets.zero,
       ),
     };
     return Padding(
       key: ValueKey<String>('d-editor-viewer-row-${block.id}'),
       padding: blockVerticalPadding(block),
-      child: content,
+      child: Padding(
+        padding: isFullWidthImage ? EdgeInsets.zero : horizontalPadding,
+        child: content,
+      ),
     );
   }
 }
@@ -142,32 +174,46 @@ class _ReadOnlyImageBlock extends StatelessWidget {
   const _ReadOnlyImageBlock({
     required this.block,
     required this.defaultColor,
+    required this.captionHorizontalPadding,
     super.key,
   });
 
   final ImageBlock block;
   final Color? defaultColor;
+  final EdgeInsets captionHorizontalPadding;
 
   @override
   Widget build(BuildContext context) {
     final safeSrc = isSafeImageSrc(block.src) ? block.src : null;
+    final isFullWidth = safeSrc != null && block.width == ImageBlockWidth.full;
     final caption = block.caption;
     final subtleColor =
         defaultColor?.withValues(alpha: 0.65) ?? const Color(0xFF64748B);
 
+    final Widget? framedImage = safeSrc != null
+        ? ClipRRect(
+            key: ValueKey<String>('d-editor-viewer-image-frame-${block.id}'),
+            borderRadius: isFullWidth
+                ? BorderRadius.zero
+                : BorderRadius.circular(8),
+            child: buildSafeEditorImage(
+              src: safeSrc,
+              alt: block.alt,
+              width: isFullWidth ? double.infinity : null,
+              fit: isFullWidth ? BoxFit.fitWidth : BoxFit.contain,
+              imageKey: ValueKey<String>('d-editor-viewer-image-${block.id}'),
+              fallbackBuilder: (_) => _buildEmptyFallback(),
+            ),
+          )
+        : null;
+
     final imageWidget = Semantics(
       image: true,
       label: block.alt.isEmpty ? null : block.alt,
-      child: safeSrc != null
-          ? ClipRRect(
-              borderRadius: BorderRadius.circular(8),
-              child: buildSafeEditorImage(
-                src: safeSrc,
-                alt: block.alt,
-                imageKey: ValueKey<String>('d-editor-viewer-image-${block.id}'),
-                fallbackBuilder: (_) => _buildEmptyFallback(),
-              ),
-            )
+      child: framedImage != null
+          ? (isFullWidth
+                ? framedImage
+                : Align(alignment: Alignment.centerLeft, child: framedImage))
           : _buildEmptyFallback(),
     );
 
@@ -180,27 +226,37 @@ class _ReadOnlyImageBlock extends StatelessWidget {
       children: <Widget>[
         imageWidget,
         const SizedBox(height: 6),
-        if (block.captionMarks.isEmpty)
-          Text(
-            caption,
-            key: ValueKey<String>('d-editor-viewer-image-caption-${block.id}'),
-            textAlign: TextAlign.center,
-            style: TextStyle(fontSize: 14, height: 1.45, color: subtleColor),
-          )
-        else
-          Text.rich(
-            buildFormattedTextSpan(
-              caption,
-              block.captionMarks,
-              baseStyle: TextStyle(
-                fontSize: 14,
-                height: 1.45,
-                color: subtleColor,
-              ),
-            ),
-            key: ValueKey<String>('d-editor-viewer-image-caption-${block.id}'),
-            textAlign: TextAlign.center,
-          ),
+        Padding(
+          padding: captionHorizontalPadding,
+          child: block.captionMarks.isEmpty
+              ? Text(
+                  caption,
+                  key: ValueKey<String>(
+                    'd-editor-viewer-image-caption-${block.id}',
+                  ),
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 14,
+                    height: 1.45,
+                    color: subtleColor,
+                  ),
+                )
+              : Text.rich(
+                  buildFormattedTextSpan(
+                    caption,
+                    block.captionMarks,
+                    baseStyle: TextStyle(
+                      fontSize: 14,
+                      height: 1.45,
+                      color: subtleColor,
+                    ),
+                  ),
+                  key: ValueKey<String>(
+                    'd-editor-viewer-image-caption-${block.id}',
+                  ),
+                  textAlign: TextAlign.center,
+                ),
+        ),
       ],
     );
   }

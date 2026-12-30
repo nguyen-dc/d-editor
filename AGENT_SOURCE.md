@@ -98,13 +98,13 @@ Every component built in `d-editor` MUST follow these interaction and architectu
 
 1. **Stack-of-Components & Positional Insertion**:
    - A document is an ordered vertical stack of independent typed components (`blocks`).
-   - Edit mode MUST allow inserting any supported component at the **top** (index `0`), **between** any two items (index `i`), or at the **bottom** (index `blocks.length`) via inline insertion slots and a component picker, with immediate inline editing inside the stack.
+   - Edit mode MUST allow inserting a new **Plain text** component at the **top** (index `0`, via the top inline insert slot) or immediately **below** any existing block (index `i + 1`, covering between any two items and at the bottom, via the left-gutter `+` icon button directly under the 6-dot handle — as well as pressing `Enter` on any focused block), with immediate inline editing and `/` slash-command conversion inside the stack.
 2. **Incremental, Simple-First Component Evolution**:
    - Build one component (or closely related family) at a time with a minimal, clean schema and UI first.
    - Upgrade components over time using backwards-compatible optional fields in `spec/schema/document.v1.schema.json` rather than over-engineering up front.
 3. **Content-Only Canvas & 6-Dot-Toggled Top-Left Floating Menu Bar**:
    - Unfocused components in edit mode MUST display **only their content** (no persistent card headers, visible field labels, borders, or toolbars).
-   - Component-specific controls (type switching, image upload/alt, carousel settings, and compact `⋯` block actions) MUST live inside a **main floating menu bar anchored to the top-left of the component**, shown and hidden by clicking/tapping the component's left **6-dot button** (which also handles drag-to-reorder once dragged past the movement threshold); component deletion uses the hover-revealed **delete icon on the right**.
+   - Component-specific controls (type switching, image upload/alt, carousel settings, and compact `⋯` block actions) MUST live inside a **main floating menu bar anchored to the top-left of the component**, shown and hidden by clicking/tapping the component's left **6-dot button** (which also handles drag-to-reorder once dragged past the movement threshold); a `+` icon button directly under the 6-dot button inserts and focuses a new **Plain text** block immediately below, and component deletion uses the hover-revealed **delete icon on the right**.
    - Interacting with controls inside the main floating menu bar MUST NOT dismiss it prematurely; clicking/tapping the 6-dot button again, clicking/tapping outside, pressing `Escape`, or starting a drag MUST hide it cleanly.
 4. **In-Family Component Conversion**:
    - Compatible components within the same family (e.g., text-type components: `heading` levels 1/2/3 and `text`) MUST be convertible into one another via pure core operations while preserving `id`, stack position, and shared content.

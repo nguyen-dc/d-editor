@@ -240,7 +240,7 @@ export const STORY_BASE_CSS = `
   border: 1px solid #e7dfd1;
   border-radius: 14px;
   --d-editor-padding-block: 28px;
-  --d-editor-padding-inline: 32px;
+  --d-editor-padding-inline: 36px;
   box-shadow: 0 1px 3px rgb(15 23 42 / 0.05);
 }
 

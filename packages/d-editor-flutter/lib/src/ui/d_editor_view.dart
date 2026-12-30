@@ -169,6 +169,11 @@ final class _ArrowNavTarget {
 const double _kDragStartThreshold = 6.0;
 const double _kAutoScrollEdgeExtent = 56.0;
 const double _kAutoScrollMaxStep = 12.0;
+const double _kFloatingControlSize = 22.0;
+const double _kFloatingControlGap = 4.0;
+const double _kFloatingControlGutterOffset =
+    _kFloatingControlSize + _kFloatingControlGap;
+const Color _kEditorPlaceholderColor = Color(0xFF94A3B8);
 
 String _labelForBlock(EditorBlock block) {
   if (block is ImageBlock) {
@@ -251,8 +256,8 @@ class DEditorView extends StatefulWidget {
   /// Outer padding configuration for the editor canvas.
   ///
   /// Defaults to [DEditorPadding.defaults], which adapts to the editor's
-  /// available container width (`16×12` compact → `24×24` medium at `640px` →
-  /// `32×48` wide at `960px` → `40×96` extra-wide at `1300px`). Pass
+  /// available container width (`16×32` compact → `24×40` medium at `640px` →
+  /// `32×64` wide at `960px` → `40×112` extra-wide at `1300px`). Pass
   /// [DEditorPadding.zero] to disable built-in padding, or use
   /// [DEditorPadding.all], [DEditorPadding.symmetric], [DEditorPadding.only],
   /// [DEditorPadding.fixed], or [DEditorPadding.responsive].
@@ -313,6 +318,7 @@ class _DEditorViewState extends State<DEditorView> {
   int _slashHighlightIndex = 0;
   DocumentHistoryState? _slashPreHistory;
   String? _hoveredBlockId;
+  String? _hoveredGutterBlockId;
   double? _preferredCaretGlobalX;
   bool _isVerticalArrowNavigating = false;
   ScrollPosition? _scrollPosition;
@@ -544,6 +550,12 @@ class _DEditorViewState extends State<DEditorView> {
     if (_hoveredBlockId != null &&
         !widget.document.blocks.any((block) => block.id == _hoveredBlockId)) {
       _hoveredBlockId = null;
+    }
+    if (_hoveredGutterBlockId != null &&
+        !widget.document.blocks.any(
+          (block) => block.id == _hoveredGutterBlockId,
+        )) {
+      _hoveredGutterBlockId = null;
     }
     if ((_draggingBlockId != null &&
             !widget.document.blocks.any(
@@ -1797,10 +1809,23 @@ class _DEditorViewState extends State<DEditorView> {
       if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
         return KeyEventResult.ignored;
       }
-      final isText = widget.document.blocks.any(
-        (block) => block.id == blockId && block is TextLikeBlock,
+      final blockIndex = widget.document.blocks.indexWhere(
+        (block) => block.id == blockId,
       );
-      if (!isText) {
+      if (blockIndex == -1) {
+        return KeyEventResult.ignored;
+      }
+      final block = widget.document.blocks[blockIndex];
+      if (block is ImageBlock) {
+        if (!node.hasPrimaryFocus) {
+          return KeyEventResult.ignored;
+        }
+        if (event is KeyDownEvent) {
+          _handleInsertTextAfterBlock(blockId);
+        }
+        return KeyEventResult.handled;
+      }
+      if (block is! TextLikeBlock) {
         return KeyEventResult.ignored;
       }
       final controller = _controllers[blockId];
@@ -1944,16 +1969,60 @@ class _DEditorViewState extends State<DEditorView> {
         return;
       }
     }
-    TextLikeBlock? existing;
-    for (final block in widget.document.blocks) {
-      if (block.id == blockId && block is TextLikeBlock) {
-        existing = block;
-        break;
-      }
-    }
-    if (existing == null) {
+    final blockIndex = widget.document.blocks.indexWhere(
+      (block) => block.id == blockId,
+    );
+    if (blockIndex == -1) {
       return;
     }
+    final existingBlock = widget.document.blocks[blockIndex];
+    if (existingBlock is ImageBlock) {
+      final nextId = generateNextBlockId(widget.document);
+      final nextBlock = createBlockFromVariant(nextId, TextBlockVariant.text);
+      final nextDoc = insertBlock(
+        widget.document,
+        nextBlock,
+        index: blockIndex + 1,
+      );
+      final selectionBefore = HistorySelection(
+        blockId: blockId,
+        field: HistorySelectionField.block,
+      );
+
+      _slashPreHistory = null;
+      setState(() {
+        _openMenuBlockId = null;
+        _slashMenuBlockId = null;
+        _slashHighlightIndex = 0;
+        _focusedBlockId = nextId;
+      });
+      _commitDocumentChange(
+        nextDoc,
+        selectionBefore: selectionBefore,
+        hasSelectionBefore: true,
+        selectionAfter: HistorySelection(
+          blockId: nextId,
+          field: HistorySelectionField.text,
+          caretOffset: 0,
+        ),
+        hasSelectionAfter: true,
+      );
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) {
+          return;
+        }
+        _focusNodes[nextId]?.requestFocus();
+        final nextController = _controllers[nextId];
+        if (nextController != null) {
+          nextController.selection = const TextSelection.collapsed(offset: 0);
+        }
+      });
+      return;
+    }
+    if (existingBlock is! TextLikeBlock) {
+      return;
+    }
+    final existing = existingBlock;
 
     final controller = _controllers[blockId];
     final selection = controller?.selection;
@@ -2550,6 +2619,7 @@ class _DEditorViewState extends State<DEditorView> {
     String blockId, {
     String? src,
     String? alt,
+    ImageBlockWidth? width,
     String? caption,
     List<InlineTextStyle>? captionActiveStyles,
     bool fromUpload = false,
@@ -2568,7 +2638,11 @@ class _DEditorViewState extends State<DEditorView> {
       return;
     }
     final isCaptionOnlyEdit =
-        !fromUpload && caption != null && src == null && alt == null;
+        !fromUpload &&
+        caption != null &&
+        src == null &&
+        alt == null &&
+        width == null;
     final captionController = _captionControllers[blockId];
     final nextCaptionCaret =
         caption != null &&
@@ -2589,6 +2663,7 @@ class _DEditorViewState extends State<DEditorView> {
             blockId,
             src: src,
             alt: alt,
+            width: width,
             caption: caption,
           );
 
@@ -2601,7 +2676,11 @@ class _DEditorViewState extends State<DEditorView> {
       }
     }
 
-    if (!fromUpload && alt != null && src == null && caption == null) {
+    if (!fromUpload &&
+        alt != null &&
+        src == null &&
+        width == null &&
+        caption == null) {
       final controller = _altControllers[blockId];
       final nextCaret = controller != null && controller.selection.isValid
           ? controller.selection.baseOffset.clamp(0, alt.length)
@@ -2995,7 +3074,8 @@ class _DEditorViewState extends State<DEditorView> {
     if (_focusedBlockId == blockId ||
         _openMenuBlockId == blockId ||
         _slashMenuBlockId == blockId ||
-        _hoveredBlockId == blockId) {
+        _hoveredBlockId == blockId ||
+        _hoveredGutterBlockId == blockId) {
       setState(() {
         if (_focusedBlockId == blockId) {
           _focusedBlockId = null;
@@ -3009,6 +3089,9 @@ class _DEditorViewState extends State<DEditorView> {
         }
         if (_hoveredBlockId == blockId) {
           _hoveredBlockId = null;
+        }
+        if (_hoveredGutterBlockId == blockId) {
+          _hoveredGutterBlockId = null;
         }
       });
     }
@@ -3080,6 +3163,9 @@ class _DEditorViewState extends State<DEditorView> {
         if (_hoveredBlockId == blockId) {
           _hoveredBlockId = null;
         }
+        if (_hoveredGutterBlockId == blockId) {
+          _hoveredGutterBlockId = null;
+        }
       });
       _commitDocumentChange(
         nextDoc,
@@ -3122,6 +3208,9 @@ class _DEditorViewState extends State<DEditorView> {
       }
       if (_hoveredBlockId == blockId) {
         _hoveredBlockId = null;
+      }
+      if (_hoveredGutterBlockId == blockId) {
+        _hoveredGutterBlockId = null;
       }
     });
     _commitDocumentChange(
@@ -3626,151 +3715,212 @@ class _DEditorViewState extends State<DEditorView> {
     final enabled = widget.onChanged != null;
     final visibilityMode = _resolveInsertSlotVisibilityMode(context);
 
-    final Widget editorBody = doc.blocks.isEmpty
-        ? Shortcuts(
-            shortcuts: const <ShortcutActivator, Intent>{
-              SingleActivator(LogicalKeyboardKey.keyV, meta: true):
-                  _PasteBlockIntent(),
-              SingleActivator(LogicalKeyboardKey.keyV, control: true):
-                  _PasteBlockIntent(),
-              SingleActivator(LogicalKeyboardKey.keyV, meta: true, shift: true):
-                  _PastePlainTextIntent(),
-              SingleActivator(
-                LogicalKeyboardKey.keyV,
-                control: true,
-                shift: true,
-              ): _PastePlainTextIntent(),
-            },
-            child: Actions(
-              actions: <Type, Action<Intent>>{
-                _PasteBlockIntent: CallbackAction<_PasteBlockIntent>(
-                  onInvoke: (_) {
-                    if (enabled) {
-                      unawaited(
-                        _handlePasteAtTarget(const EmptyPasteTarget(index: 0)),
-                      );
-                    }
-                    return null;
-                  },
-                ),
-                _PastePlainTextIntent: CallbackAction<_PastePlainTextIntent>(
-                  onInvoke: (_) {
-                    if (enabled) {
-                      unawaited(
-                        _handlePasteAtTarget(
-                          const EmptyPasteTarget(index: 0),
-                          plainTextOnly: true,
+    Widget buildEditorWithPadding(
+      BuildContext context,
+      EdgeInsetsGeometry resolvedPadding,
+    ) {
+      final resolvedInsets = resolvedPadding.resolve(
+        Directionality.of(context),
+      );
+      final horizontalPadding = EdgeInsets.only(
+        left: resolvedInsets.left,
+        right: resolvedInsets.right,
+      );
+
+      final Widget editorBody = doc.blocks.isEmpty
+          ? Padding(
+              padding: horizontalPadding,
+              child: Shortcuts(
+                shortcuts: const <ShortcutActivator, Intent>{
+                  SingleActivator(LogicalKeyboardKey.keyV, meta: true):
+                      _PasteBlockIntent(),
+                  SingleActivator(LogicalKeyboardKey.keyV, control: true):
+                      _PasteBlockIntent(),
+                  SingleActivator(
+                    LogicalKeyboardKey.keyV,
+                    meta: true,
+                    shift: true,
+                  ): _PastePlainTextIntent(),
+                  SingleActivator(
+                    LogicalKeyboardKey.keyV,
+                    control: true,
+                    shift: true,
+                  ): _PastePlainTextIntent(),
+                },
+                child: Actions(
+                  actions: <Type, Action<Intent>>{
+                    _PasteBlockIntent: CallbackAction<_PasteBlockIntent>(
+                      onInvoke: (_) {
+                        if (enabled) {
+                          unawaited(
+                            _handlePasteAtTarget(
+                              const EmptyPasteTarget(index: 0),
+                            ),
+                          );
+                        }
+                        return null;
+                      },
+                    ),
+                    _PastePlainTextIntent:
+                        CallbackAction<_PastePlainTextIntent>(
+                          onInvoke: (_) {
+                            if (enabled) {
+                              unawaited(
+                                _handlePasteAtTarget(
+                                  const EmptyPasteTarget(index: 0),
+                                  plainTextOnly: true,
+                                ),
+                              );
+                            }
+                            return null;
+                          },
                         ),
-                      );
-                    }
-                    return null;
                   },
-                ),
-              },
-              child: Focus(
-                focusNode: _emptyFocusNode,
-                child: GestureDetector(
-                  behavior: HitTestBehavior.translucent,
-                  onTap: enabled ? _emptyFocusNode.requestFocus : null,
-                  child: Column(
-                    key: ValueKey<String>('d-editor-${doc.id}'),
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: <Widget>[
-                      Container(
-                        key: const ValueKey<String>('d-editor-empty'),
-                        padding: const EdgeInsets.all(16),
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(
-                            color: theme.colorScheme.outlineVariant,
-                          ),
-                          color: theme.colorScheme.surfaceContainerLowest,
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: <Widget>[
-                            Text(
-                              'Start your document by inserting a component or pasting content.',
-                              textAlign: TextAlign.center,
-                              style: theme.textTheme.bodyMedium?.copyWith(
-                                color: theme.colorScheme.onSurfaceVariant,
+                  child: Focus(
+                    focusNode: _emptyFocusNode,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.translucent,
+                      onTap: enabled ? _emptyFocusNode.requestFocus : null,
+                      child: Column(
+                        key: ValueKey<String>('d-editor-${doc.id}'),
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: <Widget>[
+                          Container(
+                            key: const ValueKey<String>('d-editor-empty'),
+                            padding: const EdgeInsets.all(16),
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: theme.colorScheme.outlineVariant,
                               ),
+                              color: theme.colorScheme.surfaceContainerLowest,
                             ),
-                            const SizedBox(height: 10),
-                            _InsertSlot(
-                              index: 0,
-                              positionLabel: 'first component',
-                              enabled: enabled,
-                              triggerFocusNode: _emptyInsertTriggerFocusNode,
-                              onInsert: _handleInsert,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: <Widget>[
+                                Text(
+                                  'Start your document by inserting a component or pasting content.',
+                                  textAlign: TextAlign.center,
+                                  style: theme.textTheme.bodyMedium?.copyWith(
+                                    color: theme.colorScheme.onSurfaceVariant,
+                                  ),
+                                ),
+                                const SizedBox(height: 10),
+                                _InsertSlot(
+                                  index: 0,
+                                  positionLabel: 'first component',
+                                  enabled: enabled,
+                                  triggerFocusNode:
+                                      _emptyInsertTriggerFocusNode,
+                                  onInsert: _handleInsert,
+                                ),
+                              ],
                             ),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
-                    ],
+                    ),
                   ),
                 ),
               ),
-            ),
-          )
-        : Builder(
-            builder: (BuildContext context) {
-              final isDraggingAnyBlock = _draggingBlockId != null;
+            )
+          : Builder(
+              builder: (BuildContext context) {
+                final isDraggingAnyBlock = _draggingBlockId != null;
 
-              Widget buildSlotOverlay(
-                int slotIndex,
-                String positionLabel, {
-                double verticalOffset = 0.0,
-              }) {
-                if (isDraggingAnyBlock && _dropInsertionIndex == slotIndex) {
+                Widget buildTopSlotOverlay() {
+                  if (isDraggingAnyBlock && _dropInsertionIndex == 0) {
+                    return _EditorOverlayChild(
+                      paintOrder: 4,
+                      verticalOffset: 0.5,
+                      child: _DropIndicatorSlot(
+                        key: const ValueKey<String>(
+                          'd-editor-drop-indicator-0',
+                        ),
+                        horizontalPadding: horizontalPadding,
+                      ),
+                    );
+                  }
                   return _EditorOverlayChild(
                     paintOrder: 2,
+                    verticalOffset: 0.5,
+                    child: _CompactInsertSlotTrigger(
+                      index: 0,
+                      positionLabel: 'at top',
+                      enabled: enabled && !isDraggingAnyBlock,
+                      forceHidden: isDraggingAnyBlock,
+                      visibilityMode: visibilityMode,
+                      isScrollVisible: _isScrollSlotsVisible,
+                      horizontalPadding: horizontalPadding,
+                      onInsert: _handleInsert,
+                    ),
+                  );
+                }
+
+                Widget? buildDropIndicatorOverlay(
+                  int slotIndex, {
+                  double verticalOffset = 0.0,
+                }) {
+                  if (!isDraggingAnyBlock || _dropInsertionIndex != slotIndex) {
+                    return null;
+                  }
+                  return _EditorOverlayChild(
+                    paintOrder: 4,
                     verticalOffset: verticalOffset,
                     child: _DropIndicatorSlot(
                       key: ValueKey<String>(
                         'd-editor-drop-indicator-$slotIndex',
                       ),
+                      horizontalPadding: horizontalPadding,
                     ),
                   );
                 }
-                return _EditorOverlayChild(
-                  verticalOffset: verticalOffset,
-                  child: _CompactInsertSlotTrigger(
-                    index: slotIndex,
-                    positionLabel: positionLabel,
-                    enabled: enabled && !isDraggingAnyBlock,
-                    forceHidden: isDraggingAnyBlock,
-                    visibilityMode: visibilityMode,
-                    isScrollVisible: _isScrollSlotsVisible,
-                    onInsert: _handleInsert,
+
+                final bottomDropIndicator = buildDropIndicatorOverlay(
+                  doc.blocks.length,
+                  verticalOffset: -0.5,
+                );
+
+                return KeyedSubtree(
+                  key: ValueKey<String>('d-editor-${doc.id}'),
+                  child: _EditorStack(
+                    key: _editorStackKey,
+                    children: <Widget>[
+                      buildTopSlotOverlay(),
+                      for (var i = 0; i < doc.blocks.length; i++) ...<Widget>[
+                        if (i > 0)
+                          if (buildDropIndicatorOverlay(i)
+                              case final Widget indicator)
+                            indicator,
+                        _buildBlockLeftGutterOverlay(
+                          block: doc.blocks[i],
+                          index: i,
+                          enabled: enabled,
+                          horizontalPadding: horizontalPadding,
+                        ),
+                        _buildDraggableBlockRow(
+                          block: doc.blocks[i],
+                          index: i,
+                          enabled: enabled,
+                          horizontalPadding: horizontalPadding,
+                        ),
+                      ],
+                      if (bottomDropIndicator != null) bottomDropIndicator,
+                    ],
                   ),
                 );
-              }
+              },
+            );
 
-              return KeyedSubtree(
-                key: ValueKey<String>('d-editor-${doc.id}'),
-                child: _EditorStack(
-                  key: _editorStackKey,
-                  children: <Widget>[
-                    buildSlotOverlay(0, 'at top', verticalOffset: 0.5),
-                    for (var i = 0; i < doc.blocks.length; i++) ...<Widget>[
-                      if (i > 0) buildSlotOverlay(i, 'between'),
-                      _buildDraggableBlockRow(
-                        block: doc.blocks[i],
-                        index: i,
-                        enabled: enabled,
-                      ),
-                    ],
-                    buildSlotOverlay(
-                      doc.blocks.length,
-                      'at bottom',
-                      verticalOffset: -0.5,
-                    ),
-                  ],
-                ),
-              );
-            },
-          );
+      return Padding(
+        key: const ValueKey<String>('d-editor-padding'),
+        padding: EdgeInsets.only(
+          top: resolvedInsets.top,
+          bottom: resolvedInsets.bottom,
+        ),
+        child: editorBody,
+      );
+    }
 
     final Widget paddedBody = widget.padding.isResponsive
         ? LayoutBuilder(
@@ -3778,18 +3928,13 @@ class _DEditorViewState extends State<DEditorView> {
               final availableWidth = constraints.maxWidth.isFinite
                   ? constraints.maxWidth
                   : (MediaQuery.maybeSizeOf(context)?.width ?? 0.0);
-              return Padding(
-                key: const ValueKey<String>('d-editor-padding'),
-                padding: widget.padding.resolveForWidth(availableWidth),
-                child: editorBody,
+              return buildEditorWithPadding(
+                context,
+                widget.padding.resolveForWidth(availableWidth),
               );
             },
           )
-        : Padding(
-            key: const ValueKey<String>('d-editor-padding'),
-            padding: widget.padding.compact,
-            child: editorBody,
-          );
+        : buildEditorWithPadding(context, widget.padding.compact);
 
     return _EditorHistoryShortcuts(
       enabled: enabled && _historyEnabled,
@@ -3808,18 +3953,148 @@ class _DEditorViewState extends State<DEditorView> {
     );
   }
 
+  Widget _buildBlockLeftGutterOverlay({
+    required EditorBlock block,
+    required int index,
+    required bool enabled,
+    required EdgeInsets horizontalPadding,
+  }) {
+    final isDraggingThis = _draggingBlockId == block.id;
+    final isHoveredThis =
+        _hoveredBlockId == block.id || _hoveredGutterBlockId == block.id;
+    final isFocusedThis = _focusedBlockId == block.id;
+    final isMenuOpenThis = _openMenuBlockId == block.id;
+    final isPressedThis = _pressedHandleBlockId == block.id;
+    final isFullWidthImage =
+        block is ImageBlock &&
+        block.width == ImageBlockWidth.full &&
+        isSafeImageSrc(block.src);
+
+    final isHandleVisible =
+        enabled &&
+        (isHoveredThis ||
+            isFocusedThis ||
+            isMenuOpenThis ||
+            isDraggingThis ||
+            isPressedThis);
+    final isInsertAfterVisible =
+        enabled &&
+        _draggingBlockId == null &&
+        (isHoveredThis || isFocusedThis || isMenuOpenThis);
+    final topOffset =
+        blockVerticalPadding(block).top +
+        _dragHandleTopOffset(block) +
+        (isDraggingThis ? (_dragCurrentLocalY - _dragStartLocalY) : 0.0);
+    final paintOrder = isDraggingThis
+        ? 3
+        : isHoveredThis
+        ? 2
+        : (isFocusedThis || isMenuOpenThis ? 1 : 0);
+
+    void handleGutterEnter() {
+      if (_hoveredGutterBlockId != block.id) {
+        setState(() => _hoveredGutterBlockId = block.id);
+      }
+    }
+
+    void handleGutterExit() {
+      if (_hoveredGutterBlockId == block.id) {
+        setState(() => _hoveredGutterBlockId = null);
+      }
+    }
+
+    final isLastBlock = index == widget.document.blocks.length - 1;
+    final canHoverInsertRegion =
+        enabled &&
+        _draggingBlockId == null &&
+        (isInsertAfterVisible || isLastBlock);
+
+    return _EditorOverlayChild(
+      key: ValueKey<String>('d-editor-left-gutter-${block.id}'),
+      paintOrder: paintOrder,
+      child: _FloatingLeftGutterSlot(
+        left: horizontalPadding.left - _kFloatingControlGutterOffset,
+        top: topOffset,
+        child: TapRegion(
+          groupId: 'd-editor-menu-group-${block.id}',
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              MouseRegion(
+                onEnter: (_) => handleGutterEnter(),
+                onExit: (_) => handleGutterExit(),
+                child: Padding(
+                  padding: const EdgeInsets.only(right: _kFloatingControlGap),
+                  child: _BlockDragHandle(
+                    key: ValueKey<String>('d-editor-drag-handle-${block.id}'),
+                    blockId: block.id,
+                    label: _labelForBlock(block),
+                    topPadding: 0.0,
+                    enabled: enabled,
+                    isVisible: isHandleVisible,
+                    isMenuOpen: isMenuOpenThis,
+                    isPressed: isPressedThis,
+                    isDragging: isDraggingThis,
+                    useOverlayBackdrop: isFullWidthImage,
+                    onDragStart: enabled
+                        ? (Offset globalPosition) =>
+                              _startBlockDrag(index, block.id, globalPosition)
+                        : null,
+                  ),
+                ),
+              ),
+              IgnorePointer(
+                ignoring: !canHoverInsertRegion,
+                child: MouseRegion(
+                  onEnter: (_) => handleGutterEnter(),
+                  onExit: (_) => handleGutterExit(),
+                  child: Padding(
+                    padding: const EdgeInsets.only(right: _kFloatingControlGap),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        const SizedBox(width: _kFloatingControlSize, height: 2),
+                        _BlockInsertAfterButton(
+                          key: ValueKey<String>(
+                            'd-editor-insert-after-${block.id}',
+                          ),
+                          blockId: block.id,
+                          label: _labelForBlock(block),
+                          enabled: enabled,
+                          isVisible: isInsertAfterVisible,
+                          useOverlayBackdrop: isFullWidthImage,
+                          onInsertAfter: () => _handleInsert(index + 1),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildDraggableBlockRow({
     required EditorBlock block,
     required int index,
     required bool enabled,
+    required EdgeInsets horizontalPadding,
   }) {
     final theme = Theme.of(context);
     final isDraggingThis = _draggingBlockId == block.id;
-    final isHoveredThis = _hoveredBlockId == block.id;
-    final isFocusedThis = _focusedBlockId == block.id;
-    final isMenuOpenThis = _openMenuBlockId == block.id;
-    final isPressedThis = _pressedHandleBlockId == block.id;
+    final isHoveredThis =
+        _hoveredBlockId == block.id || _hoveredGutterBlockId == block.id;
     final rowKey = _blockRowKeys.putIfAbsent(block.id, GlobalKey.new);
+
+    final isFullWidthImage =
+        block is ImageBlock &&
+        block.width == ImageBlockWidth.full &&
+        isSafeImageSrc(block.src);
 
     final Widget row = MouseRegion(
       opaque: false,
@@ -3836,71 +4111,58 @@ class _DEditorViewState extends State<DEditorView> {
       child: Padding(
         key: rowKey,
         padding: blockVerticalPadding(block),
-        child: Container(
-          decoration: isDraggingThis
-              ? BoxDecoration(
-                  borderRadius: BorderRadius.circular(8),
-                  color: theme.colorScheme.surface,
-                  border: Border.all(color: theme.colorScheme.outlineVariant),
-                  boxShadow: <BoxShadow>[
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.14),
-                      blurRadius: 16,
-                      offset: const Offset(0, 6),
-                    ),
-                  ],
-                )
-              : const BoxDecoration(),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              TapRegion(
-                groupId: 'd-editor-menu-group-${block.id}',
-                child: _BlockDragHandle(
-                  key: ValueKey<String>('d-editor-drag-handle-${block.id}'),
-                  blockId: block.id,
-                  label: _labelForBlock(block),
-                  topPadding: _dragHandleTopOffset(block),
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: <Widget>[
+            Padding(
+              padding: isFullWidthImage ? EdgeInsets.zero : horizontalPadding,
+              child: Container(
+                decoration: isDraggingThis
+                    ? BoxDecoration(
+                        borderRadius: BorderRadius.circular(8),
+                        color: theme.colorScheme.surface,
+                        border: Border.all(
+                          color: theme.colorScheme.outlineVariant,
+                        ),
+                        boxShadow: <BoxShadow>[
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.14),
+                            blurRadius: 16,
+                            offset: const Offset(0, 6),
+                          ),
+                        ],
+                      )
+                    : const BoxDecoration(),
+                child: _buildEditableBlock(
+                  block: block,
                   enabled: enabled,
-                  isVisible:
-                      enabled &&
-                      (isHoveredThis ||
-                          isFocusedThis ||
-                          isMenuOpenThis ||
-                          isDraggingThis ||
-                          isPressedThis),
-                  isMenuOpen: isMenuOpenThis,
-                  isPressed: isPressedThis,
-                  isDragging: isDraggingThis,
-                  onDragStart: enabled
-                      ? (Offset globalPosition) =>
-                            _startBlockDrag(index, block.id, globalPosition)
-                      : null,
+                  isHovered: isHoveredThis,
+                  horizontalPadding: horizontalPadding,
                 ),
               ),
-              const SizedBox(width: 4),
-              Expanded(
-                child: _buildEditableBlock(block: block, enabled: enabled),
-              ),
-              const SizedBox(width: 4),
-              _BlockDeleteButton(
+            ),
+            Positioned(
+              top: 0,
+              right: horizontalPadding.right - _kFloatingControlGutterOffset,
+              child: _BlockDeleteButton(
                 key: ValueKey<String>('d-editor-remove-${block.id}'),
                 blockId: block.id,
                 label: _labelForBlock(block),
                 topPadding: _dragHandleTopOffset(block),
                 enabled: enabled,
                 isVisible: enabled && isHoveredThis && _draggingBlockId == null,
+                useOverlayBackdrop: isFullWidthImage,
                 onRemove: () => _handleRemove(block.id),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
 
     return _EditorOverlayChild(
       key: ValueKey<String>('d-editor-row-${block.id}'),
-      paintOrder: isDraggingThis ? 1 : 0,
+      paintOrder: isDraggingThis ? 2 : 0,
       child: Transform.translate(
         offset: isDraggingThis
             ? Offset(0, _dragCurrentLocalY - _dragStartLocalY)
@@ -3913,6 +4175,8 @@ class _DEditorViewState extends State<DEditorView> {
   Widget _buildEditableBlock({
     required EditorBlock block,
     required bool enabled,
+    required bool isHovered,
+    required EdgeInsets horizontalPadding,
   }) {
     if (block is ImageBlock) {
       return _EditableImageBlockItem(
@@ -3924,8 +4188,11 @@ class _DEditorViewState extends State<DEditorView> {
         captionFocusNode: _captionFocusNodes[block.id]!,
         chooseImageFocusNode: _chooseImageFocusNodes[block.id]!,
         focusNode: _focusNodes[block.id]!,
+        isHovered: isHovered,
         isFocused: _focusedBlockId == block.id,
         isMenuOpen: _openMenuBlockId == block.id,
+        isDraggingAnyBlock: _draggingBlockId != null,
+        horizontalPadding: horizontalPadding,
         enabled: enabled,
         historyShortcutsEnabled: enabled && _historyEnabled,
         onUndo: _performShortcutUndo,
@@ -3941,6 +4208,7 @@ class _DEditorViewState extends State<DEditorView> {
             ({
               String? src,
               String? alt,
+              ImageBlockWidth? width,
               String? caption,
               List<InlineTextStyle>? captionActiveStyles,
               bool fromUpload = false,
@@ -3948,6 +4216,7 @@ class _DEditorViewState extends State<DEditorView> {
               block.id,
               src: src,
               alt: alt,
+              width: width,
               caption: caption,
               captionActiveStyles: captionActiveStyles,
               fromUpload: fromUpload,
@@ -4086,6 +4355,7 @@ class _CompactInsertSlotTrigger extends StatefulWidget {
     this.forceHidden = false,
     required this.visibilityMode,
     required this.isScrollVisible,
+    this.horizontalPadding = EdgeInsets.zero,
     required this.onInsert,
   });
 
@@ -4095,6 +4365,7 @@ class _CompactInsertSlotTrigger extends StatefulWidget {
   final bool forceHidden;
   final _InsertSlotVisibilityMode visibilityMode;
   final bool isScrollVisible;
+  final EdgeInsets horizontalPadding;
   final ValueChanged<int> onInsert;
 
   @override
@@ -4190,7 +4461,110 @@ class _CompactInsertSlotTriggerState extends State<_CompactInsertSlotTrigger> {
 
     return _ZeroHeightFloatingSlot(
       key: ValueKey<String>('d-editor-insert-slot-${widget.index}'),
-      child: slotVisual,
+      child: Padding(padding: widget.horizontalPadding, child: slotVisual),
+    );
+  }
+}
+
+/// A layout wrapper that occupies 0 logical pixels in height while painting
+/// and hit-testing its left-gutter child at an explicit (left, top) offset.
+class _FloatingLeftGutterSlot extends SingleChildRenderObjectWidget {
+  const _FloatingLeftGutterSlot({
+    required this.left,
+    required this.top,
+    required super.child,
+  });
+
+  final double left;
+  final double top;
+
+  @override
+  _RenderFloatingLeftGutterSlot createRenderObject(BuildContext context) {
+    return _RenderFloatingLeftGutterSlot(left, top);
+  }
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderFloatingLeftGutterSlot renderObject,
+  ) {
+    renderObject
+      ..left = left
+      ..top = top;
+  }
+}
+
+class _RenderFloatingLeftGutterSlot extends RenderProxyBox {
+  _RenderFloatingLeftGutterSlot(this._left, this._top);
+
+  double _left;
+  double get left => _left;
+  set left(double value) {
+    if (_left != value) {
+      _left = value;
+      markNeedsPaint();
+    }
+  }
+
+  double _top;
+  double get top => _top;
+  set top(double value) {
+    if (_top != value) {
+      _top = value;
+      markNeedsPaint();
+    }
+  }
+
+  @override
+  double computeMinIntrinsicHeight(double width) => 0.0;
+
+  @override
+  double computeMaxIntrinsicHeight(double width) => 0.0;
+
+  @override
+  Size computeDryLayout(BoxConstraints constraints) {
+    final width = constraints.hasBoundedWidth ? constraints.maxWidth : 0.0;
+    return constraints.constrain(Size(width, 0.0));
+  }
+
+  @override
+  void performLayout() {
+    final currentChild = child;
+    final width = constraints.hasBoundedWidth ? constraints.maxWidth : 0.0;
+    if (currentChild != null) {
+      currentChild.layout(
+        BoxConstraints.loose(Size(width, double.infinity)),
+        parentUsesSize: true,
+      );
+    }
+    size = constraints.constrain(Size(width, 0.0));
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    final currentChild = child;
+    if (currentChild != null) {
+      context.paintChild(currentChild, offset + Offset(_left, _top));
+    }
+  }
+
+  @override
+  void applyPaintTransform(RenderBox child, Matrix4 transform) {
+    transform.translateByDouble(_left, _top, 0.0, 1.0);
+  }
+
+  @override
+  bool hitTest(BoxHitTestResult result, {required Offset position}) {
+    final currentChild = child;
+    if (currentChild == null) {
+      return false;
+    }
+    return result.addWithPaintOffset(
+      offset: Offset(_left, _top),
+      position: position,
+      hitTest: (BoxHitTestResult result, Offset transformed) {
+        return currentChild.hitTest(result, position: transformed);
+      },
     );
   }
 }
@@ -4354,6 +4728,7 @@ class _BlockDragHandle extends StatefulWidget {
     required this.isMenuOpen,
     required this.isPressed,
     required this.isDragging,
+    this.useOverlayBackdrop = false,
     required this.onDragStart,
     super.key,
   });
@@ -4366,6 +4741,7 @@ class _BlockDragHandle extends StatefulWidget {
   final bool isMenuOpen;
   final bool isPressed;
   final bool isDragging;
+  final bool useOverlayBackdrop;
   final GestureMultiDragStartCallback? onDragStart;
 
   @override
@@ -4385,14 +4761,18 @@ class _BlockDragHandleState extends State<_BlockDragHandle> {
             widget.isMenuOpen ||
             widget.isPressed);
 
-    final iconColor = isHighlighted
+    final iconColor = (isHighlighted || widget.useOverlayBackdrop)
         ? theme.colorScheme.onSurface
         : theme.colorScheme.onSurfaceVariant;
 
     final backgroundColor = widget.isDragging || widget.isMenuOpen
         ? theme.colorScheme.surfaceContainerHighest
         : isHighlighted
-        ? theme.colorScheme.surfaceContainerHigh
+        ? (widget.useOverlayBackdrop
+              ? theme.colorScheme.surface
+              : theme.colorScheme.surfaceContainerHigh)
+        : widget.useOverlayBackdrop
+        ? theme.colorScheme.surface.withValues(alpha: 0.88)
         : Colors.transparent;
 
     Widget handleVisual = AnimatedOpacity(
@@ -4407,6 +4787,15 @@ class _BlockDragHandleState extends State<_BlockDragHandle> {
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(6),
           color: backgroundColor,
+          boxShadow: widget.useOverlayBackdrop
+              ? <BoxShadow>[
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.16),
+                    blurRadius: 4,
+                    offset: const Offset(0, 1),
+                  ),
+                ]
+              : null,
         ),
         child: Icon(Icons.drag_indicator, size: 16, color: iconColor),
       ),
@@ -4462,6 +4851,109 @@ class _BlockDragHandleState extends State<_BlockDragHandle> {
   }
 }
 
+class _BlockInsertAfterButton extends StatefulWidget {
+  const _BlockInsertAfterButton({
+    required this.blockId,
+    required this.label,
+    required this.enabled,
+    required this.isVisible,
+    this.useOverlayBackdrop = false,
+    required this.onInsertAfter,
+    super.key,
+  });
+
+  final String blockId;
+  final String label;
+  final bool enabled;
+  final bool isVisible;
+  final bool useOverlayBackdrop;
+  final VoidCallback onInsertAfter;
+
+  @override
+  State<_BlockInsertAfterButton> createState() =>
+      _BlockInsertAfterButtonState();
+}
+
+class _BlockInsertAfterButtonState extends State<_BlockInsertAfterButton> {
+  bool _isHovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isHighlighted = widget.enabled && _isHovered;
+
+    final iconColor = (isHighlighted || widget.useOverlayBackdrop)
+        ? theme.colorScheme.onSurface
+        : theme.colorScheme.onSurfaceVariant;
+
+    final backgroundColor = isHighlighted
+        ? (widget.useOverlayBackdrop
+              ? theme.colorScheme.surface
+              : theme.colorScheme.surfaceContainerHigh)
+        : widget.useOverlayBackdrop
+        ? theme.colorScheme.surface.withValues(alpha: 0.88)
+        : Colors.transparent;
+
+    return IgnorePointer(
+      ignoring: !widget.isVisible,
+      child: AnimatedOpacity(
+        key: ValueKey<String>(
+          'd-editor-insert-after-opacity-${widget.blockId}',
+        ),
+        opacity: widget.isVisible ? 1.0 : 0.0,
+        duration: const Duration(milliseconds: 150),
+        child: Semantics(
+          button: true,
+          enabled: widget.enabled,
+          label: 'Insert Plain text below ${widget.label}',
+          child: Tooltip(
+            message: 'Add Plain text below',
+            child: MouseRegion(
+              cursor: widget.enabled
+                  ? SystemMouseCursors.click
+                  : SystemMouseCursors.forbidden,
+              onEnter: (_) {
+                if (!_isHovered) {
+                  setState(() => _isHovered = true);
+                }
+              },
+              onExit: (_) {
+                if (_isHovered) {
+                  setState(() => _isHovered = false);
+                }
+              },
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: widget.enabled ? widget.onInsertAfter : null,
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 120),
+                  width: 22,
+                  height: 22,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(6),
+                    color: backgroundColor,
+                    boxShadow: widget.useOverlayBackdrop
+                        ? <BoxShadow>[
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: 0.16),
+                              blurRadius: 4,
+                              offset: const Offset(0, 1),
+                            ),
+                          ]
+                        : null,
+                  ),
+                  child: Icon(Icons.add, size: 16, color: iconColor),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _BlockDeleteButton extends StatefulWidget {
   const _BlockDeleteButton({
     required this.blockId,
@@ -4469,6 +4961,7 @@ class _BlockDeleteButton extends StatefulWidget {
     required this.topPadding,
     required this.enabled,
     required this.isVisible,
+    this.useOverlayBackdrop = false,
     required this.onRemove,
     super.key,
   });
@@ -4478,6 +4971,7 @@ class _BlockDeleteButton extends StatefulWidget {
   final double topPadding;
   final bool enabled;
   final bool isVisible;
+  final bool useOverlayBackdrop;
   final VoidCallback onRemove;
 
   @override
@@ -4492,12 +4986,16 @@ class _BlockDeleteButtonState extends State<_BlockDeleteButton> {
     final theme = Theme.of(context);
     final isHighlighted = widget.enabled && _isHovered;
 
-    final iconColor = isHighlighted
+    final iconColor = (isHighlighted || widget.useOverlayBackdrop)
         ? theme.colorScheme.onSurface
         : theme.colorScheme.onSurfaceVariant;
 
     final backgroundColor = isHighlighted
-        ? theme.colorScheme.surfaceContainerHigh
+        ? (widget.useOverlayBackdrop
+              ? theme.colorScheme.surface
+              : theme.colorScheme.surfaceContainerHigh)
+        : widget.useOverlayBackdrop
+        ? theme.colorScheme.surface.withValues(alpha: 0.88)
         : Colors.transparent;
 
     return Padding(
@@ -4539,6 +5037,15 @@ class _BlockDeleteButtonState extends State<_BlockDeleteButton> {
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(6),
                       color: backgroundColor,
+                      boxShadow: widget.useOverlayBackdrop
+                          ? <BoxShadow>[
+                              BoxShadow(
+                                color: Colors.black.withValues(alpha: 0.16),
+                                blurRadius: 4,
+                                offset: const Offset(0, 1),
+                              ),
+                            ]
+                          : null,
                     ),
                     child: Icon(
                       Icons.delete_outline,
@@ -4557,7 +5064,12 @@ class _BlockDeleteButtonState extends State<_BlockDeleteButton> {
 }
 
 class _DropIndicatorSlot extends StatelessWidget {
-  const _DropIndicatorSlot({super.key});
+  const _DropIndicatorSlot({
+    this.horizontalPadding = EdgeInsets.zero,
+    super.key,
+  });
+
+  final EdgeInsets horizontalPadding;
 
   @override
   Widget build(BuildContext context) {
@@ -4565,30 +5077,33 @@ class _DropIndicatorSlot extends StatelessWidget {
     final accent = theme.colorScheme.primary;
 
     return _ZeroHeightFloatingSlot(
-      child: IgnorePointer(
-        child: SizedBox(
-          height: 8,
-          child: Row(
-            children: <Widget>[
-              Container(
-                width: 8,
-                height: 8,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: theme.colorScheme.surface,
-                  border: Border.all(color: accent, width: 2),
-                ),
-              ),
-              Expanded(
-                child: Container(
-                  height: 2,
+      child: Padding(
+        padding: horizontalPadding,
+        child: IgnorePointer(
+          child: SizedBox(
+            height: 8,
+            child: Row(
+              children: <Widget>[
+                Container(
+                  width: 8,
+                  height: 8,
                   decoration: BoxDecoration(
-                    color: accent,
-                    borderRadius: BorderRadius.circular(999),
+                    shape: BoxShape.circle,
+                    color: theme.colorScheme.surface,
+                    border: Border.all(color: accent, width: 2),
                   ),
                 ),
-              ),
-            ],
+                Expanded(
+                  child: Container(
+                    height: 2,
+                    decoration: BoxDecoration(
+                      color: accent,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -4744,7 +5259,7 @@ class _RenderEditorStack extends RenderBox
 
   @override
   void paint(PaintingContext context, Offset offset) {
-    for (final layer in const <int>[0, 1, 2]) {
+    for (final layer in const <int>[0, 1, 2, 3, 4]) {
       var child = firstChild;
       while (child != null) {
         final childParentData = child.parentData! as _EditorStackParentData;
@@ -4768,8 +5283,23 @@ class _RenderEditorStack extends RenderBox
   }
 
   @override
+  bool hitTest(BoxHitTestResult result, {required Offset position}) {
+    if (hitTestChildren(result, position: position)) {
+      result.add(BoxHitTestEntry(this, position));
+      return true;
+    }
+    if (size.contains(position)) {
+      if (hitTestSelf(position)) {
+        result.add(BoxHitTestEntry(this, position));
+        return true;
+      }
+    }
+    return false;
+  }
+
+  @override
   bool hitTestChildren(BoxHitTestResult result, {required Offset position}) {
-    for (final layer in const <int>[2, 1, 0]) {
+    for (final layer in const <int>[4, 3, 2, 1, 0]) {
       var child = lastChild;
       while (child != null) {
         final currentChild = child;
@@ -5462,6 +5992,9 @@ class _EditableTextBlockItemState extends State<_EditableTextBlockItem> {
                         style: meta.textStyle,
                         decoration: InputDecoration(
                           hintText: meta.placeholder,
+                          hintStyle: const TextStyle(
+                            color: _kEditorPlaceholderColor,
+                          ),
                           border: InputBorder.none,
                           isDense: true,
                           isCollapsed: true,
@@ -5642,8 +6175,11 @@ class _EditableImageBlockItem extends StatefulWidget {
     required this.captionFocusNode,
     required this.chooseImageFocusNode,
     required this.focusNode,
+    required this.isHovered,
     required this.isFocused,
     required this.isMenuOpen,
+    required this.isDraggingAnyBlock,
+    required this.horizontalPadding,
     required this.enabled,
     required this.historyShortcutsEnabled,
     required this.onUndo,
@@ -5671,8 +6207,11 @@ class _EditableImageBlockItem extends StatefulWidget {
   final FocusNode captionFocusNode;
   final FocusNode chooseImageFocusNode;
   final FocusNode focusNode;
+  final bool isHovered;
   final bool isFocused;
   final bool isMenuOpen;
+  final bool isDraggingAnyBlock;
+  final EdgeInsets horizontalPadding;
   final bool enabled;
   final bool historyShortcutsEnabled;
   final VoidCallback onUndo;
@@ -5687,6 +6226,7 @@ class _EditableImageBlockItem extends StatefulWidget {
   final void Function({
     String? src,
     String? alt,
+    ImageBlockWidth? width,
     String? caption,
     List<InlineTextStyle>? captionActiveStyles,
     bool fromUpload,
@@ -6075,6 +6615,10 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
     final hasInvalidPersistedSrc =
         widget.block.src.trim().isNotEmpty && !hasSafePersistedSrc;
     final hasImage = _previewBytes != null || hasSafePersistedSrc;
+    final isFullWidth = widget.block.width == ImageBlockWidth.full && hasImage;
+    final EdgeInsets contentInset = isFullWidth
+        ? widget.horizontalPadding
+        : EdgeInsets.zero;
 
     return OverlayPortal(
       controller: _overlayController,
@@ -6086,7 +6630,10 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
             link: _layerLink,
             showWhenUnlinked: false,
             followerAnchor: Alignment.bottomLeft,
-            offset: const Offset(0, -10),
+            offset: Offset(
+              isFullWidth ? widget.horizontalPadding.left : 0,
+              -10,
+            ),
             child: TapRegion(
               groupId: _tapGroupId,
               child: TapRegion(
@@ -6225,7 +6772,7 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
                   child: Stack(
                     clipBehavior: Clip.none,
                     children: <Widget>[
-                      if (widget.isFocused)
+                      if (widget.isFocused && !isFullWidth)
                         Positioned(
                           left: -6,
                           right: -6,
@@ -6249,6 +6796,7 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
                           if (_previewBytes != null)
                             _buildImageFrame(
                               theme: theme,
+                              isFullWidth: isFullWidth,
                               child: Opacity(
                                 opacity: _isUploading ? 0.6 : 1,
                                 child: Image.memory(
@@ -6256,7 +6804,10 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
                                   key: ValueKey<String>(
                                     'd-editor-image-preview-${widget.block.id}',
                                   ),
-                                  fit: BoxFit.contain,
+                                  width: isFullWidth ? double.infinity : null,
+                                  fit: isFullWidth
+                                      ? BoxFit.fitWidth
+                                      : BoxFit.contain,
                                   errorBuilder: (context, _, _) =>
                                       _buildPlaceholder(
                                         theme: theme,
@@ -6269,9 +6820,14 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
                           else if (hasSafePersistedSrc)
                             _buildImageFrame(
                               theme: theme,
+                              isFullWidth: isFullWidth,
                               child: buildSafeEditorImage(
                                 src: widget.block.src,
                                 alt: widget.block.alt,
+                                width: isFullWidth ? double.infinity : null,
+                                fit: isFullWidth
+                                    ? BoxFit.fitWidth
+                                    : BoxFit.contain,
                                 imageKey: ValueKey<String>(
                                   'd-editor-image-preview-${widget.block.id}',
                                 ),
@@ -6298,187 +6854,204 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
                             ),
                           if (widget.isFocused) ...<Widget>[
                             const SizedBox(height: 6),
-                            Shortcuts(
-                              shortcuts: const <ShortcutActivator, Intent>{
-                                SingleActivator(
-                                  LogicalKeyboardKey.keyB,
-                                  meta: true,
-                                ): _ToggleInlineStyleIntent(
-                                  InlineTextStyle.bold,
-                                ),
-                                SingleActivator(
-                                  LogicalKeyboardKey.keyB,
-                                  control: true,
-                                ): _ToggleInlineStyleIntent(
-                                  InlineTextStyle.bold,
-                                ),
-                                SingleActivator(
-                                  LogicalKeyboardKey.keyI,
-                                  meta: true,
-                                ): _ToggleInlineStyleIntent(
-                                  InlineTextStyle.italic,
-                                ),
-                                SingleActivator(
-                                  LogicalKeyboardKey.keyI,
-                                  control: true,
-                                ): _ToggleInlineStyleIntent(
-                                  InlineTextStyle.italic,
-                                ),
-                                SingleActivator(
-                                  LogicalKeyboardKey.keyU,
-                                  meta: true,
-                                ): _ToggleInlineStyleIntent(
-                                  InlineTextStyle.underline,
-                                ),
-                                SingleActivator(
-                                  LogicalKeyboardKey.keyU,
-                                  control: true,
-                                ): _ToggleInlineStyleIntent(
-                                  InlineTextStyle.underline,
-                                ),
-                                SingleActivator(
-                                  LogicalKeyboardKey.keyX,
-                                  meta: true,
-                                  shift: true,
-                                ): _ToggleInlineStyleIntent(
-                                  InlineTextStyle.strikethrough,
-                                ),
-                                SingleActivator(
-                                  LogicalKeyboardKey.keyX,
-                                  control: true,
-                                  shift: true,
-                                ): _ToggleInlineStyleIntent(
-                                  InlineTextStyle.strikethrough,
-                                ),
-                              },
-                              child: Actions(
-                                actions: <Type, Action<Intent>>{
-                                  _ToggleInlineStyleIntent:
-                                      CallbackAction<_ToggleInlineStyleIntent>(
-                                        onInvoke: (intent) {
-                                          _handleToggleCaptionStyle(
-                                            intent.style,
-                                          );
-                                          return null;
-                                        },
-                                      ),
+                            Padding(
+                              padding: contentInset,
+                              child: Shortcuts(
+                                shortcuts: const <ShortcutActivator, Intent>{
+                                  SingleActivator(
+                                    LogicalKeyboardKey.keyB,
+                                    meta: true,
+                                  ): _ToggleInlineStyleIntent(
+                                    InlineTextStyle.bold,
+                                  ),
+                                  SingleActivator(
+                                    LogicalKeyboardKey.keyB,
+                                    control: true,
+                                  ): _ToggleInlineStyleIntent(
+                                    InlineTextStyle.bold,
+                                  ),
+                                  SingleActivator(
+                                    LogicalKeyboardKey.keyI,
+                                    meta: true,
+                                  ): _ToggleInlineStyleIntent(
+                                    InlineTextStyle.italic,
+                                  ),
+                                  SingleActivator(
+                                    LogicalKeyboardKey.keyI,
+                                    control: true,
+                                  ): _ToggleInlineStyleIntent(
+                                    InlineTextStyle.italic,
+                                  ),
+                                  SingleActivator(
+                                    LogicalKeyboardKey.keyU,
+                                    meta: true,
+                                  ): _ToggleInlineStyleIntent(
+                                    InlineTextStyle.underline,
+                                  ),
+                                  SingleActivator(
+                                    LogicalKeyboardKey.keyU,
+                                    control: true,
+                                  ): _ToggleInlineStyleIntent(
+                                    InlineTextStyle.underline,
+                                  ),
+                                  SingleActivator(
+                                    LogicalKeyboardKey.keyX,
+                                    meta: true,
+                                    shift: true,
+                                  ): _ToggleInlineStyleIntent(
+                                    InlineTextStyle.strikethrough,
+                                  ),
+                                  SingleActivator(
+                                    LogicalKeyboardKey.keyX,
+                                    control: true,
+                                    shift: true,
+                                  ): _ToggleInlineStyleIntent(
+                                    InlineTextStyle.strikethrough,
+                                  ),
                                 },
-                                child: TextField(
-                                  key: ValueKey<String>(
-                                    'd-editor-image-caption-${widget.block.id}',
-                                  ),
-                                  controller: widget.captionController,
-                                  focusNode: widget.captionFocusNode,
-                                  enabled: widget.enabled,
-                                  minLines: 1,
-                                  maxLines: null,
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    fontSize: 14,
-                                    height: 1.45,
-                                    color: theme.colorScheme.onSurfaceVariant,
-                                  ),
-                                  decoration: const InputDecoration(
-                                    hintText: 'Add a caption…',
-                                    border: InputBorder.none,
-                                    isDense: true,
-                                    isCollapsed: true,
-                                    contentPadding: EdgeInsets.zero,
-                                  ),
-                                  onChanged: (nextCaption) =>
-                                      widget.onImageChanged(
-                                        caption: nextCaption,
-                                        captionActiveStyles:
-                                            _pendingCaptionTypingStyles.value,
+                                child: Actions(
+                                  actions: <Type, Action<Intent>>{
+                                    _ToggleInlineStyleIntent:
+                                        CallbackAction<
+                                          _ToggleInlineStyleIntent
+                                        >(
+                                          onInvoke: (intent) {
+                                            _handleToggleCaptionStyle(
+                                              intent.style,
+                                            );
+                                            return null;
+                                          },
+                                        ),
+                                  },
+                                  child: TextField(
+                                    key: ValueKey<String>(
+                                      'd-editor-image-caption-${widget.block.id}',
+                                    ),
+                                    controller: widget.captionController,
+                                    focusNode: widget.captionFocusNode,
+                                    enabled: widget.enabled,
+                                    minLines: 1,
+                                    maxLines: null,
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      fontSize: 14,
+                                      height: 1.45,
+                                      color: theme.colorScheme.onSurfaceVariant,
+                                    ),
+                                    decoration: const InputDecoration(
+                                      hintText: 'Add a caption…',
+                                      hintStyle: TextStyle(
+                                        color: _kEditorPlaceholderColor,
                                       ),
+                                      border: InputBorder.none,
+                                      isDense: true,
+                                      isCollapsed: true,
+                                      contentPadding: EdgeInsets.zero,
+                                    ),
+                                    onChanged: (nextCaption) =>
+                                        widget.onImageChanged(
+                                          caption: nextCaption,
+                                          captionActiveStyles:
+                                              _pendingCaptionTypingStyles.value,
+                                        ),
+                                  ),
                                 ),
                               ),
                             ),
                           ] else if (widget.block.caption != null &&
                               widget.block.caption!.isNotEmpty) ...<Widget>[
                             const SizedBox(height: 6),
-                            if (widget.block.captionMarks.isEmpty)
-                              Text(
-                                widget.block.caption!,
-                                key: ValueKey<String>(
-                                  'd-editor-image-caption-text-${widget.block.id}',
-                                ),
-                                textAlign: TextAlign.center,
-                                style: TextStyle(
-                                  fontSize: 14,
-                                  height: 1.45,
-                                  color: theme.colorScheme.onSurfaceVariant,
-                                ),
-                              )
-                            else
-                              Text.rich(
-                                buildFormattedTextSpan(
-                                  widget.block.caption!,
-                                  widget.block.captionMarks,
-                                  baseStyle: TextStyle(
-                                    fontSize: 14,
-                                    height: 1.45,
-                                    color: theme.colorScheme.onSurfaceVariant,
-                                  ),
-                                ),
-                                key: ValueKey<String>(
-                                  'd-editor-image-caption-text-${widget.block.id}',
-                                ),
-                                textAlign: TextAlign.center,
-                              ),
+                            Padding(
+                              padding: contentInset,
+                              child: widget.block.captionMarks.isEmpty
+                                  ? Text(
+                                      widget.block.caption!,
+                                      key: ValueKey<String>(
+                                        'd-editor-image-caption-text-${widget.block.id}',
+                                      ),
+                                      textAlign: TextAlign.center,
+                                      style: TextStyle(
+                                        fontSize: 14,
+                                        height: 1.45,
+                                        color:
+                                            theme.colorScheme.onSurfaceVariant,
+                                      ),
+                                    )
+                                  : Text.rich(
+                                      buildFormattedTextSpan(
+                                        widget.block.caption!,
+                                        widget.block.captionMarks,
+                                        baseStyle: TextStyle(
+                                          fontSize: 14,
+                                          height: 1.45,
+                                          color: theme
+                                              .colorScheme
+                                              .onSurfaceVariant,
+                                        ),
+                                      ),
+                                      key: ValueKey<String>(
+                                        'd-editor-image-caption-text-${widget.block.id}',
+                                      ),
+                                      textAlign: TextAlign.center,
+                                    ),
+                            ),
                           ],
                           if (_errorMessage != null) ...<Widget>[
                             const SizedBox(height: 8),
-                            Container(
-                              key: ValueKey<String>(
-                                'd-editor-image-error-${widget.block.id}',
-                              ),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 8,
-                              ),
-                              decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(6),
-                                color: theme.colorScheme.errorContainer,
-                              ),
-                              child: Row(
-                                children: <Widget>[
-                                  Expanded(
-                                    child: Text(
-                                      _errorMessage!,
-                                      style: theme.textTheme.bodySmall
-                                          ?.copyWith(
-                                            color: theme
-                                                .colorScheme
-                                                .onErrorContainer,
-                                          ),
-                                    ),
-                                  ),
-                                  if (widget.enabled &&
-                                      ((_lastPickedImage != null &&
-                                              hasUploadConfig) ||
-                                          (_lastRemoteUrl != null &&
-                                              widget.onImportImageUrl != null)))
-                                    TextButton(
-                                      key: ValueKey<String>(
-                                        'd-editor-image-retry-${widget.block.id}',
+                            Padding(
+                              padding: contentInset,
+                              child: Container(
+                                key: ValueKey<String>(
+                                  'd-editor-image-error-${widget.block.id}',
+                                ),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 8,
+                                ),
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(6),
+                                  color: theme.colorScheme.errorContainer,
+                                ),
+                                child: Row(
+                                  children: <Widget>[
+                                    Expanded(
+                                      child: Text(
+                                        _errorMessage!,
+                                        style: theme.textTheme.bodySmall
+                                            ?.copyWith(
+                                              color: theme
+                                                  .colorScheme
+                                                  .onErrorContainer,
+                                            ),
                                       ),
-                                      onPressed: () {
-                                        final last = _lastPickedImage;
-                                        if (last != null) {
-                                          unawaited(_uploadPickedImage(last));
-                                          return;
-                                        }
-                                        final lastUrl = _lastRemoteUrl;
-                                        if (lastUrl != null) {
-                                          unawaited(
-                                            _importRemoteImageUrl(lastUrl),
-                                          );
-                                        }
-                                      },
-                                      child: const Text('Retry'),
                                     ),
-                                ],
+                                    if (widget.enabled &&
+                                        ((_lastPickedImage != null &&
+                                                hasUploadConfig) ||
+                                            (_lastRemoteUrl != null &&
+                                                widget.onImportImageUrl !=
+                                                    null)))
+                                      TextButton(
+                                        key: ValueKey<String>(
+                                          'd-editor-image-retry-${widget.block.id}',
+                                        ),
+                                        onPressed: () {
+                                          final last = _lastPickedImage;
+                                          if (last != null) {
+                                            unawaited(_uploadPickedImage(last));
+                                            return;
+                                          }
+                                          final lastUrl = _lastRemoteUrl;
+                                          if (lastUrl != null) {
+                                            unawaited(
+                                              _importRemoteImageUrl(lastUrl),
+                                            );
+                                          }
+                                        },
+                                        child: const Text('Retry'),
+                                      ),
+                                  ],
+                                ),
                               ),
                             ),
                           ],
@@ -6495,13 +7068,54 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
     );
   }
 
-  Widget _buildImageFrame({required ThemeData theme, required Widget child}) {
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(8),
+  Widget _buildImageFrame({
+    required ThemeData theme,
+    required bool isFullWidth,
+    required Widget child,
+  }) {
+    final isToggleVisible =
+        widget.enabled &&
+        !widget.isDraggingAnyBlock &&
+        (widget.isHovered || widget.isFocused || widget.isMenuOpen);
+
+    final Widget frame = ClipRRect(
+      key: ValueKey<String>('d-editor-image-frame-${widget.block.id}'),
+      borderRadius: isFullWidth ? BorderRadius.zero : BorderRadius.circular(8),
       child: Stack(
         alignment: Alignment.center,
         children: <Widget>[
           child,
+          if (widget.isFocused && isFullWidth)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    border: Border.all(
+                      color: theme.colorScheme.outline,
+                      width: 2,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          Positioned(
+            top: 8,
+            right: isFullWidth ? widget.horizontalPadding.right + 8 : 8,
+            child: _ImageWidthToggleButton(
+              key: ValueKey<String>(
+                'd-editor-image-width-toggle-${widget.block.id}',
+              ),
+              blockId: widget.block.id,
+              isFullWidth: isFullWidth,
+              enabled: widget.enabled,
+              isVisible: isToggleVisible,
+              onToggle: () => widget.onImageChanged(
+                width: isFullWidth
+                    ? ImageBlockWidth.standard
+                    : ImageBlockWidth.full,
+              ),
+            ),
+          ),
           if (_isUploading)
             Positioned.fill(
               child: Container(
@@ -6534,6 +7148,9 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
         ],
       ),
     );
+    return isFullWidth
+        ? frame
+        : Align(alignment: Alignment.centerLeft, child: frame);
   }
 
   Widget _buildPlaceholder({
@@ -6922,6 +7539,7 @@ class _FloatingImageMenuBar extends StatelessWidget {
                 style: theme.textTheme.bodySmall,
                 decoration: const InputDecoration(
                   hintText: 'Alt text…',
+                  hintStyle: TextStyle(color: _kEditorPlaceholderColor),
                   isDense: true,
                   contentPadding: EdgeInsets.symmetric(
                     horizontal: 8,
@@ -7016,6 +7634,99 @@ class _BlockOverflowMenuButton extends StatelessWidget {
           child: const Text('Duplicate'),
         ),
       ],
+    );
+  }
+}
+
+class _ImageWidthToggleButton extends StatefulWidget {
+  const _ImageWidthToggleButton({
+    required this.blockId,
+    required this.isFullWidth,
+    required this.enabled,
+    required this.isVisible,
+    required this.onToggle,
+    super.key,
+  });
+
+  final String blockId;
+  final bool isFullWidth;
+  final bool enabled;
+  final bool isVisible;
+  final VoidCallback onToggle;
+
+  @override
+  State<_ImageWidthToggleButton> createState() =>
+      _ImageWidthToggleButtonState();
+}
+
+class _ImageWidthToggleButtonState extends State<_ImageWidthToggleButton> {
+  bool _isHovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final label = widget.isFullWidth
+        ? 'Reset image width'
+        : 'Expand image to full width';
+
+    return IgnorePointer(
+      ignoring: !widget.isVisible,
+      child: AnimatedOpacity(
+        key: ValueKey<String>(
+          'd-editor-image-width-toggle-opacity-${widget.blockId}',
+        ),
+        opacity: widget.isVisible ? 1.0 : 0.0,
+        duration: const Duration(milliseconds: 150),
+        child: Semantics(
+          button: true,
+          enabled: widget.enabled,
+          toggled: widget.isFullWidth,
+          label: label,
+          child: Tooltip(
+            message: label,
+            child: MouseRegion(
+              cursor: widget.enabled
+                  ? SystemMouseCursors.click
+                  : SystemMouseCursors.forbidden,
+              onEnter: (_) {
+                if (!_isHovered) {
+                  setState(() => _isHovered = true);
+                }
+              },
+              onExit: (_) {
+                if (_isHovered) {
+                  setState(() => _isHovered = false);
+                }
+              },
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: widget.enabled ? widget.onToggle : null,
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 120),
+                  width: 28,
+                  height: 28,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(6),
+                    color: _isHovered
+                        ? const Color(0xE60F172A)
+                        : const Color(0xB80F172A),
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.22),
+                    ),
+                  ),
+                  child: Icon(
+                    widget.isFullWidth
+                        ? Icons.close_fullscreen
+                        : Icons.open_in_full,
+                    size: 15,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

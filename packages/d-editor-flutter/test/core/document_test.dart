@@ -941,5 +941,94 @@ void main() {
         throwsA(isA<DocumentValidationException>()),
       );
     });
+
+    test('supports optional image width ("default" | "full"), omits "default" in canonical JSON, and preserves width across edits & duplication', () {
+      final defaultImg = createImageBlock(
+        'blk_img_1',
+        src: 'https://cdn.example.com/a.jpg',
+        alt: 'Default',
+      );
+      final fullImg = createImageBlock(
+        'blk_img_2',
+        src: 'https://cdn.example.com/b.jpg',
+        alt: 'Wide',
+        width: ImageBlockWidth.full,
+        caption: 'Panorama',
+      );
+
+      var doc = insertBlock(createEmptyDocument('doc_img_width'), defaultImg);
+      doc = insertBlock(doc, fullImg);
+      final json = serializeDocument(doc);
+      expect(json, isNot(contains('"width":"default"')));
+      expect(
+        json,
+        contains(
+          '"src":"https://cdn.example.com/b.jpg","alt":"Wide","width":"full","caption":"Panorama"',
+        ),
+      );
+      expect(deserializeDocument(json), equals(doc));
+
+      // Preserves width across alt update, caption edit/style, and duplication
+      final editedAlt = updateImageBlock(doc, 'blk_img_2', alt: 'Updated');
+      expect(
+        (editedAlt.blocks[1] as ImageBlock).width,
+        equals(ImageBlockWidth.full),
+      );
+
+      final editedCaption = applyImageCaptionEdit(
+        editedAlt,
+        'blk_img_2',
+        'New caption',
+      );
+      expect(
+        (editedCaption.blocks[1] as ImageBlock).width,
+        equals(ImageBlockWidth.full),
+      );
+
+      final styledCaption = toggleImageCaptionStyle(
+        editedCaption,
+        'blk_img_2',
+        InlineTextStyle.bold,
+        0,
+        3,
+      );
+      expect(
+        (styledCaption.blocks[1] as ImageBlock).width,
+        equals(ImageBlockWidth.full),
+      );
+
+      final dup = duplicateBlock(styledCaption, 'blk_img_2');
+      expect(
+        (dup.document.blocks[2] as ImageBlock).width,
+        equals(ImageBlockWidth.full),
+      );
+
+      // Toggling back to standard omits width in canonical JSON and changes equality
+      final resetDoc = updateImageBlock(
+        doc,
+        'blk_img_2',
+        width: ImageBlockWidth.standard,
+      );
+      expect(serializeDocument(resetDoc), isNot(contains('"width"')));
+      expect(doc == resetDoc, isFalse);
+
+      // Rejects invalid width values
+      expect(
+        () => DocumentEnvelopeV1.fromJson(<String, Object?>{
+          'schemaVersion': 1,
+          'id': 'doc_bad_width',
+          'blocks': <Object?>[
+            <String, Object?>{
+              'id': 'blk_1',
+              'type': 'image',
+              'src': 'https://cdn.example.com/a.jpg',
+              'alt': 'Bad',
+              'width': 'wide',
+            },
+          ],
+        }),
+        throwsA(isA<DocumentValidationException>()),
+      );
+    });
   });
 }

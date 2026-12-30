@@ -93,7 +93,9 @@ class _PostEditorScreenState extends State<PostEditorScreen> {
           document: _doc,
           historyController: _historyController,
           // Built-in container-width responsive padding is enabled by default
-          // (<640: 16x12, 640+: 24x24, 960+: 32x48, 1300+: 40x96).
+          // (<640: 16x32, 640+: 24x40, 960+: 32x64, 1300+: 40x112).
+          // In edit mode, the 6-dot and delete buttons float over the
+          // horizontal padding gutters so content aligns 1:1 with DEditorViewer.
           // Override with DEditorPadding.zero, DEditorPadding.all(...),
           // DEditorPadding.symmetric(...), or DEditorPadding.responsive(...).
           padding: DEditorPadding.defaults,

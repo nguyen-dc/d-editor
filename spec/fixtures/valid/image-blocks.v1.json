@@ -26,12 +26,20 @@
     },
     {
       "id": "blk_004",
+      "type": "image",
+      "src": "https://picsum.photos/id/1015/1400/600",
+      "alt": "Wide river valley cutting through pine-covered cliffs",
+      "width": "full",
+      "caption": "Full-bleed editorial panorama spanning the entire editor width."
+    },
+    {
+      "id": "blk_005",
       "type": "heading",
       "level": 2,
       "text": "Draft Image Placeholder"
     },
     {
-      "id": "blk_005",
+      "id": "blk_006",
       "type": "image",
       "src": "",
       "alt": ""

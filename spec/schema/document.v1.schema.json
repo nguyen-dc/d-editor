@@ -122,9 +122,14 @@
         }
       }
     },
+    "imageWidth": {
+      "type": "string",
+      "enum": ["default", "full"],
+      "description": "Display width preset for an image block. Defaults to \"default\" (omitted in canonical JSON)."
+    },
     "imageBlock": {
       "type": "object",
-      "description": "Image block referencing an uploaded media URL with accessible alternative text and an optional visible caption.",
+      "description": "Image block referencing an uploaded media URL with accessible alternative text, optional display width preset, and an optional visible caption.",
       "required": ["id", "type", "src", "alt"],
       "additionalProperties": false,
       "properties": {
@@ -145,6 +150,10 @@
         "alt": {
           "type": "string",
           "description": "Accessible alternative text describing the image."
+        },
+        "width": {
+          "$ref": "#/$defs/imageWidth",
+          "description": "Optional display width preset (\"default\" or \"full\"; omitted in canonical JSON when \"default\")."
         },
         "caption": {
           "type": "string",

@@ -64,7 +64,7 @@ const STARTER_DOC: DocumentEnvelopeV1 = parseDocument({
     {
       id: 'blk_004',
       type: 'text',
-      text: 'Hover between blocks to insert a Plain text block, or type "/" in any empty Plain text or Heading block to pick a component.',
+      text: 'Click the "+" button under any block’s left 6-dot handle (or hover at the top) to insert a Plain text block, or type "/" in any empty Plain text or Heading block to pick a component.',
     },
   ],
 });
@@ -128,13 +128,13 @@ function resolveStoryPadding(preset: PaddingPreset): DEditorPadding | undefined 
     case 'none':
       return 0;
     case 'fixed':
-      return { block: 20, inline: 28 };
+      return { block: 20, inline: 36 };
     case 'custom-responsive':
       return {
-        compact: { block: 12, inline: 8 },
-        medium: { block: 20, inline: 24 },
+        compact: { block: 12, inline: 28 },
+        medium: { block: 20, inline: 36 },
         wide: { block: 32, inline: 56 },
-        extraWide: { block: 48, inline: 112 },
+        extraWide: { block: 48, inline: 120 },
       };
   }
 }
@@ -216,14 +216,14 @@ function buildLiveSnippet(args: DEditorStoryArgs): string {
   if (args.paddingPreset === 'none') {
     lines.push('      padding={0}');
   } else if (args.paddingPreset === 'fixed') {
-    lines.push('      padding={{ block: 20, inline: 28 }}');
+    lines.push('      padding={{ block: 20, inline: 36 }}');
   } else if (args.paddingPreset === 'custom-responsive') {
     lines.push(
       '      padding={{',
-      '        compact: { block: 12, inline: 8 },',
-      '        medium: { block: 20, inline: 24 },',
+      '        compact: { block: 12, inline: 28 },',
+      '        medium: { block: 20, inline: 36 },',
       '        wide: { block: 32, inline: 56 },',
-      '        extraWide: { block: 48, inline: 112 },',
+      '        extraWide: { block: 48, inline: 120 },',
       '      }}',
     );
   }
@@ -616,15 +616,15 @@ export const CustomStyling: Story = {
 
 function getResponsiveTierLabel(width: number): string {
   if (width >= 1300) {
-    return 'extraWide (>= 1300px) · 40px × 96px';
+    return 'extraWide (>= 1300px) · 40px × 112px';
   }
   if (width >= 960) {
-    return 'wide (960–1299px) · 32px × 48px';
+    return 'wide (960–1299px) · 32px × 64px';
   }
   if (width >= 640) {
-    return 'medium (640–959px) · 24px × 24px';
+    return 'medium (640–959px) · 24px × 40px';
   }
-  return 'compact (< 640px) · 16px × 12px';
+  return 'compact (< 640px) · 16px × 32px';
 }
 
 function ResponsivePaddingLab(): ReactElement {

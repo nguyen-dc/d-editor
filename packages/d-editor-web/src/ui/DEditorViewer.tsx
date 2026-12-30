@@ -29,10 +29,10 @@ export interface DEditorViewerProps {
   /**
    * Optional outer padding configuration for the read-only viewer.
    * Defaults to the same container-width responsive tiers as `DEditor`:
-   * - `< 640px`: `16px` vertical × `12px` horizontal
-   * - `640px–959px`: `24px` vertical × `24px` horizontal
-   * - `960px–1299px`: `32px` vertical × `48px` horizontal
-   * - `>= 1300px`: `40px` vertical × `96px` horizontal
+   * - `< 640px`: `16px` vertical × `32px` horizontal
+   * - `640px–959px`: `24px` vertical × `40px` horizontal
+   * - `960px–1299px`: `32px` vertical × `64px` horizontal
+   * - `>= 1300px`: `40px` vertical × `112px` horizontal
    *
    * Pass `0` to disable built-in padding, a fixed/per-side value, or custom
    * responsive tiers/breakpoints.
@@ -46,12 +46,14 @@ interface SafeViewerImageProps {
   readonly src: string;
   readonly alt: string;
   readonly isFirstImage: boolean;
+  readonly isFullWidth: boolean;
 }
 
 function SafeViewerImage({
   src,
   alt,
   isFirstImage,
+  isFullWidth,
 }: SafeViewerImageProps): ReactElement {
   const [fallbackUrl, setFallbackUrl] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -126,9 +128,10 @@ function SafeViewerImage({
       onError={handleError}
       style={{
         display: 'block',
+        width: isFullWidth ? '100%' : undefined,
         maxWidth: '100%',
         height: 'auto',
-        borderRadius: '8px',
+        borderRadius: isFullWidth ? 0 : '8px',
       }}
     />
   );
@@ -142,12 +145,14 @@ function renderReadOnlyBlock(
 
   if (isImageBlock(block)) {
     const safeSrc = isSafeImageSrc(block.src) ? block.src : null;
+    const isFullWidth = block.width === 'full';
     return (
       <figure
         key={block.id}
         data-d-editor-viewer-block=""
         data-block-id={block.id}
         data-block-type="image"
+        data-image-width={isFullWidth ? 'full' : 'default'}
         data-image-empty={safeSrc === null ? 'true' : undefined}
         style={{
           margin: 0,
@@ -156,11 +161,24 @@ function renderReadOnlyBlock(
         }}
       >
         {safeSrc !== null ? (
-          <SafeViewerImage
-            src={safeSrc}
-            alt={block.alt}
-            isFirstImage={isFirstImage}
-          />
+          <div
+            data-d-editor-image-frame={block.id}
+            data-image-width={isFullWidth ? 'full' : 'default'}
+            style={{
+              ...(isFullWidth
+                ? {}
+                : { width: 'fit-content', maxWidth: '100%' }),
+              borderRadius: isFullWidth ? 0 : '8px',
+              overflow: 'hidden',
+            }}
+          >
+            <SafeViewerImage
+              src={safeSrc}
+              alt={block.alt}
+              isFirstImage={isFirstImage}
+              isFullWidth={isFullWidth}
+            />
+          </div>
         ) : (
           <div
             style={{

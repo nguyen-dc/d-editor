@@ -59,10 +59,10 @@ export const DEFAULT_EDITOR_PADDING_BREAKPOINTS = {
 } as const;
 
 export const DEFAULT_EDITOR_PADDING = {
-  compact: { block: 16, inline: 12 },
-  medium: { block: 24, inline: 24 },
-  wide: { block: 32, inline: 48 },
-  extraWide: { block: 40, inline: 96 },
+  compact: { block: 16, inline: 32 },
+  medium: { block: 24, inline: 40 },
+  wide: { block: 32, inline: 64 },
+  extraWide: { block: 40, inline: 112 },
 } as const;
 
 interface ResolvedSides {
@@ -160,10 +160,20 @@ export const EDITOR_PADDING_BASE_STYLES = `
   --_d-pad-bottom: var(--d-editor-padding-bottom-compact, var(--d-editor-padding-block-compact, ${DEFAULT_EDITOR_PADDING.compact.block}px));
   --_d-pad-left: var(--d-editor-padding-left-compact, var(--d-editor-padding-inline-compact, ${DEFAULT_EDITOR_PADDING.compact.inline}px));
   --_d-pad-right: var(--d-editor-padding-right-compact, var(--d-editor-padding-inline-compact, ${DEFAULT_EDITOR_PADDING.compact.inline}px));
+  --_d-pad-inline-start: var(--d-editor-padding-left, var(--d-editor-padding-inline, var(--_d-pad-left)));
+  --_d-pad-inline-end: var(--d-editor-padding-right, var(--d-editor-padding-inline, var(--_d-pad-right)));
   padding-block-start: var(--d-editor-padding-top, var(--d-editor-padding-block, var(--_d-pad-top)));
   padding-block-end: var(--d-editor-padding-bottom, var(--d-editor-padding-block, var(--_d-pad-bottom)));
-  padding-inline-start: var(--d-editor-padding-left, var(--d-editor-padding-inline, var(--_d-pad-left)));
-  padding-inline-end: var(--d-editor-padding-right, var(--d-editor-padding-inline, var(--_d-pad-right)));
+  padding-inline-start: var(--_d-pad-inline-start);
+  padding-inline-end: var(--_d-pad-inline-end);
+}
+
+:where([data-d-editor] [data-d-editor-image-frame][data-image-width="full"], [data-d-editor-viewer] [data-d-editor-image-frame][data-image-width="full"]) {
+  margin-inline-start: calc(-1 * var(--_d-pad-inline-start, 0px));
+  margin-inline-end: calc(-1 * var(--_d-pad-inline-end, 0px));
+  inline-size: calc(100% + var(--_d-pad-inline-start, 0px) + var(--_d-pad-inline-end, 0px));
+  max-inline-size: none;
+  border-radius: 0;
 }
 ${buildBreakpointRulesCss(
   DEFAULT_TIER_SELECTOR,

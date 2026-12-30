@@ -171,6 +171,7 @@ function areBlocksEqual(a: EditorBlock, b: EditorBlock): boolean {
         b.type === 'image' &&
         a.src === b.src &&
         a.alt === b.alt &&
+        (a.width ?? 'default') === (b.width ?? 'default') &&
         (a.caption ?? '') === (b.caption ?? '') &&
         areTextMarksEqual(a.captionMarks, b.captionMarks)
       );

@@ -293,7 +293,7 @@ function OverviewWorkbench(): ReactElement {
       <div className="d-story-split">
         <SurfaceCard
           title="3. Live Interactive Workbench (DEditor)"
-          subtitle="Try hovering the left edge for the 6-dot handle, selecting text to format, inserting blocks between items, or pasting Markdown."
+          subtitle="Try hovering or focusing a block for the left 6-dot handle and + button, selecting text to format, or pasting Markdown."
           padding="0"
           actions={
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
@@ -395,8 +395,11 @@ function OverviewWorkbench(): ReactElement {
                   </td>
                 </tr>
                 <tr>
-                  <td>Insert Plain text at top / between / bottom</td>
-                  <td>Click the inline <strong>+ Insert</strong> button</td>
+                  <td>Insert Plain text at top or below any block</td>
+                  <td>
+                    Click <strong>+ Insert at top</strong> or the left-gutter{' '}
+                    <strong>+</strong> button under any block’s 6-dot handle
+                  </td>
                 </tr>
                 <tr>
                   <td>Open block menu / Drag to reorder</td>
