@@ -1,9 +1,10 @@
 name: d_editor
-description: >-
-  Strict Dart/Flutter editor library governed by the shared d-editor document
+description: Strict Dart/Flutter editor library governed by the shared d-editor document
   contract.
 version: 0.1.5
 publish_to: none
+funding:
+  - https://github.com/sponsors/nguyen-dc
 environment:
   sdk: ^3.13.0
   flutter: '>=3.47.0'
