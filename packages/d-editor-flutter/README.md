@@ -153,3 +153,7 @@ void validatePayload(String rawJson) {
   print('Valid document ${doc.id}: $normalized');
 }
 ```
+
+## Support
+
+If you find `d_editor` useful, consider sponsoring development via [GitHub Sponsors](https://github.com/sponsors/nguyen-dc).

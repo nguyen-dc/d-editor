@@ -149,6 +149,10 @@ export async function POST(req: Request) {
 - `className?: string` — Optional CSS class applied to the root container.
 - `emptyMessage?: string` — Optional fallback text shown when `document.blocks` is empty.
 
+## Support
+
+If you find `@nguyendc/d-editor` useful, consider sponsoring development via [GitHub Sponsors](https://github.com/sponsors/nguyen-dc).
+
 ## License
 
 Apache-2.0 — see [LICENSE](./LICENSE).

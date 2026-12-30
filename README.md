@@ -1,5 +1,7 @@
 # d-editor
 
+[![Sponsor on GitHub](https://img.shields.io/badge/Sponsor-nguyen--dc-ea4aaa?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/nguyen-dc)
+
 Cross-platform editor monorepo for Next.js/TypeScript (`packages/d-editor-web`) and Dart/Flutter (`packages/d-editor-flutter`), governed by a shared contract in `spec/`.
 
 - **Interactive Web Docs (Storybook)**: https://nguyen-dc.github.io/d-editor/
@@ -88,3 +90,7 @@ pnpm run sandbox:check
 - Merge `dev` into `main` to trigger [Release Please](./release-please-config.json):
   1. Release Please opens/updates a Release PR bumping `package.json`, `packages/d-editor-web/package.json`, `packages/d-editor-flutter/pubspec.yaml`, and `CHANGELOG.md` in lockstep.
   2. Merging the Release PR automatically creates a GitHub Release + Git tag (`vX.Y.Z`) for Flutter consumers and publishes `@nguyendc/d-editor` to npmjs.org.
+
+## Support
+
+If you find `d-editor` useful, consider sponsoring development via [GitHub Sponsors](https://github.com/sponsors/nguyen-dc).
