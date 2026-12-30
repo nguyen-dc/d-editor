@@ -64,7 +64,7 @@ const STARTER_DOC: DocumentEnvelopeV1 = parseDocument({
     {
       id: 'blk_004',
       type: 'text',
-      text: 'Hover between blocks to insert a Plain text block, or type "/" in any empty Plain text or Heading block to pick a component.',
+      text: 'Click the "+" button under any block’s left 6-dot handle (or hover at the top) to insert a Plain text block, or type "/" in any empty Plain text or Heading block to pick a component.',
     },
   ],
 });

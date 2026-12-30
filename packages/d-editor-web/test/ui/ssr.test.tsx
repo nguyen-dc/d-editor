@@ -67,13 +67,21 @@ describe('DEditor (edit mode) SSR safety', () => {
     expect(html).toContain('padding-block-start:4px;padding-block-end:4px');
     expect(html).toContain('data-d-editor-block-row="blk_001"');
     expect(html).toContain('data-d-editor-gutter-left="blk_001"');
+    expect(html).toContain('data-d-editor-gutter-left-stack="blk_001"');
+    expect(html).toContain('inline-size: 100%;');
+    expect(html).toContain(
+      '[data-d-editor]:not([data-d-editor-dragging="true"]) [data-d-editor-block-wrapper]:last-child [data-d-editor-insert-after]:not(:disabled)',
+    );
     expect(html).toContain('data-d-editor-gutter-right="blk_001"');
     expect(html).toContain('inset-inline-start: -26px');
     expect(html).toContain('inset-inline-end: -26px');
     expect(html).not.toContain('grid-template-columns:auto minmax(0, 1fr) auto');
     expect(html).toContain('data-d-editor-insert-slot="0"');
-    expect(html).toContain('data-d-editor-insert-slot="2"');
-    expect(html).toContain('data-d-editor-insert-slot="4"');
+    expect(html).not.toContain('data-d-editor-insert-slot="1"');
+    expect(html).not.toContain('data-d-editor-insert-slot="2"');
+    expect(html).not.toContain('data-d-editor-insert-slot="4"');
+    expect(html).not.toContain('Insert between');
+    expect(html).not.toContain('Insert at bottom');
     expect(html).toContain('data-d-editor-insert-compact="true"');
     expect(html).toContain('position:absolute');
     expect(html).toContain('height:0');
@@ -86,8 +94,15 @@ describe('DEditor (edit mode) SSR safety', () => {
     expect(html).toContain('outline:none');
     expect(html).toContain('data-d-editor-drag-handle="blk_001"');
     expect(html).toContain('data-d-editor-drag-handle="blk_004"');
+    expect(html).toContain('data-d-editor-insert-after="blk_001"');
+    expect(html).toContain('data-d-editor-insert-after="blk_004"');
+    expect(html).toContain('data-d-editor-insert-after-icon=""');
+    expect(html).toContain('aria-label="Insert Plain text below Heading 1"');
     expect(html).toContain(
       '[data-d-editor] [data-d-editor-drag-handle]:not(:disabled):focus-visible',
+    );
+    expect(html).toContain(
+      '[data-d-editor] [data-d-editor-insert-after]:not(:disabled):focus-visible',
     );
     expect(html).not.toContain(
       '[data-d-editor-block-wrapper]:has([data-d-editor-drag-handle]:focus-visible)',
@@ -107,6 +122,18 @@ describe('DEditor (edit mode) SSR safety', () => {
     );
     expect(html).toContain(
       '[data-d-editor] [data-d-editor-block-wrapper][data-d-editor-block-menu-open="true"] [data-d-editor-drag-handle]:not(:disabled)',
+    );
+    expect(html).toContain(
+      '[data-d-editor] [data-d-editor-block-wrapper]:hover [data-d-editor-insert-after]:not(:disabled)',
+    );
+    expect(html).toContain(
+      '[data-d-editor] [data-d-editor-block-wrapper][data-d-editor-block-focused="true"] [data-d-editor-insert-after]:not(:disabled)',
+    );
+    expect(html).toContain(
+      '[data-d-editor] [data-d-editor-block-wrapper][data-d-editor-block-menu-open="true"] [data-d-editor-insert-after]:not(:disabled)',
+    );
+    expect(html).toContain(
+      '[data-d-editor][data-d-editor-dragging="true"] [data-d-editor-insert-after]',
     );
     expect(html).toContain(
       '[data-d-editor] [data-d-editor-block-wrapper]:hover [data-d-editor-remove]:not(:disabled)',
@@ -157,6 +184,9 @@ describe('DEditor (edit mode) SSR safety', () => {
     expect(html).toContain('padding-block-start:8px;padding-block-end:8px');
     expect(html).toContain('data-d-editor-drag-handle="blk_img_1"');
     expect(html).toContain('data-d-editor-drag-handle="blk_img_2"');
+    expect(html).toContain('data-d-editor-insert-after="blk_img_1"');
+    expect(html).toContain('data-d-editor-insert-after="blk_img_2"');
+    expect(html).toContain('aria-label="Insert Plain text below Image"');
     expect(html).toContain('aria-label="Toggle Image menu or drag to reorder"');
     expect(html).toContain('data-d-editor-remove="blk_img_1"');
     expect(html).toContain('data-d-editor-remove="blk_img_2"');
@@ -695,6 +725,9 @@ describe('DEditorViewer (read-only mode) SSR safety', () => {
     const editHtml = renderToString(<DEditor document={doc} onChange={() => {}} />);
     expect(editHtml).toContain('data-d-editor-image-frame="blk_img_default"');
     expect(editHtml).toContain('data-d-editor-image-frame="blk_img_full"');
+    expect(editHtml).toContain(
+      '[data-d-editor] [data-d-editor-block-wrapper][data-image-width="full"] [data-d-editor-insert-after]:not(:disabled)',
+    );
     expect(editHtml).toContain('data-image-width="full"');
     expect(editHtml).toContain('data-d-editor-image-width-toggle="blk_img_default"');
     expect(editHtml).toContain('data-d-editor-image-width-toggle="blk_img_full"');
@@ -709,6 +742,8 @@ describe('DEditorViewer (read-only mode) SSR safety', () => {
     expect(viewerHtml).toContain('data-image-width="full"');
     expect(viewerHtml).toContain('border-radius:0');
     expect(viewerHtml).not.toContain('data-d-editor-image-width-toggle');
+    expect(viewerHtml).not.toContain('data-d-editor-insert-after');
+    expect(viewerHtml).not.toContain('data-d-editor-insert-slot');
     expect(viewerHtml).not.toContain('<button');
   });
 });

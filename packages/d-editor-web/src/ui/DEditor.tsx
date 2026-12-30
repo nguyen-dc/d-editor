@@ -257,12 +257,39 @@ const INSERT_SLOT_STYLES = `
   justify-content: flex-start;
 }
 
+[data-d-editor] [data-d-editor-block-wrapper][data-d-editor-block-focused="true"] [data-d-editor-gutter-left],
+[data-d-editor] [data-d-editor-block-wrapper][data-d-editor-block-menu-open="true"] [data-d-editor-gutter-left] {
+  z-index: 6;
+}
+
+[data-d-editor] [data-d-editor-block-wrapper]:hover [data-d-editor-gutter-left],
+[data-d-editor] [data-d-editor-gutter-left]:focus-within {
+  z-index: 8;
+}
+
+[data-d-editor] [data-d-editor-gutter-left-stack] {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  inline-size: 100%;
+  pointer-events: none;
+}
+
+[data-d-editor] [data-d-editor-block-wrapper]:hover [data-d-editor-gutter-left-stack],
+[data-d-editor] [data-d-editor-block-wrapper][data-d-editor-block-focused="true"] [data-d-editor-gutter-left-stack],
+[data-d-editor] [data-d-editor-block-wrapper][data-d-editor-block-menu-open="true"] [data-d-editor-gutter-left-stack],
+[data-d-editor] [data-d-editor-gutter-left-stack]:focus-within {
+  pointer-events: auto;
+}
+
 [data-d-editor] [data-d-editor-gutter-right] {
   inset-inline-end: -26px;
   justify-content: flex-end;
 }
 
 [data-d-editor] [data-d-editor-drag-handle],
+[data-d-editor] [data-d-editor-insert-after],
 [data-d-editor] [data-d-editor-remove] {
   display: inline-flex;
   align-items: center;
@@ -281,6 +308,7 @@ const INSERT_SLOT_STYLES = `
 
 [data-d-editor] [data-d-editor-drag-handle] {
   cursor: grab;
+  pointer-events: auto;
   touch-action: none;
   -webkit-user-select: none;
   user-select: none;
@@ -290,13 +318,19 @@ const INSERT_SLOT_STYLES = `
   cursor: grabbing;
 }
 
+[data-d-editor] [data-d-editor-insert-after],
 [data-d-editor] [data-d-editor-remove] {
   cursor: pointer;
   pointer-events: none;
 }
 
+[data-d-editor]:not([data-d-editor-dragging="true"]) [data-d-editor-block-wrapper]:last-child [data-d-editor-insert-after]:not(:disabled) {
+  pointer-events: auto;
+}
+
 @media (prefers-reduced-motion: no-preference) {
   [data-d-editor] [data-d-editor-drag-handle],
+  [data-d-editor] [data-d-editor-insert-after],
   [data-d-editor] [data-d-editor-remove],
   [data-d-editor] [data-d-editor-image-width-toggle] {
     transition: opacity 150ms ease-out, background-color 150ms ease-out, color 150ms ease-out;
@@ -353,6 +387,7 @@ const INSERT_SLOT_STYLES = `
 }
 
 [data-d-editor] [data-d-editor-block-wrapper][data-image-width="full"] [data-d-editor-drag-handle]:not(:disabled),
+[data-d-editor] [data-d-editor-block-wrapper][data-image-width="full"] [data-d-editor-insert-after]:not(:disabled),
 [data-d-editor] [data-d-editor-block-wrapper][data-image-width="full"] [data-d-editor-remove]:not(:disabled) {
   background-color: rgba(255, 255, 255, 0.88);
   color: #0f172a;
@@ -361,6 +396,7 @@ const INSERT_SLOT_STYLES = `
 }
 
 [data-d-editor] [data-d-editor-block-wrapper][data-image-width="full"] [data-d-editor-drag-handle]:not(:disabled):is(:hover, :focus-visible),
+[data-d-editor] [data-d-editor-block-wrapper][data-image-width="full"] [data-d-editor-insert-after]:not(:disabled):is(:hover, :focus-visible),
 [data-d-editor] [data-d-editor-block-wrapper][data-image-width="full"] [data-d-editor-remove]:not(:disabled):is(:hover, :focus-visible) {
   background-color: #ffffff;
 }
@@ -373,6 +409,14 @@ const INSERT_SLOT_STYLES = `
   opacity: 1;
 }
 
+[data-d-editor] [data-d-editor-block-wrapper]:hover [data-d-editor-insert-after]:not(:disabled),
+[data-d-editor] [data-d-editor-block-wrapper][data-d-editor-block-focused="true"] [data-d-editor-insert-after]:not(:disabled),
+[data-d-editor] [data-d-editor-block-wrapper][data-d-editor-block-menu-open="true"] [data-d-editor-insert-after]:not(:disabled),
+[data-d-editor] [data-d-editor-insert-after]:not(:disabled):focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
 [data-d-editor] [data-d-editor-block-wrapper]:hover [data-d-editor-remove]:not(:disabled),
 [data-d-editor] [data-d-editor-remove]:not(:disabled):focus-visible {
   opacity: 1;
@@ -380,6 +424,7 @@ const INSERT_SLOT_STYLES = `
 }
 
 [data-d-editor] [data-d-editor-drag-handle]:not(:disabled):is(:hover, :focus-visible),
+[data-d-editor] [data-d-editor-insert-after]:not(:disabled):is(:hover, :focus-visible),
 [data-d-editor] [data-d-editor-remove]:not(:disabled):is(:hover, :focus-visible),
 [data-d-editor] [data-d-editor-block-wrapper][data-d-editor-block-dragging="true"] [data-d-editor-drag-handle]:not(:disabled) {
   color: #0f172a;
@@ -387,6 +432,7 @@ const INSERT_SLOT_STYLES = `
 }
 
 [data-d-editor] [data-d-editor-drag-handle]:focus-visible,
+[data-d-editor] [data-d-editor-insert-after]:focus-visible,
 [data-d-editor] [data-d-editor-remove]:focus-visible {
   outline: 2px solid var(--drop-marker-color, #2563eb);
   outline-offset: 2px;
@@ -405,6 +451,7 @@ const INSERT_SLOT_STYLES = `
 }
 
 [data-d-editor] [data-d-editor-drag-handle]:disabled,
+[data-d-editor] [data-d-editor-insert-after]:disabled,
 [data-d-editor] [data-d-editor-remove]:disabled {
   cursor: not-allowed;
   opacity: 0;
@@ -416,7 +463,12 @@ const INSERT_SLOT_STYLES = `
   cursor: grabbing !important;
 }
 
+[data-d-editor][data-d-editor-dragging="true"] [data-d-editor-gutter-left-stack] {
+  pointer-events: none;
+}
+
 [data-d-editor][data-d-editor-dragging="true"] [data-d-editor-insert-compact="true"],
+[data-d-editor][data-d-editor-dragging="true"] [data-d-editor-insert-after],
 [data-d-editor][data-d-editor-dragging="true"] [data-d-editor-remove],
 [data-d-editor][data-d-editor-dragging="true"] [data-d-editor-image-width-toggle] {
   opacity: 0;
@@ -580,10 +632,29 @@ function SixDotGripIcon(): ReactElement {
   );
 }
 
+function PlusIcon(): ReactElement {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 14 14"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.75"
+      strokeLinecap="round"
+      aria-hidden="true"
+      focusable="false"
+      data-d-editor-insert-after-icon=""
+      style={{ display: 'block', pointerEvents: 'none' }}
+    >
+      <path d="M7 2.75v8.5M2.75 7h8.5" />
+    </svg>
+  );
+}
+
 interface DragHandleButtonProps {
   readonly blockId: string;
   readonly label: string;
-  readonly topOffsetPx: number;
   readonly disabled: boolean;
   readonly isMenuOpen: boolean;
   readonly menuId: string;
@@ -598,7 +669,6 @@ interface DragHandleButtonProps {
 function DragHandleButton({
   blockId,
   label,
-  topOffsetPx,
   disabled,
   isMenuOpen,
   menuId,
@@ -624,11 +694,39 @@ function DragHandleButton({
       onClick={onClick}
       onKeyDown={onKeyDown}
       onBlur={onBlur}
-      style={{
-        marginTop: `${topOffsetPx}px`,
-      }}
     >
       <SixDotGripIcon />
+    </button>
+  );
+}
+
+interface InsertAfterBlockButtonProps {
+  readonly blockId: string;
+  readonly label: string;
+  readonly disabled: boolean;
+  readonly onInsertAfter: () => void;
+}
+
+function InsertAfterBlockButton({
+  blockId,
+  label,
+  disabled,
+  onInsertAfter,
+}: InsertAfterBlockButtonProps): ReactElement {
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      aria-label={`Insert Plain text below ${label}`}
+      title="Add Plain text below"
+      data-d-editor-insert-after={blockId}
+      onClick={() => {
+        if (!disabled) {
+          onInsertAfter();
+        }
+      }}
+    >
+      <PlusIcon />
     </button>
   );
 }
@@ -2803,6 +2901,7 @@ interface EditableImageBlockItemProps {
     caretClientX: number | null,
   ) => boolean;
   readonly onResetPreferredCaretX: () => void;
+  readonly onEnterInsertTextBlock: (blockId: string) => void;
   readonly onKeyboardDelete: (
     blockId: string,
     direction: DeleteFocusDirection,
@@ -3285,6 +3384,7 @@ function EditableImageBlockItem({
   onToggleCaptionStyle,
   onArrowNavigate,
   onResetPreferredCaretX,
+  onEnterInsertTextBlock,
   onKeyboardDelete,
   onCopyBlock,
   onCutBlock,
@@ -3686,6 +3786,7 @@ function EditableImageBlockItem({
     if (!file) {
       return;
     }
+    containerRef.current?.focus();
     void startUpload(file);
   };
 
@@ -3781,6 +3882,14 @@ function EditableImageBlockItem({
               : 'right';
       if (onArrowNavigate(block.id, 'block', direction, null)) {
         event.preventDefault();
+      }
+      return;
+    }
+
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      if (!event.repeat) {
+        onEnterInsertTextBlock(block.id);
       }
       return;
     }
@@ -5386,10 +5495,46 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
       return;
     }
     const currentDoc = documentRef.current;
-    const existing = currentDoc.blocks.find((block) => block.id === blockId);
-    if (!existing || isImageBlock(existing)) {
+    const blockIndex = currentDoc.blocks.findIndex(
+      (block) => block.id === blockId,
+    );
+    if (blockIndex === -1) {
       return;
     }
+    const existing = currentDoc.blocks[blockIndex]!;
+
+    if (isImageBlock(existing)) {
+      const nextId = generateNextBlockId(currentDoc);
+      const nextBlock = createBlockFromVariant(nextId, 'text', '');
+      const nextDoc = insertBlock(currentDoc, nextBlock, blockIndex + 1);
+      const selectionBefore: HistorySelection = {
+        blockId,
+        field: 'block',
+        caretOffset: null,
+      };
+
+      setOpenMenuBlockId(null);
+      dismissSlashMenu();
+      setPendingFocusEmptyTrigger(0);
+      setPendingFocusEditorRoot(0);
+      setFocusedBlockId(nextId);
+      setPendingFocusBlock({
+        blockId: nextId,
+        field: 'text',
+        caret: 0,
+      });
+      commitDocumentChange(nextDoc, {
+        coalesceKey: null,
+        selectionBefore,
+        selectionAfter: {
+          blockId: nextId,
+          field: 'text',
+          caretOffset: 0,
+        },
+      });
+      return;
+    }
+
     const textLen = existing.text.length;
     const start =
       selectionStart !== undefined
@@ -6953,7 +7098,6 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
       ) : (
         document.blocks.map((block, index) => {
           const nextIndex = index + 1;
-          const isBottom = nextIndex === document.blocks.length;
           const isDraggingThis = draggingBlockId === block.id;
           const isKeyboardGrabbed = keyboardGrab?.blockId === block.id;
           const isFocusedThis = activeFocusedId === block.id;
@@ -7004,30 +7148,42 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
                 }}
               >
                 <div data-d-editor-gutter-left={block.id}>
-                  <DragHandleButton
-                    blockId={block.id}
-                    label={blockLabel}
-                    topOffsetPx={getDragHandleTopOffsetPx(block)}
-                    disabled={disabled}
-                    isMenuOpen={isMenuOpenThis}
-                    menuId={menuId}
-                    isKeyboardGrabbed={isKeyboardGrabbed}
-                    buttonRef={(node) => {
-                      if (node) {
-                        dragHandleRefs.current.set(block.id, node);
-                      } else {
-                        dragHandleRefs.current.delete(block.id);
-                      }
+                  <div
+                    data-d-editor-gutter-left-stack={block.id}
+                    style={{
+                      marginTop: `${getDragHandleTopOffsetPx(block)}px`,
                     }}
-                    onPointerDown={(event) =>
-                      handleDragHandlePointerDown(event, block, index)
-                    }
-                    onClick={() => handleDragHandleClick(block)}
-                    onKeyDown={(event) =>
-                      handleDragHandleKeyDown(event, block, index)
-                    }
-                    onBlur={() => handleDragHandleBlur(block.id)}
-                  />
+                  >
+                    <DragHandleButton
+                      blockId={block.id}
+                      label={blockLabel}
+                      disabled={disabled}
+                      isMenuOpen={isMenuOpenThis}
+                      menuId={menuId}
+                      isKeyboardGrabbed={isKeyboardGrabbed}
+                      buttonRef={(node) => {
+                        if (node) {
+                          dragHandleRefs.current.set(block.id, node);
+                        } else {
+                          dragHandleRefs.current.delete(block.id);
+                        }
+                      }}
+                      onPointerDown={(event) =>
+                        handleDragHandlePointerDown(event, block, index)
+                      }
+                      onClick={() => handleDragHandleClick(block)}
+                      onKeyDown={(event) =>
+                        handleDragHandleKeyDown(event, block, index)
+                      }
+                      onBlur={() => handleDragHandleBlur(block.id)}
+                    />
+                    <InsertAfterBlockButton
+                      blockId={block.id}
+                      label={blockLabel}
+                      disabled={disabled}
+                      onInsertAfter={() => handleInsert(nextIndex)}
+                    />
+                  </div>
                 </div>
 
                 <div style={{ minWidth: 0 }}>
@@ -7072,6 +7228,7 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
                       onToggleCaptionStyle={handleToggleImageCaptionStyle}
                       onArrowNavigate={handleArrowNavigate}
                       onResetPreferredCaretX={resetPreferredCaretX}
+                      onEnterInsertTextBlock={handleInsertTextAfterBlock}
                       onKeyboardDelete={handleKeyboardDelete}
                       onCopyBlock={handleCopyBlock}
                       onCutBlock={handleCutBlock}
@@ -7151,15 +7308,6 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
                   />
                 </div>
               </div>
-
-              <InsertSlot
-                index={nextIndex}
-                positionLabel={isBottom ? 'at bottom' : 'between'}
-                compact
-                placement="bottom"
-                disabled={disabled}
-                onInsert={handleInsert}
-              />
             </div>
           );
         })

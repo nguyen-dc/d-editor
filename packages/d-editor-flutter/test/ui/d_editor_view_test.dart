@@ -271,13 +271,9 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Scroll slightly on mobile to reveal top/bottom insert slots
-        scrollController.jumpTo(12);
-        await tester.pump(const Duration(milliseconds: 200));
-
-        // 2. Insert Plain text directly at bottom (index 1) without showing a picker menu
+        // 2. Insert Plain text directly below blk_001 (index 1) via the left-gutter '+' button
         await tester.tap(
-          find.byKey(const ValueKey<String>('d-editor-insert-trigger-1')),
+          find.byKey(const ValueKey<String>('d-editor-insert-after-blk_001')),
         );
         await tester.pumpAndSettle();
         expect(
@@ -291,13 +287,15 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Scroll slightly on mobile to reveal between insert slot
-        scrollController.jumpTo(24);
-        await tester.pump(const Duration(milliseconds: 200));
+        // Focus blk_001 to reveal its left-gutter '+' button and insert between Title and Bottom body
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-input-blk_001')),
+        );
+        await tester.pumpAndSettle();
 
         // 3. Insert Plain text directly between Title and Plain text (index 1), then convert to Heading 2 via "/" combobox
         await tester.tap(
-          find.byKey(const ValueKey<String>('d-editor-insert-trigger-1')),
+          find.byKey(const ValueKey<String>('d-editor-insert-after-blk_001')),
         );
         await tester.pumpAndSettle();
         expect(
@@ -372,7 +370,7 @@ void main() {
     );
 
     testWidgets(
-      'compact top/between/bottom insert slots take 0px in layout, match viewer block spacing, and on mobile show only while scrolling and hide 1s after scroll stops',
+      'compact top insert slot takes 0px in layout, between/bottom insert slots are removed, block spacing matches viewer, and on mobile top slot shows only while scrolling and hides 1s after scroll stops',
       (tester) async {
         final scrollController = ScrollController();
         addTearDown(scrollController.dispose);
@@ -393,23 +391,38 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Top (0), between (1), and bottom (2) slots occupy 0px in layout
-        for (final slotIndex in <int>[0, 1, 2]) {
-          final slotSize = tester.getSize(
-            find.byKey(ValueKey<String>('d-editor-insert-slot-$slotIndex')),
-          );
-          expect(slotSize.height, equals(0.0));
+        // Top (0) slot occupies 0px in layout; between (1) and bottom (2) insert slots are removed
+        final slotSize = tester.getSize(
+          find.byKey(const ValueKey<String>('d-editor-insert-slot-0')),
+        );
+        expect(slotSize.height, equals(0.0));
 
-          final slotRect = tester.getRect(
-            find.byKey(ValueKey<String>('d-editor-insert-slot-$slotIndex')),
-          );
-          final triggerRect = tester.getRect(
-            find.byKey(ValueKey<String>('d-editor-insert-trigger-$slotIndex')),
-          );
-          // Floating trigger pill is centered vertically on the zero-height anchor
-          expect(triggerRect.height, greaterThan(0.0));
-          expect(triggerRect.center.dy, closeTo(slotRect.center.dy, 0.5));
-        }
+        final slotRect = tester.getRect(
+          find.byKey(const ValueKey<String>('d-editor-insert-slot-0')),
+        );
+        final triggerRect = tester.getRect(
+          find.byKey(const ValueKey<String>('d-editor-insert-trigger-0')),
+        );
+        // Floating trigger pill is centered vertically on the zero-height anchor
+        expect(triggerRect.height, greaterThan(0.0));
+        expect(triggerRect.center.dy, closeTo(slotRect.center.dy, 0.5));
+
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-insert-slot-1')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-insert-slot-2')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-insert-trigger-1')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-insert-trigger-2')),
+          findsNothing,
+        );
 
         // Zero inter-component stack gap: adjacent padded rows touch edge-to-edge
         final editRow1 = tester.getRect(
@@ -455,16 +468,12 @@ void main() {
 
         // Hidden by default on mobile before scrolling
         expect(slotOpacity(0), equals(0.0));
-        expect(slotOpacity(1), equals(0.0));
-        expect(slotOpacity(2), equals(0.0));
 
         // Start dragging to scroll slowly so releasing stops without ballistic fling
         final gesture = await tester.startGesture(const Offset(200, 300));
         await gesture.moveBy(const Offset(0, -60));
         await tester.pump(const Duration(milliseconds: 200));
         expect(slotOpacity(0), equals(1.0));
-        expect(slotOpacity(1), equals(1.0));
-        expect(slotOpacity(2), equals(1.0));
 
         // Release finger so scrolling stops
         await gesture.up();
@@ -472,13 +481,11 @@ void main() {
 
         // Still visible before 1 full second has elapsed
         await tester.pump(const Duration(milliseconds: 700));
-        expect(slotOpacity(1), equals(1.0));
+        expect(slotOpacity(0), equals(1.0));
 
         // Hidden 1 second after scrolling stops
         await tester.pump(const Duration(milliseconds: 400));
         expect(slotOpacity(0), equals(0.0));
-        expect(slotOpacity(1), equals(0.0));
-        expect(slotOpacity(2), equals(0.0));
         await tester.pumpAndSettle();
       },
     );
@@ -2025,7 +2032,12 @@ void main() {
         await tester.pumpAndSettle();
 
         await tester.tap(
-          find.byKey(const ValueKey<String>('d-editor-insert-trigger-1')),
+          find.byKey(const ValueKey<String>('d-editor-input-blk_001')),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-insert-after-blk_001')),
         );
         await tester.pumpAndSettle();
         expect(docA.blocks.length, equals(2));
@@ -3499,14 +3511,17 @@ void main() {
     );
 
     testWidgets(
-      'Insert first component, Insert at top, Insert between, and Insert at bottom directly add Plain text without showing a picker menu',
+      'Insert first component, Insert at top, and left-gutter + button under 6-dot directly add and focus Plain text without between/bottom insert slots',
       (tester) async {
+        final historyController = DEditorHistoryController();
+        addTearDown(historyController.dispose);
         var latestDoc = createEmptyDocument('doc_direct_insert_plain_text');
 
         await tester.pumpWidget(
           _EditorTestHost(
             initialDocument: latestDoc,
             platform: TargetPlatform.macOS,
+            historyController: historyController,
             onDocChanged: (next) => latestDoc = next,
           ),
         );
@@ -3529,6 +3544,36 @@ void main() {
           isTrue,
         );
 
+        // Verify '+' button is positioned directly under the 6-dot handle and visible while focused
+        final handleRect = tester.getRect(
+          find.byKey(ValueKey<String>('d-editor-drag-handle-$firstId')),
+        );
+        final insertAfterRect = tester.getRect(
+          find.byKey(ValueKey<String>('d-editor-insert-after-$firstId')),
+        );
+        expect(insertAfterRect.left, closeTo(handleRect.left, 0.5));
+        expect(insertAfterRect.top - handleRect.bottom, closeTo(2.0, 0.5));
+        expect(
+          tester
+              .widget<AnimatedOpacity>(
+                find.byKey(
+                  ValueKey<String>('d-editor-insert-after-opacity-$firstId'),
+                ),
+              )
+              .opacity,
+          equals(1.0),
+        );
+
+        // Between/bottom compact insert slots do not exist; only top slot (0) exists
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-insert-slot-0')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-insert-slot-1')),
+          findsNothing,
+        );
+
         // 2. Insert at top -> adds Plain text at index 0
         await tester.tap(
           find.byKey(const ValueKey<String>('d-editor-insert-trigger-0')),
@@ -3539,18 +3584,77 @@ void main() {
         expect(latestDoc.blocks[1].id, equals(firstId));
         final topId = latestDoc.blocks[0].id;
 
-        // 3. Insert at bottom -> adds Plain text at index 2
+        // Unfocused & unhovered block hides its '+' button
+        expect(
+          tester
+              .widget<AnimatedOpacity>(
+                find.byKey(
+                  ValueKey<String>('d-editor-insert-after-opacity-$firstId'),
+                ),
+              )
+              .opacity,
+          equals(0.0),
+        );
+
+        // 3. Focus last single-line block (firstId) and tap its overflowing '+' button -> adds Plain text at bottom (index 2) and focuses it
         await tester.tap(
-          find.byKey(const ValueKey<String>('d-editor-insert-trigger-2')),
+          find.byKey(ValueKey<String>('d-editor-input-$firstId')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(ValueKey<String>('d-editor-insert-after-$firstId')),
         );
         await tester.pumpAndSettle();
         expect(latestDoc.blocks, hasLength(3));
         expect(latestDoc.blocks[2], isA<TextBlock>());
         final bottomId = latestDoc.blocks[2].id;
+        expect(
+          tester
+              .widget<TextField>(
+                find.byKey(ValueKey<String>('d-editor-input-$bottomId')),
+              )
+              .focusNode
+              ?.hasFocus,
+          isTrue,
+        );
 
-        // 4. Insert between -> adds Plain text at index 1
+        // 4. Hover directly over the '+' button of topId (unfocused) -> reveals BOTH 6-dot and '+' and stays visible
+        final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+        addTearDown(mouse.removePointer);
+        await mouse.addPointer();
+        await mouse.moveTo(
+          tester.getCenter(find.byKey(ValueKey<String>('d-editor-row-$topId'))),
+        );
+        await tester.pumpAndSettle();
+        await mouse.moveTo(
+          tester.getCenter(
+            find.byKey(ValueKey<String>('d-editor-insert-after-$topId')),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .widget<AnimatedOpacity>(
+                find.byKey(
+                  ValueKey<String>('d-editor-drag-handle-opacity-$topId'),
+                ),
+              )
+              .opacity,
+          equals(1.0),
+        );
+        expect(
+          tester
+              .widget<AnimatedOpacity>(
+                find.byKey(
+                  ValueKey<String>('d-editor-insert-after-opacity-$topId'),
+                ),
+              )
+              .opacity,
+          equals(1.0),
+        );
+
         await tester.tap(
-          find.byKey(const ValueKey<String>('d-editor-insert-trigger-1')),
+          find.byKey(ValueKey<String>('d-editor-insert-after-$topId')),
         );
         await tester.pumpAndSettle();
         expect(latestDoc.blocks, hasLength(4));
@@ -3558,6 +3662,225 @@ void main() {
         expect(latestDoc.blocks[1], isA<TextBlock>());
         expect(latestDoc.blocks[2].id, equals(firstId));
         expect(latestDoc.blocks[3].id, equals(bottomId));
+        final middleId = latestDoc.blocks[1].id;
+        expect(
+          tester
+              .widget<TextField>(
+                find.byKey(ValueKey<String>('d-editor-input-$middleId')),
+              )
+              .focusNode
+              ?.hasFocus,
+          isTrue,
+        );
+
+        // 5. Undo/Redo atomically reverts and restores the inserted Plain text block
+        historyController.undo();
+        await tester.pumpAndSettle();
+        expect(latestDoc.blocks, hasLength(3));
+        expect(latestDoc.blocks.any((b) => b.id == middleId), isFalse);
+
+        historyController.redo();
+        await tester.pumpAndSettle();
+        expect(latestDoc.blocks, hasLength(4));
+        expect(latestDoc.blocks[1].id, equals(middleId));
+
+        // 6. Read-only viewer renders zero '+' insert-after buttons
+        expect(
+          find.descendant(
+            of: find.byType(DEditorViewer),
+            matching: find.byIcon(Icons.add),
+          ),
+          findsNothing,
+        );
+      },
+    );
+
+    testWidgets(
+      'pressing Enter while focused on an Image block inserts and focuses a new Plain text block below it (atomically undoable) without affecting Image caption or Choose image button',
+      (tester) async {
+        final historyController = DEditorHistoryController();
+        addTearDown(historyController.dispose);
+        var pickCount = 0;
+
+        final imageConfig = DEditorImageConfig(
+          onPickImage: (_) async {
+            pickCount += 1;
+            return null;
+          },
+          onUploadImage: (picked, {required blockId, onProgress}) async =>
+              const DEditorImageUploadResult(src: _testPngDataUri),
+        );
+
+        var latestDoc = createEmptyDocument('doc_enter_on_image');
+        latestDoc = insertBlock(
+          latestDoc,
+          createImageBlock(
+            'blk_img_1',
+            src: _testPngDataUri,
+            alt: 'Sunset',
+            caption: 'Line one',
+            width: ImageBlockWidth.full,
+          ),
+        );
+        latestDoc = insertBlock(latestDoc, createImageBlock('blk_img_empty'));
+        latestDoc = insertBlock(
+          latestDoc,
+          createHeadingBlock('blk_after', 2, 'After'),
+        );
+
+        await tester.pumpWidget(
+          _EditorTestHost(
+            initialDocument: latestDoc,
+            platform: TargetPlatform.macOS,
+            imageConfig: imageConfig,
+            historyController: historyController,
+            onDocChanged: (next) => latestDoc = next,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // 1. Focus populated full-width Image container and press Enter -> inserts new Plain text below it and focuses at caret 0
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-image-frame-blk_img_1')),
+        );
+        await tester.pumpAndSettle();
+
+        // Open its floating menu to confirm Enter closes the menu too
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-drag-handle-blk_img_1')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(
+            const ValueKey<String>('d-editor-floating-menu-blk_img_1'),
+          ),
+          findsOneWidget,
+        );
+        // Tap image frame again so container has primary focus while menu is open
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-image-frame-blk_img_1')),
+        );
+        await tester.pumpAndSettle();
+
+        // Shift+Enter while focused on Image does NOT insert a block
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.shift);
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.shift);
+        await tester.pumpAndSettle();
+        expect(latestDoc.blocks, hasLength(3));
+
+        // Plain Enter inserts a new Plain text block at index 1 and focuses it
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+        expect(latestDoc.blocks, hasLength(4));
+        expect(latestDoc.blocks[0].id, equals('blk_img_1'));
+        expect(latestDoc.blocks[1], isA<TextBlock>());
+        expect((latestDoc.blocks[1] as TextBlock).text, isEmpty);
+        expect(latestDoc.blocks[2].id, equals('blk_img_empty'));
+        final insertedId = latestDoc.blocks[1].id;
+        expect(
+          tester
+              .widget<TextField>(
+                find.byKey(ValueKey<String>('d-editor-input-$insertedId')),
+              )
+              .focusNode
+              ?.hasFocus,
+          isTrue,
+        );
+        expect(
+          find.byKey(
+            const ValueKey<String>('d-editor-floating-menu-blk_img_1'),
+          ),
+          findsNothing,
+        );
+
+        // 2. Undo removes the inserted Plain text block and restores focus to blk_img_1 container; Redo restores it
+        historyController.undo();
+        await tester.pumpAndSettle();
+        expect(latestDoc.blocks, hasLength(3));
+        expect(
+          find.byKey(
+            const ValueKey<String>('d-editor-image-caption-blk_img_1'),
+          ),
+          findsOneWidget,
+        );
+
+        historyController.redo();
+        await tester.pumpAndSettle();
+        expect(latestDoc.blocks, hasLength(4));
+        expect(latestDoc.blocks[1].id, equals(insertedId));
+        expect(
+          tester
+              .widget<TextField>(
+                find.byKey(ValueKey<String>('d-editor-input-$insertedId')),
+              )
+              .focusNode
+              ?.hasFocus,
+          isTrue,
+        );
+
+        // 3. Focusing empty Image placeholder container and pressing NumpadEnter inserts a new Plain text below it
+        final emptyPlaceholderFinder = find.byKey(
+          const ValueKey<String>('d-editor-image-placeholder-blk_img_empty'),
+        );
+        await tester.ensureVisible(emptyPlaceholderFinder);
+        await tester.pumpAndSettle();
+        final placeholderRect = tester.getRect(emptyPlaceholderFinder);
+        await tester.tapAt(
+          Offset(placeholderRect.center.dx, placeholderRect.top + 12),
+        );
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.numpadEnter);
+        await tester.pumpAndSettle();
+        expect(latestDoc.blocks, hasLength(5));
+        expect(latestDoc.blocks[2].id, equals('blk_img_empty'));
+        expect(latestDoc.blocks[3], isA<TextBlock>());
+        expect(latestDoc.blocks[4].id, equals('blk_after'));
+        final insertedAfterEmptyId = latestDoc.blocks[3].id;
+        expect(
+          tester
+              .widget<TextField>(
+                find.byKey(
+                  ValueKey<String>('d-editor-input-$insertedAfterEmptyId'),
+                ),
+              )
+              .focusNode
+              ?.hasFocus,
+          isTrue,
+        );
+
+        // 4. Pressing Enter while focused on Image caption does NOT insert a new block
+        final imgFrameFinder = find.byKey(
+          const ValueKey<String>('d-editor-image-frame-blk_img_1'),
+        );
+        await tester.ensureVisible(imgFrameFinder);
+        await tester.pumpAndSettle();
+        await tester.tap(imgFrameFinder);
+        await tester.pumpAndSettle();
+        final imgCaptionFinder = find.byKey(
+          const ValueKey<String>('d-editor-image-caption-blk_img_1'),
+        );
+        await tester.ensureVisible(imgCaptionFinder);
+        await tester.pumpAndSettle();
+        await tester.tap(imgCaptionFinder);
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+        expect(latestDoc.blocks, hasLength(5));
+
+        // 5. Focusing Choose image button and pressing Enter activates the button instead of inserting a block
+        final chooseButtonFinder = find.byKey(
+          const ValueKey<String>('d-editor-image-choose-blk_img_empty'),
+        );
+        await tester.ensureVisible(chooseButtonFinder);
+        await tester.pumpAndSettle();
+        final chooseButton = tester.widget<OutlinedButton>(chooseButtonFinder);
+        chooseButton.focusNode!.requestFocus();
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+        expect(pickCount, equals(1));
+        expect(latestDoc.blocks, hasLength(5));
       },
     );
 
