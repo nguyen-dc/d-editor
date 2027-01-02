@@ -1,4 +1,4 @@
-import { isImageBlock, type EditorBlock } from '../core/index.js';
+import { isImageLikeBlock, type EditorBlock } from '../core/index.js';
 
 export type ArrowNavigationDirection = 'up' | 'down' | 'left' | 'right';
 export type ArrowNavigationSourceField = 'text' | 'block' | 'caption';
@@ -60,7 +60,7 @@ export function resolveAdjacentBlockNavigation(
   const isBackward = direction === 'up' || direction === 'left';
   const isVertical = direction === 'up' || direction === 'down';
 
-  if (isImageBlock(currentBlock)) {
+  if (isImageLikeBlock(currentBlock)) {
     if (currentField === 'block' && !isBackward) {
       return {
         blockId: currentBlock.id,
@@ -83,7 +83,7 @@ export function resolveAdjacentBlockNavigation(
   }
 
   const targetBlock = blocks[adjacentIndex]!;
-  if (isImageBlock(targetBlock)) {
+  if (isImageLikeBlock(targetBlock)) {
     if (isBackward) {
       return {
         blockId: targetBlock.id,

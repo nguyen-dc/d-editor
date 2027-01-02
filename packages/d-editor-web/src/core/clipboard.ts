@@ -301,7 +301,8 @@ export function blocksToHtml(blocks: readonly EditorBlock[]): string {
         const htmlText = renderInlineMarksHtml(block.text, block.marks);
         return `<p>${htmlText}</p>`;
       }
-      case 'image': {
+      case 'image':
+      case 'feature': {
         const imgTag = isSafeExportImageUrl(block.src)
           ? `<img src="${escapeHtml(block.src)}" alt="${escapeHtml(block.alt)}">`
           : '';
@@ -348,7 +349,8 @@ export function blocksToPlainText(blocks: readonly EditorBlock[]): string {
       case 'text':
         parts.push(block.text);
         break;
-      case 'image': {
+      case 'image':
+      case 'feature': {
         if (block.caption !== undefined && block.caption.length > 0) {
           parts.push(block.caption);
         } else if (block.alt.length > 0) {

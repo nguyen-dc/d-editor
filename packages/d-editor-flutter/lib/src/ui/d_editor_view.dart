@@ -176,14 +176,17 @@ const double _kFloatingControlGutterOffset =
 const Color _kEditorPlaceholderColor = Color(0xFF94A3B8);
 
 String _labelForBlock(EditorBlock block) {
-  if (block is ImageBlock) {
+  if (block is FeatureBlock) {
+    return 'Feature';
+  }
+  if (block is ImageLikeBlock) {
     return 'Image';
   }
   return metaForTextVariant(getTextBlockVariant(block as TextLikeBlock)).label;
 }
 
 double _dragHandleTopOffset(EditorBlock block) {
-  if (block is ImageBlock) {
+  if (block is ImageLikeBlock) {
     return 2.0;
   }
   return switch (getTextBlockVariant(block as TextLikeBlock)) {
@@ -232,11 +235,13 @@ class DEditorView extends StatefulWidget {
     required this.document,
     this.onChanged,
     this.autoCreateFirstBlock = false,
+    this.enableFeature = false,
     this.imageConfig,
     this.clipboardConfig,
     this.historyConfig,
     this.historyController,
     this.padding = DEditorPadding.defaults,
+    this.borderRadius,
     super.key,
   });
 
@@ -248,6 +253,12 @@ class DEditorView extends StatefulWidget {
   /// `Plain text` block as the baseline without adding an Undo entry.
   /// Defaults to `false`.
   final bool autoCreateFirstBlock;
+
+  /// When `true`, ensures the document contains a singleton [FeatureBlock]
+  /// (auto-inserted at index `0` as a baseline when absent, without adding an
+  /// Undo entry). Applies strictly to Edit Mode ([DEditorView]) and has no
+  /// effect on [DEditorViewer]. Defaults to `false`.
+  final bool enableFeature;
   final DEditorImageConfig? imageConfig;
   final DEditorClipboardConfig? clipboardConfig;
   final DEditorHistoryConfig? historyConfig;
@@ -262,6 +273,12 @@ class DEditorView extends StatefulWidget {
   /// [DEditorPadding.all], [DEditorPadding.symmetric], [DEditorPadding.only],
   /// [DEditorPadding.fixed], or [DEditorPadding.responsive].
   final DEditorPadding padding;
+
+  /// Optional corner radius matching a rounded editor container. When set and
+  /// a populated full-bleed [FeatureBlock] sits flush at index `0`, its top-left
+  /// and top-right corners automatically match [borderRadius] while keeping
+  /// bottom corners square.
+  final BorderRadius? borderRadius;
 
   @override
   State<DEditorView> createState() => _DEditorViewState();
@@ -298,6 +315,7 @@ class _DEditorViewState extends State<DEditorView> {
   late HistoryStatus _lastNotifiedHistoryStatus;
   final Set<String> _pastedUploadBlockIds = <String>{};
   String? _initializedDocumentId;
+  String? _seededFeatureDocumentId;
   bool _autoCreateScheduled = false;
 
   bool get _historyEnabled => widget.historyConfig?.enabled ?? true;
@@ -425,13 +443,26 @@ class _DEditorViewState extends State<DEditorView> {
   }
 
   void _scheduleAutoCreateFirstBlockIfNeeded() {
+    if (!widget.enableFeature) {
+      _seededFeatureDocumentId = null;
+    } else if (hasFeatureBlock(widget.document)) {
+      _seededFeatureDocumentId = widget.document.id;
+    }
     if (widget.document.blocks.isNotEmpty) {
       _initializedDocumentId = widget.document.id;
-      return;
     }
-    if (!widget.autoCreateFirstBlock ||
+
+    final needsFeature =
+        widget.enableFeature &&
+        !hasFeatureBlock(widget.document) &&
+        _seededFeatureDocumentId != widget.document.id;
+    final needsFirstText =
+        widget.autoCreateFirstBlock &&
+        widget.document.blocks.isEmpty &&
+        _initializedDocumentId != widget.document.id;
+
+    if ((!needsFeature && !needsFirstText) ||
         widget.onChanged == null ||
-        _initializedDocumentId == widget.document.id ||
         _autoCreateScheduled) {
       return;
     }
@@ -443,19 +474,44 @@ class _DEditorViewState extends State<DEditorView> {
       }
       final callback = widget.onChanged;
       final doc = widget.document;
-      if (!widget.autoCreateFirstBlock ||
-          callback == null ||
-          doc.blocks.isNotEmpty ||
-          _initializedDocumentId == doc.id) {
+      if (callback == null) {
         return;
       }
-      _initializedDocumentId = doc.id;
-      final nextId = generateNextBlockId(doc);
-      final seededDoc = insertBlock(
-        doc,
-        createBlockFromVariant(nextId, TextBlockVariant.text),
-        index: 0,
-      );
+
+      final shouldSeedFeature =
+          widget.enableFeature &&
+          !hasFeatureBlock(doc) &&
+          _seededFeatureDocumentId != doc.id;
+      final shouldSeedFirstText =
+          widget.autoCreateFirstBlock &&
+          doc.blocks.isEmpty &&
+          _initializedDocumentId != doc.id;
+
+      if (!shouldSeedFeature && !shouldSeedFirstText) {
+        return;
+      }
+
+      var seededDoc = doc;
+      if (shouldSeedFeature) {
+        _seededFeatureDocumentId = doc.id;
+        final featureId = generateNextBlockId(seededDoc);
+        seededDoc = insertBlock(
+          seededDoc,
+          createFeatureBlock(featureId),
+          index: 0,
+        );
+      }
+      if (shouldSeedFirstText) {
+        _initializedDocumentId = doc.id;
+        final nextId = generateNextBlockId(seededDoc);
+        final insertIdx = shouldSeedFeature ? 1 : 0;
+        seededDoc = insertBlock(
+          seededDoc,
+          createBlockFromVariant(nextId, TextBlockVariant.text),
+          index: insertIdx,
+        );
+      }
+
       _historyState = createDocumentHistory(
         seededDoc,
         maxEntries: _historyMaxEntries,
@@ -1300,7 +1356,7 @@ class _DEditorViewState extends State<DEditorView> {
         direction == _ArrowNavDirection.up ||
         direction == _ArrowNavDirection.down;
 
-    if (currentBlock is ImageBlock) {
+    if (currentBlock is ImageLikeBlock) {
       if (currentField == _ArrowNavField.block && !isBackward) {
         return _ArrowNavTarget(
           blockId: currentBlock.id,
@@ -1324,7 +1380,7 @@ class _DEditorViewState extends State<DEditorView> {
       return null;
     }
     final targetBlock = blocks[adjacentIndex];
-    if (targetBlock is ImageBlock) {
+    if (targetBlock is ImageLikeBlock) {
       if (isBackward) {
         return _ArrowNavTarget(
           blockId: targetBlock.id,
@@ -1723,7 +1779,7 @@ class _DEditorViewState extends State<DEditorView> {
       }
       final block = widget.document.blocks[blockIndex];
 
-      if (block is ImageBlock) {
+      if (block is ImageLikeBlock) {
         return _performArrowNavigation(
               blockId,
               _ArrowNavField.block,
@@ -1816,7 +1872,7 @@ class _DEditorViewState extends State<DEditorView> {
         return KeyEventResult.ignored;
       }
       final block = widget.document.blocks[blockIndex];
-      if (block is ImageBlock) {
+      if (block is ImageLikeBlock) {
         if (!node.hasPrimaryFocus) {
           return KeyEventResult.ignored;
         }
@@ -1855,6 +1911,10 @@ class _DEditorViewState extends State<DEditorView> {
       final direction = key == LogicalKeyboardKey.backspace
           ? _DeleteFocusDirection.previous
           : _DeleteFocusDirection.next;
+
+      if (block is FeatureBlock) {
+        return KeyEventResult.handled;
+      }
 
       if (block is ImageBlock) {
         _handleRemoveBlockWithFocus(blockId, direction: direction);
@@ -1976,7 +2036,7 @@ class _DEditorViewState extends State<DEditorView> {
       return;
     }
     final existingBlock = widget.document.blocks[blockIndex];
-    if (existingBlock is ImageBlock) {
+    if (existingBlock is ImageLikeBlock) {
       final nextId = generateNextBlockId(widget.document);
       final nextBlock = createBlockFromVariant(nextId, TextBlockVariant.text);
       final nextDoc = insertBlock(
@@ -2133,7 +2193,7 @@ class _DEditorViewState extends State<DEditorView> {
           block.text,
           block is TextBlock ? block.marks : const <TextMark>[],
         );
-      } else if (block is ImageBlock) {
+      } else if (block is ImageLikeBlock) {
         activeImageIds.add(block.id);
         _ensureImageFieldFocusNodes(block.id);
         _syncController(_altControllers, block.id, block.alt);
@@ -2627,9 +2687,9 @@ class _DEditorViewState extends State<DEditorView> {
     if (widget.onChanged == null) {
       return;
     }
-    ImageBlock? existing;
+    ImageLikeBlock? existing;
     for (final block in widget.document.blocks) {
-      if (block.id == blockId && block is ImageBlock) {
+      if (block.id == blockId && block is ImageLikeBlock) {
         existing = block;
         break;
       }
@@ -3066,6 +3126,9 @@ class _DEditorViewState extends State<DEditorView> {
         break;
       }
     }
+    if (removed == null || removed is FeatureBlock) {
+      return;
+    }
     _dropQueuedUploadsForBlock(blockId);
     final nextDoc = removeBlock(widget.document, blockId);
     if (_slashMenuBlockId == blockId) {
@@ -3097,17 +3160,13 @@ class _DEditorViewState extends State<DEditorView> {
     }
     _commitDocumentChange(
       nextDoc,
-      selectionBefore: removed != null
-          ? HistorySelection(
-              blockId: blockId,
-              field: removed is TextLikeBlock
-                  ? HistorySelectionField.text
-                  : HistorySelectionField.block,
-              caretOffset: removed is TextLikeBlock
-                  ? removed.text.length
-                  : null,
-            )
-          : null,
+      selectionBefore: HistorySelection(
+        blockId: blockId,
+        field: removed is TextLikeBlock
+            ? HistorySelectionField.text
+            : HistorySelectionField.block,
+        caretOffset: removed is TextLikeBlock ? removed.text.length : null,
+      ),
       hasSelectionBefore: true,
       hasSelectionAfter: true,
     );
@@ -3137,6 +3196,9 @@ class _DEditorViewState extends State<DEditorView> {
       return;
     }
     final deletedBlock = widget.document.blocks[deletedIndex];
+    if (deletedBlock is FeatureBlock) {
+      return;
+    }
     final selectionBefore = HistorySelection(
       blockId: blockId,
       field: deletedBlock is TextLikeBlock
@@ -3258,8 +3320,18 @@ class _DEditorViewState extends State<DEditorView> {
     if (target == null) {
       return;
     }
+    final EditorBlock blockToCopy = target is FeatureBlock
+        ? createImageBlock(
+            target.id,
+            src: target.src,
+            alt: target.alt,
+            width: getEffectiveImageWidth(target),
+            caption: target.caption,
+            captionMarks: target.captionMarks,
+          )
+        : target;
     final ok = await writeBlocksToFlutterClipboard(<EditorBlock>[
-      target,
+      blockToCopy,
     ], config: widget.clipboardConfig);
     if (!mounted) {
       return;
@@ -3279,7 +3351,7 @@ class _DEditorViewState extends State<DEditorView> {
         break;
       }
     }
-    if (target == null) {
+    if (target == null || target is FeatureBlock) {
       return;
     }
     await writeBlocksToFlutterClipboard(<EditorBlock>[
@@ -3328,6 +3400,16 @@ class _DEditorViewState extends State<DEditorView> {
 
   void _handleDuplicateBlock(String blockId) {
     if (widget.onChanged == null) {
+      return;
+    }
+    EditorBlock? source;
+    for (final item in widget.document.blocks) {
+      if (item.id == blockId) {
+        source = item;
+        break;
+      }
+    }
+    if (source == null || source is FeatureBlock) {
       return;
     }
     final selectionBefore = _captureCurrentSelection();
@@ -3394,12 +3476,12 @@ class _DEditorViewState extends State<DEditorView> {
       return;
     }
 
-    // If focused on an empty ImageBlock and pasting a single image, upload into it directly.
+    // If focused on an empty ImageLikeBlock and pasting a single image, upload into it directly.
     if (target is BlockPasteTarget && images.length == 1) {
-      ImageBlock? emptyImageTarget;
+      ImageLikeBlock? emptyImageTarget;
       for (final item in widget.document.blocks) {
         if (item.id == target.blockId &&
-            item is ImageBlock &&
+            item is ImageLikeBlock &&
             item.src.trim().isEmpty) {
           emptyImageTarget = item;
           break;
@@ -3912,10 +3994,17 @@ class _DEditorViewState extends State<DEditorView> {
               },
             );
 
+      final hasFlushTopFeature =
+          doc.blocks.isNotEmpty &&
+          doc.blocks.first is FeatureBlock &&
+          getEffectiveImageWidth(doc.blocks.first as FeatureBlock) ==
+              ImageBlockWidth.full &&
+          isSafeImageSrc((doc.blocks.first as FeatureBlock).src);
+
       return Padding(
         key: const ValueKey<String>('d-editor-padding'),
         padding: EdgeInsets.only(
-          top: resolvedInsets.top,
+          top: hasFlushTopFeature ? 0.0 : resolvedInsets.top,
           bottom: resolvedInsets.bottom,
         ),
         child: editorBody,
@@ -3966,9 +4055,11 @@ class _DEditorViewState extends State<DEditorView> {
     final isMenuOpenThis = _openMenuBlockId == block.id;
     final isPressedThis = _pressedHandleBlockId == block.id;
     final isFullWidthImage =
-        block is ImageBlock &&
-        block.width == ImageBlockWidth.full &&
+        block is ImageLikeBlock &&
+        getEffectiveImageWidth(block) == ImageBlockWidth.full &&
         isSafeImageSrc(block.src);
+    final isFlushTopFeature =
+        index == 0 && block is FeatureBlock && isFullWidthImage;
 
     final isHandleVisible =
         enabled &&
@@ -3981,9 +4072,11 @@ class _DEditorViewState extends State<DEditorView> {
         enabled &&
         _draggingBlockId == null &&
         (isHoveredThis || isFocusedThis || isMenuOpenThis);
+    final blockTopPadding = index == 0 ? 0.0 : blockVerticalPadding(block).top;
     final topOffset =
-        blockVerticalPadding(block).top +
-        _dragHandleTopOffset(block) +
+        (isFlushTopFeature
+            ? 8.0
+            : (blockTopPadding + _dragHandleTopOffset(block))) +
         (isDraggingThis ? (_dragCurrentLocalY - _dragStartLocalY) : 0.0);
     final paintOrder = isDraggingThis
         ? 3
@@ -4037,6 +4130,7 @@ class _DEditorViewState extends State<DEditorView> {
                     isPressed: isPressedThis,
                     isDragging: isDraggingThis,
                     useOverlayBackdrop: isFullWidthImage,
+                    isFeature: block is FeatureBlock,
                     onDragStart: enabled
                         ? (Offset globalPosition) =>
                               _startBlockDrag(index, block.id, globalPosition)
@@ -4092,9 +4186,14 @@ class _DEditorViewState extends State<DEditorView> {
     final rowKey = _blockRowKeys.putIfAbsent(block.id, GlobalKey.new);
 
     final isFullWidthImage =
-        block is ImageBlock &&
-        block.width == ImageBlockWidth.full &&
+        block is ImageLikeBlock &&
+        getEffectiveImageWidth(block) == ImageBlockWidth.full &&
         isSafeImageSrc(block.src);
+    final isFlushTopFeature =
+        index == 0 && block is FeatureBlock && isFullWidthImage;
+    final rowVerticalPadding = index == 0
+        ? EdgeInsets.only(bottom: blockVerticalPadding(block).bottom)
+        : blockVerticalPadding(block);
 
     final Widget row = MouseRegion(
       opaque: false,
@@ -4110,7 +4209,7 @@ class _DEditorViewState extends State<DEditorView> {
       },
       child: Padding(
         key: rowKey,
-        padding: blockVerticalPadding(block),
+        padding: rowVerticalPadding,
         child: Stack(
           clipBehavior: Clip.none,
           children: <Widget>[
@@ -4138,23 +4237,27 @@ class _DEditorViewState extends State<DEditorView> {
                   enabled: enabled,
                   isHovered: isHoveredThis,
                   horizontalPadding: horizontalPadding,
+                  anchorMenuInsideTop: isFlushTopFeature,
+                  isFlushTopFeature: isFlushTopFeature,
                 ),
               ),
             ),
-            Positioned(
-              top: 0,
-              right: horizontalPadding.right - _kFloatingControlGutterOffset,
-              child: _BlockDeleteButton(
-                key: ValueKey<String>('d-editor-remove-${block.id}'),
-                blockId: block.id,
-                label: _labelForBlock(block),
-                topPadding: _dragHandleTopOffset(block),
-                enabled: enabled,
-                isVisible: enabled && isHoveredThis && _draggingBlockId == null,
-                useOverlayBackdrop: isFullWidthImage,
-                onRemove: () => _handleRemove(block.id),
+            if (block is! FeatureBlock)
+              Positioned(
+                top: 0,
+                right: horizontalPadding.right - _kFloatingControlGutterOffset,
+                child: _BlockDeleteButton(
+                  key: ValueKey<String>('d-editor-remove-${block.id}'),
+                  blockId: block.id,
+                  label: _labelForBlock(block),
+                  topPadding: _dragHandleTopOffset(block),
+                  enabled: enabled,
+                  isVisible:
+                      enabled && isHoveredThis && _draggingBlockId == null,
+                  useOverlayBackdrop: isFullWidthImage,
+                  onRemove: () => _handleRemove(block.id),
+                ),
               ),
-            ),
           ],
         ),
       ),
@@ -4177,11 +4280,22 @@ class _DEditorViewState extends State<DEditorView> {
     required bool enabled,
     required bool isHovered,
     required EdgeInsets horizontalPadding,
+    bool anchorMenuInsideTop = false,
+    bool isFlushTopFeature = false,
   }) {
-    if (block is ImageBlock) {
+    final BorderRadius? flushTopRadius =
+        isFlushTopFeature && widget.borderRadius != null
+        ? BorderRadius.only(
+            topLeft: widget.borderRadius!.topLeft,
+            topRight: widget.borderRadius!.topRight,
+          )
+        : null;
+    if (block is ImageLikeBlock) {
       return _EditableImageBlockItem(
         key: ValueKey<String>('d-editor-block-${block.id}'),
         block: block,
+        anchorMenuInsideTop: anchorMenuInsideTop,
+        fullWidthBorderRadius: flushTopRadius,
         altController: _altControllers[block.id]!,
         altFocusNode: _altFocusNodes[block.id]!,
         captionController: _captionControllers[block.id]!,
@@ -4729,6 +4843,7 @@ class _BlockDragHandle extends StatefulWidget {
     required this.isPressed,
     required this.isDragging,
     this.useOverlayBackdrop = false,
+    this.isFeature = false,
     required this.onDragStart,
     super.key,
   });
@@ -4742,6 +4857,7 @@ class _BlockDragHandle extends StatefulWidget {
   final bool isPressed;
   final bool isDragging;
   final bool useOverlayBackdrop;
+  final bool isFeature;
   final GestureMultiDragStartCallback? onDragStart;
 
   @override
@@ -4761,11 +4877,15 @@ class _BlockDragHandleState extends State<_BlockDragHandle> {
             widget.isMenuOpen ||
             widget.isPressed);
 
-    final iconColor = (isHighlighted || widget.useOverlayBackdrop)
+    final iconColor = widget.isFeature
+        ? theme.colorScheme.onSecondary
+        : (isHighlighted || widget.useOverlayBackdrop)
         ? theme.colorScheme.onSurface
         : theme.colorScheme.onSurfaceVariant;
 
-    final backgroundColor = widget.isDragging || widget.isMenuOpen
+    final backgroundColor = widget.isFeature
+        ? theme.colorScheme.secondary
+        : widget.isDragging || widget.isMenuOpen
         ? theme.colorScheme.surfaceContainerHighest
         : isHighlighted
         ? (widget.useOverlayBackdrop
@@ -4787,7 +4907,7 @@ class _BlockDragHandleState extends State<_BlockDragHandle> {
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(6),
           color: backgroundColor,
-          boxShadow: widget.useOverlayBackdrop
+          boxShadow: (widget.useOverlayBackdrop || widget.isFeature)
               ? <BoxShadow>[
                   BoxShadow(
                     color: Colors.black.withValues(alpha: 0.16),
@@ -6169,6 +6289,8 @@ class _SlashCommandMenuItem extends StatelessWidget {
 class _EditableImageBlockItem extends StatefulWidget {
   const _EditableImageBlockItem({
     required this.block,
+    this.anchorMenuInsideTop = false,
+    this.fullWidthBorderRadius,
     required this.altController,
     required this.altFocusNode,
     required this.captionController,
@@ -6200,7 +6322,9 @@ class _EditableImageBlockItem extends StatefulWidget {
     super.key,
   });
 
-  final ImageBlock block;
+  final ImageLikeBlock block;
+  final bool anchorMenuInsideTop;
+  final BorderRadius? fullWidthBorderRadius;
   final TextEditingController altController;
   final FocusNode altFocusNode;
   final DRichTextEditingController captionController;
@@ -6614,8 +6738,11 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
     final hasSafePersistedSrc = isSafeImageSrc(widget.block.src);
     final hasInvalidPersistedSrc =
         widget.block.src.trim().isNotEmpty && !hasSafePersistedSrc;
+    final isFeature = widget.block is FeatureBlock;
     final hasImage = _previewBytes != null || hasSafePersistedSrc;
-    final isFullWidth = widget.block.width == ImageBlockWidth.full && hasImage;
+    final isFullWidth =
+        getEffectiveImageWidth(widget.block) == ImageBlockWidth.full &&
+        hasImage;
     final EdgeInsets contentInset = isFullWidth
         ? widget.horizontalPadding
         : EdgeInsets.zero;
@@ -6629,10 +6756,12 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
           child: CompositedTransformFollower(
             link: _layerLink,
             showWhenUnlinked: false,
-            followerAnchor: Alignment.bottomLeft,
+            followerAnchor: widget.anchorMenuInsideTop
+                ? Alignment.topLeft
+                : Alignment.bottomLeft,
             offset: Offset(
               isFullWidth ? widget.horizontalPadding.left : 0,
-              -10,
+              widget.anchorMenuInsideTop ? 8 : -10,
             ),
             child: TapRegion(
               groupId: _tapGroupId,
@@ -6654,6 +6783,7 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
                     onRedo: widget.onRedo,
                     child: _FloatingImageMenuBar(
                       blockId: widget.block.id,
+                      isFeature: isFeature,
                       altController: widget.altController,
                       altFocusNode: widget.altFocusNode,
                       hasImage: hasImage,
@@ -6732,7 +6862,9 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
                 ),
                 _CutBlockIntent: CallbackAction<_CutBlockIntent>(
                   onInvoke: (_) {
-                    if (widget.enabled && widget.focusNode.hasPrimaryFocus) {
+                    if (!isFeature &&
+                        widget.enabled &&
+                        widget.focusNode.hasPrimaryFocus) {
                       _cancelUpload();
                       widget.onCut();
                     }
@@ -6741,7 +6873,9 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
                 ),
                 _DuplicateBlockIntent: CallbackAction<_DuplicateBlockIntent>(
                   onInvoke: (_) {
-                    if (widget.enabled && widget.focusNode.hasPrimaryFocus) {
+                    if (!isFeature &&
+                        widget.enabled &&
+                        widget.focusNode.hasPrimaryFocus) {
                       widget.onDuplicate();
                     }
                     return null;
@@ -6847,7 +6981,9 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
                               message: hasInvalidPersistedSrc
                                   ? 'Unsupported image URL.'
                                   : hasUploadConfig
-                                  ? 'Choose an image to upload.'
+                                  ? (isFeature
+                                        ? 'Choose a feature image to upload.'
+                                        : 'Choose an image to upload.')
                                   : 'Image upload is not configured.',
                               showChooseButton:
                                   hasUploadConfig && widget.enabled,
@@ -7078,9 +7214,13 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
         !widget.isDraggingAnyBlock &&
         (widget.isHovered || widget.isFocused || widget.isMenuOpen);
 
+    final frameRadius = isFullWidth
+        ? (widget.fullWidthBorderRadius ?? BorderRadius.zero)
+        : BorderRadius.circular(8);
+
     final Widget frame = ClipRRect(
       key: ValueKey<String>('d-editor-image-frame-${widget.block.id}'),
-      borderRadius: isFullWidth ? BorderRadius.zero : BorderRadius.circular(8),
+      borderRadius: frameRadius,
       child: Stack(
         alignment: Alignment.center,
         children: <Widget>[
@@ -7090,6 +7230,7 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
               child: IgnorePointer(
                 child: DecoratedBox(
                   decoration: BoxDecoration(
+                    borderRadius: frameRadius,
                     border: Border.all(
                       color: theme.colorScheme.outline,
                       width: 2,
@@ -7189,7 +7330,11 @@ class _EditableImageBlockItemState extends State<_EditableImageBlockItem> {
               focusNode: widget.chooseImageFocusNode,
               onPressed: _isUploading ? null : _pickAndUpload,
               icon: const Icon(Icons.upload_outlined, size: 16),
-              label: const Text('Choose image'),
+              label: Text(
+                widget.block is FeatureBlock
+                    ? 'Choose feature image'
+                    : 'Choose image',
+              ),
             ),
           ],
         ],
@@ -7451,6 +7596,7 @@ class _InlineFormatButton extends StatelessWidget {
 class _FloatingImageMenuBar extends StatelessWidget {
   const _FloatingImageMenuBar({
     required this.blockId,
+    required this.isFeature,
     required this.altController,
     required this.altFocusNode,
     required this.hasImage,
@@ -7467,6 +7613,7 @@ class _FloatingImageMenuBar extends StatelessWidget {
   });
 
   final String blockId;
+  final bool isFeature;
   final TextEditingController altController;
   final FocusNode altFocusNode;
   final bool hasImage;
@@ -7561,6 +7708,8 @@ class _FloatingImageMenuBar extends StatelessWidget {
             _BlockOverflowMenuButton(
               blockId: blockId,
               enabled: enabled,
+              allowCut: !isFeature,
+              allowDuplicate: !isFeature,
               onMenuOpenChanged: onMenuOpenChanged,
               onCopy: onCopy,
               onCut: onCut,
@@ -7577,6 +7726,8 @@ class _BlockOverflowMenuButton extends StatelessWidget {
   const _BlockOverflowMenuButton({
     required this.blockId,
     required this.enabled,
+    this.allowCut = true,
+    this.allowDuplicate = true,
     required this.onMenuOpenChanged,
     required this.onCopy,
     required this.onCut,
@@ -7585,6 +7736,8 @@ class _BlockOverflowMenuButton extends StatelessWidget {
 
   final String blockId;
   final bool enabled;
+  final bool allowCut;
+  final bool allowDuplicate;
   final ValueChanged<bool> onMenuOpenChanged;
   final VoidCallback onCopy;
   final VoidCallback onCut;
@@ -7606,11 +7759,11 @@ class _BlockOverflowMenuButton extends StatelessWidget {
           case _BlockOverflowAction.copy:
             onCopy();
           case _BlockOverflowAction.cut:
-            if (enabled) {
+            if (enabled && allowCut) {
               onCut();
             }
           case _BlockOverflowAction.duplicate:
-            if (enabled) {
+            if (enabled && allowDuplicate) {
               onDuplicate();
             }
         }
@@ -7621,18 +7774,20 @@ class _BlockOverflowMenuButton extends StatelessWidget {
           value: _BlockOverflowAction.copy,
           child: const Text('Copy'),
         ),
-        PopupMenuItem<_BlockOverflowAction>(
-          key: ValueKey<String>('d-editor-action-cut-$blockId'),
-          value: _BlockOverflowAction.cut,
-          enabled: enabled,
-          child: const Text('Cut'),
-        ),
-        PopupMenuItem<_BlockOverflowAction>(
-          key: ValueKey<String>('d-editor-action-duplicate-$blockId'),
-          value: _BlockOverflowAction.duplicate,
-          enabled: enabled,
-          child: const Text('Duplicate'),
-        ),
+        if (allowCut)
+          PopupMenuItem<_BlockOverflowAction>(
+            key: ValueKey<String>('d-editor-action-cut-$blockId'),
+            value: _BlockOverflowAction.cut,
+            enabled: enabled,
+            child: const Text('Cut'),
+          ),
+        if (allowDuplicate)
+          PopupMenuItem<_BlockOverflowAction>(
+            key: ValueKey<String>('d-editor-action-duplicate-$blockId'),
+            value: _BlockOverflowAction.duplicate,
+            enabled: enabled,
+            child: const Text('Duplicate'),
+          ),
       ],
     );
   }

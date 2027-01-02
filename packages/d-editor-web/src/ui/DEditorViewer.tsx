@@ -6,8 +6,10 @@ import {
   type ReactElement,
 } from 'react';
 import {
+  getEffectiveImageWidth,
   getTextBlockVariant,
-  isImageBlock,
+  isFeatureBlock,
+  isImageLikeBlock,
   type DocumentEnvelopeV1,
   type EditorBlock,
 } from '../core/index.js';
@@ -47,6 +49,7 @@ interface SafeViewerImageProps {
   readonly alt: string;
   readonly isFirstImage: boolean;
   readonly isFullWidth: boolean;
+  readonly isFlushTop: boolean;
 }
 
 function SafeViewerImage({
@@ -54,6 +57,7 @@ function SafeViewerImage({
   alt,
   isFirstImage,
   isFullWidth,
+  isFlushTop,
 }: SafeViewerImageProps): ReactElement {
   const [fallbackUrl, setFallbackUrl] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -131,7 +135,9 @@ function SafeViewerImage({
         width: isFullWidth ? '100%' : undefined,
         maxWidth: '100%',
         height: 'auto',
-        borderRadius: isFullWidth ? 0 : '8px',
+        ...(isFullWidth && isFlushTop
+          ? {}
+          : { borderRadius: isFullWidth ? 0 : '8px' }),
       }}
     />
   );
@@ -140,23 +146,31 @@ function SafeViewerImage({
 function renderReadOnlyBlock(
   block: EditorBlock,
   isFirstImage: boolean,
-): ReactElement {
+  isFirstBlock: boolean,
+  isFlushTopFeature: boolean,
+): ReactElement | null {
   const blockPadding = getBlockVerticalPadding(block);
 
-  if (isImageBlock(block)) {
+  if (isImageLikeBlock(block)) {
     const safeSrc = isSafeImageSrc(block.src) ? block.src : null;
-    const isFullWidth = block.width === 'full';
+    const isFeature = isFeatureBlock(block);
+    const hasCaption = block.caption !== undefined && block.caption.length > 0;
+    if (isFeature && safeSrc === null && !hasCaption && block.alt.length === 0) {
+      return null;
+    }
+    const isFullWidth = getEffectiveImageWidth(block) === 'full';
     return (
       <figure
         key={block.id}
         data-d-editor-viewer-block=""
         data-block-id={block.id}
-        data-block-type="image"
+        data-block-type={block.type}
         data-image-width={isFullWidth ? 'full' : 'default'}
+        data-d-editor-flush-top-block={isFlushTopFeature ? 'true' : undefined}
         data-image-empty={safeSrc === null ? 'true' : undefined}
         style={{
           margin: 0,
-          paddingBlockStart: `${blockPadding.top}px`,
+          paddingBlockStart: isFirstBlock ? 0 : `${blockPadding.top}px`,
           paddingBlockEnd: `${blockPadding.bottom}px`,
         }}
       >
@@ -168,7 +182,9 @@ function renderReadOnlyBlock(
               ...(isFullWidth
                 ? {}
                 : { width: 'fit-content', maxWidth: '100%' }),
-              borderRadius: isFullWidth ? 0 : '8px',
+              ...(isFullWidth && isFlushTopFeature
+                ? {}
+                : { borderRadius: isFullWidth ? 0 : '8px' }),
               overflow: 'hidden',
             }}
           >
@@ -177,6 +193,7 @@ function renderReadOnlyBlock(
               alt={block.alt}
               isFirstImage={isFirstImage}
               isFullWidth={isFullWidth}
+              isFlushTop={isFlushTopFeature}
             />
           </div>
         ) : (
@@ -219,7 +236,7 @@ function renderReadOnlyBlock(
   const baseStyle: CSSProperties = {
     ...meta.typographyStyle,
     margin: 0,
-    paddingBlockStart: `${blockPadding.top}px`,
+    paddingBlockStart: isFirstBlock ? 0 : `${blockPadding.top}px`,
     paddingBlockEnd: `${blockPadding.bottom}px`,
     whiteSpace: 'pre-wrap',
     wordBreak: 'break-word',
@@ -282,6 +299,11 @@ export function DEditorViewer({
   emptyMessage,
 }: DEditorViewerProps): ReactElement {
   let seenFirstImage = false;
+  const hasFlushTopFeature =
+    document.blocks.length > 0 &&
+    isFeatureBlock(document.blocks[0]!) &&
+    getEffectiveImageWidth(document.blocks[0]!) === 'full' &&
+    isSafeImageSrc(document.blocks[0]!.src);
   const paddingPresentation = resolveEditorPaddingPresentation(padding);
   const viewerStyles = paddingPresentation.extraStyleCss
     ? `${EDITOR_PADDING_BASE_STYLES}\n${paddingPresentation.extraStyleCss}`
@@ -301,7 +323,10 @@ export function DEditorViewer({
       }}
     >
       <style>{viewerStyles}</style>
-      <div data-d-editor-viewer-content="">
+      <div
+        data-d-editor-viewer-content=""
+        data-d-editor-flush-top={hasFlushTopFeature ? 'true' : undefined}
+      >
         {document.blocks.length === 0 ? (
           emptyMessage ? (
             <p
@@ -312,12 +337,20 @@ export function DEditorViewer({
             </p>
           ) : null
         ) : (
-          document.blocks.map((block) => {
-            const isFirstImage = isImageBlock(block) && !seenFirstImage;
+          document.blocks.map((block, index) => {
+            const isFirstImage =
+              isImageLikeBlock(block) &&
+              isSafeImageSrc(block.src) &&
+              !seenFirstImage;
             if (isFirstImage) {
               seenFirstImage = true;
             }
-            return renderReadOnlyBlock(block, isFirstImage);
+            return renderReadOnlyBlock(
+              block,
+              isFirstImage,
+              index === 0,
+              index === 0 && hasFlushTopFeature,
+            );
           })
         )}
       </div>

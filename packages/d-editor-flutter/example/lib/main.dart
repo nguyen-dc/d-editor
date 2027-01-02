@@ -57,6 +57,15 @@ class DEditorWidgetbookApp extends StatelessWidget {
                     autoCreateFirstBlock: true,
                   ),
                 ),
+                WidgetbookUseCase(
+                  name: 'Empty Document (Feature Enabled)',
+                  builder: (context) => EditorSandboxShell(
+                    preset: validFixturePresets.firstWhere(
+                      (preset) => preset.fileName == 'empty-document.v1.json',
+                    ),
+                    enableFeature: true,
+                  ),
+                ),
               ],
             ),
             WidgetbookComponent(

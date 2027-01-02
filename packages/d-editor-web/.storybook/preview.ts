@@ -14,6 +14,7 @@ const preview: Preview = {
           [
             'Rich Text & Blocks',
             'Image Upload',
+            'Feature Block',
             'Undo & Redo',
             'Clipboard & Paste',
             'Core API & Validation',

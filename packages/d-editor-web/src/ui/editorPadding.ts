@@ -175,6 +175,36 @@ export const EDITOR_PADDING_BASE_STYLES = `
   max-inline-size: none;
   border-radius: 0;
 }
+
+:where([data-d-editor] > [data-d-editor-content][data-d-editor-flush-top="true"], [data-d-editor-viewer] > [data-d-editor-viewer-content][data-d-editor-flush-top="true"]) {
+  padding-block-start: 0;
+  border-start-start-radius: var(--d-editor-border-radius, inherit);
+  border-start-end-radius: var(--d-editor-border-radius, inherit);
+}
+
+:where(
+  [data-d-editor] [data-d-editor-flush-top-block="true"],
+  [data-d-editor] [data-d-editor-flush-top-block="true"] > [data-d-editor-block-row],
+  [data-d-editor] [data-d-editor-flush-top-block="true"] > [data-d-editor-block-row] > [data-d-editor-block-content],
+  [data-d-editor] [data-d-editor-flush-top-block="true"] [data-d-editor-block],
+  [data-d-editor] [data-d-editor-flush-top-block="true"] figure,
+  [data-d-editor-viewer] [data-d-editor-flush-top-block="true"]
+) {
+  border-start-start-radius: inherit;
+  border-start-end-radius: inherit;
+}
+
+:where(
+  [data-d-editor] [data-d-editor-flush-top-block="true"] [data-d-editor-image-frame][data-image-width="full"],
+  [data-d-editor] [data-d-editor-flush-top-block="true"] [data-d-editor-image-frame][data-image-width="full"] > img,
+  [data-d-editor-viewer] [data-d-editor-flush-top-block="true"] [data-d-editor-image-frame][data-image-width="full"],
+  [data-d-editor-viewer] [data-d-editor-flush-top-block="true"] [data-d-editor-image-frame][data-image-width="full"] > img
+) {
+  border-start-start-radius: inherit;
+  border-start-end-radius: inherit;
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
+}
 ${buildBreakpointRulesCss(
   DEFAULT_TIER_SELECTOR,
   DEFAULT_EDITOR_PADDING_BREAKPOINTS.medium,

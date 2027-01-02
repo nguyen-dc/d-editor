@@ -21,7 +21,7 @@ const Map<TextBlockVariant, EdgeInsets> textBlockVerticalPaddingMap =
 const EdgeInsets imageBlockVerticalPadding = EdgeInsets.only(top: 8, bottom: 8);
 
 EdgeInsets blockVerticalPadding(EditorBlock block) {
-  if (block is ImageBlock) {
+  if (block is ImageLikeBlock) {
     return imageBlockVerticalPadding;
   }
   return textBlockVerticalPaddingMap[getTextBlockVariant(

@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "doc_invalid_feature_caption_mark_style",
+  "blocks": [
+    {
+      "id": "blk_001",
+      "type": "feature",
+      "src": "https://cdn.example.com/cover.jpg",
+      "alt": "Cover",
+      "caption": "Cover photo",
+      "captionMarks": [
+        { "start": 0, "end": 5, "styles": ["code"] }
+      ]
+    }
+  ]
+}

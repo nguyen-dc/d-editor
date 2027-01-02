@@ -113,6 +113,26 @@ export const SAMPLE_LANDSCAPE_SVG_DATA_URI =
     </svg>`,
   );
 
+export const SAMPLE_SUNSET_BANNER_SVG_DATA_URI =
+  'data:image/svg+xml;charset=utf-8,' +
+  encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 440" width="1200" height="440">
+      <defs>
+        <linearGradient id="sunset" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#312e81"/>
+          <stop offset="48%" stop-color="#7c3aed"/>
+          <stop offset="82%" stop-color="#ec4899"/>
+          <stop offset="100%" stop-color="#f59e0b"/>
+        </linearGradient>
+      </defs>
+      <rect width="1200" height="440" fill="url(#sunset)"/>
+      <circle cx="910" cy="145" r="68" fill="#fef3c7" opacity="0.9"/>
+      <path d="M0 325 L210 215 L430 300 L690 175 L950 285 L1200 220 L1200 440 L0 440 Z" fill="#1e1b4b" opacity="0.72"/>
+      <path d="M0 365 L280 275 L560 350 L860 245 L1200 335 L1200 440 L0 440 Z" fill="#0f172a" opacity="0.92"/>
+      <text x="56" y="398" fill="#f8fafc" font-family="system-ui, sans-serif" font-size="24" font-weight="600">d-editor · Full-Bleed Feature Cover</text>
+    </svg>`,
+  );
+
 // Valid 1x1 blue PNG data URI for testing data-URI HTML paste decoding
 export const SAMPLE_TINY_PNG_DATA_URI =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAADklEQVQI12Ng+M+ACgAAAGwA/15f9J4AAAAASUVORK5CYII=';

@@ -378,7 +378,9 @@ function BlockConversionAndStackGuide(): ReactElement {
                             minWidth: 0,
                           }}
                         >
-                          {block.type === 'image' ? block.alt || '(empty image)' : block.text || '(empty)'}
+                          {block.type === 'image' || block.type === 'feature'
+                            ? block.alt || '(empty image)'
+                            : block.text || '(empty)'}
                         </span>
                       </li>
                     ))}

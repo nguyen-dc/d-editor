@@ -8,7 +8,10 @@ import {
 import { DEditorViewer, type DEditorPadding } from '../src/ui/index.js';
 import { JsonInspector } from './shared/JsonInspector.js';
 import { marksForSubstrings } from './shared/markHelpers.js';
-import { SAMPLE_LANDSCAPE_SVG_DATA_URI } from './shared/mockMedia.js';
+import {
+  SAMPLE_LANDSCAPE_SVG_DATA_URI,
+  SAMPLE_SUNSET_BANNER_SVG_DATA_URI,
+} from './shared/mockMedia.js';
 import {
   Badge,
   Callout,
@@ -112,6 +115,66 @@ const FALLBACK_IMAGES_DOC: DocumentEnvelopeV1 = parseDocument({
       src: 'javascript:alert(1)',
       alt: 'Blocked unsafe URI scheme',
       caption: 'Unsafe javascript: scheme is stripped automatically.',
+    },
+  ],
+});
+
+const FEATURE_COVER_VIEWER_DOC: DocumentEnvelopeV1 = parseDocument({
+  schemaVersion: 1,
+  id: 'doc_viewer_feature_cover',
+  blocks: [
+    {
+      id: 'blk_1',
+      type: 'feature',
+      src: SAMPLE_SUNSET_BANNER_SVG_DATA_URI,
+      alt: 'Full-bleed twilight cover panorama',
+      caption: 'Cover — Feature blocks default to full-bleed width with 0px radius.',
+      captionMarks: [
+        { start: 0, end: 5, styles: ['bold'] },
+        { start: 34, end: 44, styles: ['italic'] },
+      ],
+    },
+    {
+      id: 'blk_2',
+      type: 'heading',
+      level: 1,
+      text: 'Published Story with Full-Bleed Feature',
+    },
+    {
+      id: 'blk_3',
+      type: 'text',
+      text: 'DEditorViewer has no enableFeature setting — it faithfully renders any populated Feature block as clean semantic HTML and automatically skips empty unfilled Feature slots.',
+    },
+    {
+      id: 'blk_4',
+      type: 'image',
+      src: SAMPLE_LANDSCAPE_SVG_DATA_URI,
+      alt: 'Standard inline landscape photo',
+      caption: 'Regular Image block uses default padded width and 8px rounded corners.',
+    },
+  ],
+});
+
+const EMPTY_FEATURE_VIEWER_DOC: DocumentEnvelopeV1 = parseDocument({
+  schemaVersion: 1,
+  id: 'doc_viewer_empty_feature',
+  blocks: [
+    {
+      id: 'blk_1',
+      type: 'feature',
+      src: '',
+      alt: '',
+    },
+    {
+      id: 'blk_2',
+      type: 'heading',
+      level: 1,
+      text: 'Draft Published Without Uploading a Cover',
+    },
+    {
+      id: 'blk_3',
+      type: 'text',
+      text: 'Notice there is no empty placeholder box above this heading — DEditorViewer skips unfilled Feature blocks cleanly while keeping the document schema intact.',
     },
   ],
 });
@@ -379,5 +442,23 @@ export const CustomTypography: Story = {
     storyDescription:
       'Pass a className to apply your own serif or design-system typography on top of DEditorViewer semantic HTML.',
     className: 'd-editorial-viewer',
+  },
+};
+
+export const FeatureCoverView: Story = {
+  args: {
+    document: FEATURE_COVER_VIEWER_DOC,
+    storyTitle: 'DEditorViewer — Full-Bleed Feature Cover',
+    storyDescription:
+      'Renders a populated Feature block edge-to-edge by default alongside standard padded blocks, with zero editing controls and zero dependency on enableFeature.',
+  },
+};
+
+export const EmptyFeatureSkipped: Story = {
+  args: {
+    document: EMPTY_FEATURE_VIEWER_DOC,
+    storyTitle: 'DEditorViewer — Empty Feature Block Skipped',
+    storyDescription:
+      'When an editor auto-seeds an empty Feature block and the author publishes without uploading a cover, DEditorViewer omits the empty slot cleanly (inspect Input JSON to see the empty feature block).',
   },
 };

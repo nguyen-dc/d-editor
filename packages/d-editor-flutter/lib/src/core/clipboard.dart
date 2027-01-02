@@ -401,7 +401,7 @@ String blocksToHtml(List<EditorBlock> blocks) {
       case TextBlock():
         final htmlText = renderInlineMarksHtml(block.text, block.marks);
         parts.add('<p>$htmlText</p>');
-      case ImageBlock():
+      case ImageLikeBlock():
         final imgTag = _isSafeExportImageUrl(block.src)
             ? '<img src="${escapeHtml(block.src)}" alt="${escapeHtml(block.alt)}">'
             : '';
@@ -439,7 +439,7 @@ String blocksToPlainText(List<EditorBlock> blocks) {
     switch (block) {
       case TextLikeBlock():
         parts.add(block.text);
-      case ImageBlock():
+      case ImageLikeBlock():
         final caption = block.caption;
         if (caption != null && caption.isNotEmpty) {
           parts.add(caption);

@@ -1030,5 +1030,119 @@ void main() {
         throwsA(isA<DocumentValidationException>()),
       );
     });
+
+    test('supports singleton FeatureBlock defaulting to full width, enforces max-1 invariant, blocks duplication, and downgrades pasted duplicates', () {
+      final feature = createFeatureBlock(
+        'blk_feat',
+        src: 'https://cdn.example.com/hero.jpg',
+        alt: 'Hero cover',
+        caption: 'Cover caption',
+      );
+      expect(isFeatureBlock(feature), isTrue);
+      expect(isImageBlock(feature), isFalse);
+      expect(isImageLikeBlock(feature), isTrue);
+      expect(getEffectiveImageWidth(feature), equals(ImageBlockWidth.full));
+
+      var doc = insertBlock(createEmptyDocument('doc_feature_core'), feature);
+      doc = insertBlock(doc, createHeadingBlock('blk_h1', 1, 'Headline'));
+      expect(hasFeatureBlock(doc), isTrue);
+      expect(findFeatureBlock(doc), equals(feature));
+
+      // Canonical JSON omits width when full (default for FeatureBlock)
+      final fullJson = serializeDocument(doc);
+      expect(fullJson, isNot(contains('"width"')));
+      expect(deserializeDocument(fullJson), equals(doc));
+
+      // Narrowing to standard emits "width":"default"
+      final narrowed = updateImageBlock(
+        doc,
+        'blk_feat',
+        width: ImageBlockWidth.standard,
+      );
+      expect(
+        getEffectiveImageWidth(findFeatureBlock(narrowed)!),
+        equals(ImageBlockWidth.standard),
+      );
+      final narrowedJson = serializeDocument(narrowed);
+      expect(narrowedJson, contains('"width":"default"'));
+      expect(deserializeDocument(narrowedJson), equals(narrowed));
+      expect(doc == narrowed, isFalse);
+
+      // Caption edits, marks, and moveBlock preserve FeatureBlock type
+      final captioned = applyImageCaptionEdit(
+        narrowed,
+        'blk_feat',
+        'Bold cover',
+      );
+      final styled = toggleImageCaptionStyle(
+        captioned,
+        'blk_feat',
+        InlineTextStyle.bold,
+        0,
+        4,
+      );
+      expect(styled.blocks.first, isA<FeatureBlock>());
+      final moved = moveBlock(styled, 0, 1);
+      expect(
+        moved.blocks.map((b) => b.id).toList(),
+        equals(<String>['blk_h1', 'blk_feat']),
+      );
+
+      // Singleton enforcement & duplicate rejection
+      expect(
+        () => insertBlock(doc, createFeatureBlock('blk_feat_2')),
+        throwsA(isA<DocumentValidationException>()),
+      );
+      expect(
+        () =>
+            insertBlocks(doc, <EditorBlock>[createFeatureBlock('blk_feat_2')]),
+        throwsA(isA<DocumentValidationException>()),
+      );
+      expect(
+        () => duplicateBlock(doc, 'blk_feat'),
+        throwsA(isA<DocumentValidationException>()),
+      );
+      expect(
+        () => DocumentEnvelopeV1.fromJson(<String, Object?>{
+          'schemaVersion': 1,
+          'id': 'doc_dup_feat',
+          'blocks': <Object?>[
+            <String, Object?>{
+              'id': 'blk_1',
+              'type': 'feature',
+              'src': '',
+              'alt': '',
+            },
+            <String, Object?>{
+              'id': 'blk_2',
+              'type': 'feature',
+              'src': '',
+              'alt': '',
+            },
+          ],
+        }),
+        throwsA(isA<DocumentValidationException>()),
+      );
+
+      // Pasting a FeatureBlock when one already exists downgrades it to a full-width ImageBlock
+      final pasted = pasteBlocksAtSelection(
+        doc,
+        const BlockPasteTarget(blockId: 'blk_h1'),
+        <EditorBlock>[
+          createFeatureBlock(
+            'paste_feat',
+            src: 'https://cdn.example.com/other.jpg',
+            alt: 'Other',
+          ),
+        ],
+        preserveSingleBlockType: true,
+      );
+      expect(pasted.document.blocks.length, equals(3));
+      expect(pasted.document.blocks.first, isA<FeatureBlock>());
+      expect(pasted.document.blocks[2], isA<ImageBlock>());
+      final pastedImg = pasted.document.blocks[2] as ImageBlock;
+      expect(pastedImg.src, equals('https://cdn.example.com/other.jpg'));
+      expect(pastedImg.width, equals(ImageBlockWidth.full));
+    });
   });
 }

@@ -17,6 +17,7 @@ import { JsonInspector } from './shared/JsonInspector.js';
 import { marksForSubstrings } from './shared/markHelpers.js';
 import {
   SAMPLE_LANDSCAPE_SVG_DATA_URI,
+  SAMPLE_SUNSET_BANNER_SVG_DATA_URI,
   createSimulatedImageConfig,
 } from './shared/mockMedia.js';
 import {
@@ -119,6 +120,42 @@ const RICH_TOOLBAR_DOC: DocumentEnvelopeV1 = parseDocument({
   ],
 });
 
+const FEATURE_COVER_DOC: DocumentEnvelopeV1 = parseDocument({
+  schemaVersion: 1,
+  id: 'doc_feature_playground',
+  blocks: [
+    {
+      id: 'blk_001',
+      type: 'feature',
+      src: SAMPLE_SUNSET_BANNER_SVG_DATA_URI,
+      alt: 'Twilight ridge panorama cover banner',
+      caption: 'Feature cover — full-bleed by default with secondary-color 6-dot handle.',
+      captionMarks: [
+        { start: 0, end: 13, styles: ['bold'] },
+        { start: 16, end: 26, styles: ['italic'] },
+      ],
+    },
+    {
+      id: 'blk_002',
+      type: 'heading',
+      level: 1,
+      text: 'Editorial Story with Singleton Feature',
+    },
+    {
+      id: 'blk_003',
+      type: 'text',
+      text: 'Drag the secondary-color 6-dot handle on the Feature block to rearrange it anywhere in the stack, toggle full/default width, or replace the image. Delete, Cut, and Duplicate are disabled.',
+    },
+    {
+      id: 'blk_004',
+      type: 'image',
+      src: SAMPLE_LANDSCAPE_SVG_DATA_URI,
+      alt: 'Regular inline mountain ridge photo',
+      caption: 'Standard deletable Image block for side-by-side comparison.',
+    },
+  ],
+});
+
 type PaddingPreset = 'default' | 'none' | 'fixed' | 'custom-responsive';
 
 function resolveStoryPadding(preset: PaddingPreset): DEditorPadding | undefined {
@@ -145,6 +182,7 @@ interface DEditorStoryArgs {
   readonly storyDescription: string;
   readonly showHostToolbar: boolean;
   readonly autoCreateFirstBlock: boolean;
+  readonly enableFeature: boolean;
   readonly disabled: boolean;
   readonly enableHistory: boolean;
   readonly historyMaxEntries: number;
@@ -181,6 +219,10 @@ function buildLiveSnippet(args: DEditorStoryArgs): string {
 
   if (args.autoCreateFirstBlock) {
     lines.push('      autoCreateFirstBlock');
+  }
+
+  if (args.enableFeature) {
+    lines.push('      enableFeature');
   }
 
   if (args.enableImageUpload) {
@@ -300,6 +342,7 @@ function DEditorPlayground(args: DEditorStoryArgs): ReactElement {
       badges={[
         { label: "import { DEditor } from '@nguyendc/d-editor'", tone: 'accent' },
         ...(args.autoCreateFirstBlock ? [{ label: 'autoCreateFirstBlock', tone: 'success' as const }] : []),
+        ...(args.enableFeature ? [{ label: 'enableFeature', tone: 'success' as const }] : []),
         ...(args.disabled ? [{ label: 'onChange omitted (Disabled)', tone: 'warning' as const }] : []),
         ...(args.className ? [{ label: `className="${args.className}"`, tone: 'neutral' as const }] : []),
       ]}
@@ -386,6 +429,7 @@ function DEditorPlayground(args: DEditorStoryArgs): ReactElement {
               ref={editorRef}
               document={doc}
               autoCreateFirstBlock={args.autoCreateFirstBlock}
+              enableFeature={args.enableFeature}
               {...(!args.disabled ? { onChange: handleChange } : {})}
               {...(imageConfig ? { image: imageConfig } : {})}
               clipboard={{
@@ -481,6 +525,11 @@ const meta: Meta<typeof DEditorPlayground> = {
       control: 'boolean',
       description: 'Automatically add an initial empty Plain text block when initialized with an empty document',
     },
+    enableFeature: {
+      control: 'boolean',
+      description:
+        'Enable the singleton full-bleed Feature image block (Edit Mode only; auto-created at index 0 when absent; does not affect DEditorViewer)',
+    },
     disabled: {
       control: 'boolean',
       description: 'Omit onChange to render disabled inputs',
@@ -535,6 +584,7 @@ const meta: Meta<typeof DEditorPlayground> = {
       'Pass a canonical DocumentEnvelopeV1 and an onChange handler. Use Storybook Controls below to configure history, clipboard, image upload, responsive padding, and styling props.',
     showHostToolbar: false,
     autoCreateFirstBlock: false,
+    enableFeature: false,
     disabled: false,
     enableHistory: true,
     historyMaxEntries: 100,
@@ -571,6 +621,17 @@ export const AutoCreateFirstBlock: Story = {
     storyTitle: 'DEditor — Auto-Create First Plain Text Block',
     storyDescription:
       'Pass autoCreateFirstBlock to automatically seed an initial empty Plain text block ("Press / or plain text") as the clean history baseline whenever the editor initializes with an empty document.',
+  },
+};
+
+export const FeatureEnabled: Story = {
+  args: {
+    initialDocument: FEATURE_COVER_DOC,
+    enableFeature: true,
+    showHostToolbar: true,
+    storyTitle: 'DEditor — Singleton Feature Image Block Enabled',
+    storyDescription:
+      'Pass enableFeature to enable the singleton full-bleed Feature block with its secondary-color 6-dot handle. Toggle enableFeature in Controls or visit Guides → Feature Block for the dedicated interactive review workbench.',
   },
 };
 

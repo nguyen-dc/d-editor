@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   createEmptyDocument,
+  createFeatureBlock,
   createHeadingBlock,
   createImageBlock,
   createTextBlock,
@@ -130,5 +131,27 @@ describe('keyboard arrow navigation helpers', () => {
 
     expect(isOffsetOnLastLogicalLine('Line\n', 4)).toBe(false);
     expect(isOffsetOnLastLogicalLine('Line\n', 5)).toBe(true);
+  });
+
+  it('steps symmetrically through Feature blocks and their captions just like Image blocks', () => {
+    let featDoc = createEmptyDocument('doc_feat_nav');
+    featDoc = insertBlock(
+      featDoc,
+      createFeatureBlock('blk_feat', 'https://cdn.example.com/hero.jpg', 'Hero', 'Cap'),
+    );
+    featDoc = insertBlock(featDoc, createTextBlock('blk_t1', 'Intro'));
+
+    expect(
+      resolveAdjacentBlockNavigation(featDoc.blocks, 'blk_feat', 'block', 'down'),
+    ).toEqual({ blockId: 'blk_feat', field: 'caption', placement: 'first-line' });
+    expect(
+      resolveAdjacentBlockNavigation(featDoc.blocks, 'blk_feat', 'caption', 'down'),
+    ).toEqual({ blockId: 'blk_t1', field: 'text', placement: 'first-line' });
+    expect(
+      resolveAdjacentBlockNavigation(featDoc.blocks, 'blk_t1', 'text', 'up'),
+    ).toEqual({ blockId: 'blk_feat', field: 'caption', placement: 'last-line' });
+    expect(
+      resolveAdjacentBlockNavigation(featDoc.blocks, 'blk_feat', 'caption', 'up'),
+    ).toEqual({ blockId: 'blk_feat', field: 'block', placement: 'start' });
   });
 });
