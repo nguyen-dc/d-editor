@@ -15,6 +15,7 @@ class DEditorViewer extends StatelessWidget {
     required this.document,
     this.emptyMessage,
     this.padding = DEditorPadding.defaults,
+    this.borderRadius,
     super.key,
   });
 
@@ -28,6 +29,12 @@ class DEditorViewer extends StatelessWidget {
   /// wide at `960px` → `40×112` extra-wide at `1300px`). Pass
   /// [DEditorPadding.zero] to disable built-in padding.
   final DEditorPadding padding;
+
+  /// Optional corner radius matching a rounded viewer container. When set and
+  /// a populated full-bleed [FeatureBlock] sits flush at index `0`, its top-left
+  /// and top-right corners automatically match [borderRadius] while keeping
+  /// bottom corners square.
+  final BorderRadius? borderRadius;
 
   @override
   Widget build(BuildContext context) {
@@ -45,10 +52,17 @@ class DEditorViewer extends StatelessWidget {
         right: resolvedInsets.right,
       );
 
+      final hasFlushTopFeature =
+          document.blocks.isNotEmpty &&
+          document.blocks.first is FeatureBlock &&
+          getEffectiveImageWidth(document.blocks.first as FeatureBlock) ==
+              ImageBlockWidth.full &&
+          isSafeImageSrc((document.blocks.first as FeatureBlock).src);
+
       return Padding(
         key: const ValueKey<String>('d-editor-viewer-padding'),
         padding: EdgeInsets.only(
-          top: resolvedInsets.top,
+          top: hasFlushTopFeature ? 0.0 : resolvedInsets.top,
           bottom: resolvedInsets.bottom,
         ),
         child: Column(
@@ -71,8 +85,14 @@ class DEditorViewer extends StatelessWidget {
               else
                 const SizedBox.shrink()
             else
-              for (final block in document.blocks)
-                _buildReadOnlyBlock(block, defaultColor, horizontalPadding),
+              for (var i = 0; i < document.blocks.length; i++)
+                _buildReadOnlyBlock(
+                  document.blocks[i],
+                  defaultColor,
+                  horizontalPadding,
+                  isFirstBlock: i == 0,
+                  isFlushTopFeature: i == 0 && hasFlushTopFeature,
+                ),
           ],
         ),
       );
@@ -103,11 +123,19 @@ class DEditorViewer extends StatelessWidget {
   Widget _buildReadOnlyBlock(
     EditorBlock block,
     Color? defaultColor,
-    EdgeInsets horizontalPadding,
-  ) {
+    EdgeInsets horizontalPadding, {
+    bool isFirstBlock = false,
+    bool isFlushTopFeature = false,
+  }) {
+    if (block is FeatureBlock &&
+        !isSafeImageSrc(block.src) &&
+        (block.caption == null || block.caption!.isEmpty) &&
+        block.alt.isEmpty) {
+      return const SizedBox.shrink();
+    }
     final isFullWidthImage =
-        block is ImageBlock &&
-        block.width == ImageBlockWidth.full &&
+        block is ImageLikeBlock &&
+        getEffectiveImageWidth(block) == ImageBlockWidth.full &&
         isSafeImageSrc(block.src);
     final Widget content = switch (block) {
       HeadingBlock() => _ReadOnlyTextBlock(
@@ -125,18 +153,27 @@ class DEditorViewer extends StatelessWidget {
         style: metaForTextVariant(TextBlockVariant.text).textStyle
             .copyWith(color: defaultColor),
       ),
-      ImageBlock() => _ReadOnlyImageBlock(
+      ImageLikeBlock() => _ReadOnlyImageBlock(
         key: ValueKey<String>('d-editor-viewer-block-${block.id}'),
         block: block,
         defaultColor: defaultColor,
         captionHorizontalPadding: isFullWidthImage
             ? horizontalPadding
             : EdgeInsets.zero,
+        fullWidthBorderRadius: isFlushTopFeature && borderRadius != null
+            ? BorderRadius.only(
+                topLeft: borderRadius!.topLeft,
+                topRight: borderRadius!.topRight,
+              )
+            : null,
       ),
     };
+    final verticalPadding = isFirstBlock
+        ? EdgeInsets.only(bottom: blockVerticalPadding(block).bottom)
+        : blockVerticalPadding(block);
     return Padding(
       key: ValueKey<String>('d-editor-viewer-row-${block.id}'),
-      padding: blockVerticalPadding(block),
+      padding: verticalPadding,
       child: Padding(
         padding: isFullWidthImage ? EdgeInsets.zero : horizontalPadding,
         child: content,
@@ -175,17 +212,21 @@ class _ReadOnlyImageBlock extends StatelessWidget {
     required this.block,
     required this.defaultColor,
     required this.captionHorizontalPadding,
+    this.fullWidthBorderRadius,
     super.key,
   });
 
-  final ImageBlock block;
+  final ImageLikeBlock block;
   final Color? defaultColor;
   final EdgeInsets captionHorizontalPadding;
+  final BorderRadius? fullWidthBorderRadius;
 
   @override
   Widget build(BuildContext context) {
     final safeSrc = isSafeImageSrc(block.src) ? block.src : null;
-    final isFullWidth = safeSrc != null && block.width == ImageBlockWidth.full;
+    final isFullWidth =
+        safeSrc != null &&
+        getEffectiveImageWidth(block) == ImageBlockWidth.full;
     final caption = block.caption;
     final subtleColor =
         defaultColor?.withValues(alpha: 0.65) ?? const Color(0xFF64748B);
@@ -194,7 +235,7 @@ class _ReadOnlyImageBlock extends StatelessWidget {
         ? ClipRRect(
             key: ValueKey<String>('d-editor-viewer-image-frame-${block.id}'),
             borderRadius: isFullWidth
-                ? BorderRadius.zero
+                ? (fullWidthBorderRadius ?? BorderRadius.zero)
                 : BorderRadius.circular(8),
             child: buildSafeEditorImage(
               src: safeSrc,

@@ -50,6 +50,16 @@ export interface ImageBlock {
   readonly captionMarks?: readonly TextMark[];
 }
 
+export interface FeatureBlock {
+  readonly id: string;
+  readonly type: 'feature';
+  readonly src: string;
+  readonly alt: string;
+  readonly width?: ImageBlockWidth;
+  readonly caption?: string;
+  readonly captionMarks?: readonly TextMark[];
+}
+
 export interface UpdateImageBlockPatch {
   readonly src?: string;
   readonly alt?: string;
@@ -59,7 +69,8 @@ export interface UpdateImageBlockPatch {
 }
 
 export type TextLikeBlock = HeadingBlock | TextBlock;
-export type EditorBlock = TextLikeBlock | ImageBlock;
+export type ImageLikeBlock = ImageBlock | FeatureBlock;
+export type EditorBlock = TextLikeBlock | ImageLikeBlock;
 
 export interface DocumentEnvelopeV1 {
   readonly schemaVersion: typeof DOCUMENT_SCHEMA_VERSION;
@@ -197,6 +208,36 @@ export function isImageBlock(block: EditorBlock): block is ImageBlock {
   return block.type === 'image';
 }
 
+export function isFeatureBlock(block: EditorBlock): block is FeatureBlock {
+  return block.type === 'feature';
+}
+
+export function isImageLikeBlock(block: EditorBlock): block is ImageLikeBlock {
+  return block.type === 'image' || block.type === 'feature';
+}
+
+export function getEffectiveImageWidth(block: ImageLikeBlock): ImageBlockWidth {
+  if (block.width !== undefined) {
+    return block.width;
+  }
+  return block.type === 'feature' ? 'full' : 'default';
+}
+
+export function findFeatureBlock(
+  doc: DocumentEnvelopeV1,
+): FeatureBlock | undefined {
+  for (const block of doc.blocks) {
+    if (isFeatureBlock(block)) {
+      return block;
+    }
+  }
+  return undefined;
+}
+
+export function hasFeatureBlock(doc: DocumentEnvelopeV1): boolean {
+  return findFeatureBlock(doc) !== undefined;
+}
+
 export function getTextBlockVariant(block: TextLikeBlock): TextBlockVariant {
   switch (block.type) {
     case 'heading':
@@ -295,6 +336,46 @@ export function createImageBlock(
   return Object.freeze(block);
 }
 
+export function createFeatureBlock(
+  id: string,
+  src = '',
+  alt = '',
+  caption?: string,
+  captionMarks?: readonly TextMark[],
+  width?: ImageBlockWidth,
+): FeatureBlock {
+  const validId = assertNonEmptyString(id, 'block.id');
+  const validSrc = assertString(src, 'block.src');
+  const validAlt = assertString(alt, 'block.alt');
+  const validWidth =
+    width === undefined ? undefined : assertImageWidth(width, 'block.width');
+  const validCaption =
+    caption === undefined ? undefined : assertString(caption, 'block.caption');
+  const effectiveCaption = validCaption ?? '';
+  const validCaptionMarks =
+    captionMarks === undefined
+      ? undefined
+      : validateAndNormalizeTextMarks(
+          captionMarks,
+          effectiveCaption.length,
+          'block.captionMarks',
+        );
+  const block: FeatureBlock = {
+    id: validId,
+    type: 'feature',
+    src: validSrc,
+    alt: validAlt,
+    ...(validWidth === 'default' ? { width: 'default' as const } : {}),
+    ...(effectiveCaption.length > 0 ? { caption: effectiveCaption } : {}),
+    ...(effectiveCaption.length > 0 &&
+    validCaptionMarks !== undefined &&
+    validCaptionMarks.length > 0
+      ? { captionMarks: validCaptionMarks }
+      : {}),
+  };
+  return Object.freeze(block);
+}
+
 export function createBlockFromVariant(
   id: string,
   variant: TextBlockVariant,
@@ -359,7 +440,8 @@ export function parseBlock(value: unknown, index: number): EditorBlock {
       }
       return Object.freeze({ id, type: 'text', text });
     }
-    case 'image': {
+    case 'image':
+    case 'feature': {
       assertAllowedKeys(value, IMAGE_ALLOWED_KEYS, context);
       const src = assertString(value['src'], `${context}.src`);
       const alt = assertString(value['alt'], `${context}.alt`);
@@ -383,6 +465,21 @@ export function parseBlock(value: unknown, index: number): EditorBlock {
             `${context}.captionMarks`,
           )
         : undefined;
+      if (rawType === 'feature') {
+        return Object.freeze({
+          id,
+          type: 'feature',
+          src,
+          alt,
+          ...(width === 'default' ? { width: 'default' as const } : {}),
+          ...(effectiveCaption.length > 0 ? { caption: effectiveCaption } : {}),
+          ...(effectiveCaption.length > 0 &&
+          captionMarks !== undefined &&
+          captionMarks.length > 0
+            ? { captionMarks }
+            : {}),
+        });
+      }
       return Object.freeze({
         id,
         type: 'image',
@@ -442,6 +539,29 @@ export function cloneBlockWithId(block: EditorBlock, nextId: string): EditorBloc
         block.captionMarks,
         block.width,
       );
+    case 'feature':
+      return createFeatureBlock(
+        validId,
+        block.src,
+        block.alt,
+        block.caption,
+        block.captionMarks,
+        block.width,
+      );
+  }
+}
+
+function assertAtMostOneFeatureBlock(blocks: readonly EditorBlock[]): void {
+  let featureCount = 0;
+  for (const block of blocks) {
+    if (isFeatureBlock(block)) {
+      featureCount += 1;
+      if (featureCount > 1) {
+        throw new DocumentValidationError(
+          'Document envelope can contain at most one "feature" block.',
+        );
+      }
+    }
   }
 }
 
@@ -489,6 +609,7 @@ export function insertBlocks(
     ...assignedBlocks,
     ...validatedDoc.blocks.slice(targetIndex),
   ];
+  assertAtMostOneFeatureBlock(nextBlocks);
 
   const nextDoc = Object.freeze({
     schemaVersion: validatedDoc.schemaVersion,
@@ -512,6 +633,11 @@ export function duplicateBlock(
     throw new DocumentValidationError(`Block "${blockId}" not found.`);
   }
   const source = validatedDoc.blocks[targetIndex]!;
+  if (isFeatureBlock(source)) {
+    throw new DocumentValidationError(
+      `Feature block "${blockId}" cannot be duplicated.`,
+    );
+  }
   const inserted = insertBlocks(validatedDoc, [source], targetIndex + 1);
   return Object.freeze({
     document: inserted.document,
@@ -526,7 +652,25 @@ export function pasteBlocksAtSelection(
   options?: PasteBlocksOptions,
 ): PasteBlocksResult {
   const validatedDoc = parseDocument(doc);
-  const validatedPasted = pastedBlocks.map((item, idx) => parseBlock(item, idx));
+  let docHasFeature = hasFeatureBlock(validatedDoc);
+  const validatedPasted = pastedBlocks.map((item, idx) => {
+    const parsed = parseBlock(item, idx);
+    if (!isFeatureBlock(parsed)) {
+      return parsed;
+    }
+    if (docHasFeature) {
+      return createImageBlock(
+        parsed.id,
+        parsed.src,
+        parsed.alt,
+        parsed.caption,
+        parsed.captionMarks,
+        getEffectiveImageWidth(parsed),
+      );
+    }
+    docHasFeature = true;
+    return parsed;
+  });
   const preserveSingleBlockType = options?.preserveSingleBlockType ?? false;
 
   if (validatedPasted.length === 0) {
@@ -925,6 +1069,7 @@ export function insertBlock(
     validatedBlock,
     ...validatedDoc.blocks.slice(targetIndex),
   ];
+  assertAtMostOneFeatureBlock(nextBlocks);
 
   return Object.freeze({
     schemaVersion: validatedDoc.schemaVersion,
@@ -957,6 +1102,7 @@ export function updateBlock(
   const nextBlocks = validatedDoc.blocks.map((item, idx) =>
     idx === targetIndex ? validatedNext : item,
   );
+  assertAtMostOneFeatureBlock(nextBlocks);
 
   return Object.freeze({
     schemaVersion: validatedDoc.schemaVersion,
@@ -1100,7 +1246,7 @@ export function updateImageBlock(
   if (!existing) {
     throw new DocumentValidationError(`Block "${blockId}" not found.`);
   }
-  if (!isImageBlock(existing)) {
+  if (!isImageLikeBlock(existing)) {
     throw new DocumentValidationError(`Block "${blockId}" is not an image block.`);
   }
   const nextSrc =
@@ -1128,14 +1274,23 @@ export function updateImageBlock(
   return updateBlock(
     validatedDoc,
     blockId,
-    createImageBlock(
-      existing.id,
-      nextSrc,
-      nextAlt,
-      nextCaption,
-      nextCaptionMarks,
-      nextWidth,
-    ),
+    isFeatureBlock(existing)
+      ? createFeatureBlock(
+          existing.id,
+          nextSrc,
+          nextAlt,
+          nextCaption,
+          nextCaptionMarks,
+          nextWidth,
+        )
+      : createImageBlock(
+          existing.id,
+          nextSrc,
+          nextAlt,
+          nextCaption,
+          nextCaptionMarks,
+          nextWidth,
+        ),
   );
 }
 
@@ -1150,7 +1305,7 @@ export function applyImageCaptionEdit(
   if (!existing) {
     throw new DocumentValidationError(`Block "${blockId}" not found.`);
   }
-  if (!isImageBlock(existing)) {
+  if (!isImageLikeBlock(existing)) {
     throw new DocumentValidationError(`Block "${blockId}" is not an image block.`);
   }
   const validCaption = assertString(nextCaption, 'caption');
@@ -1163,14 +1318,23 @@ export function applyImageCaptionEdit(
   return updateBlock(
     validatedDoc,
     blockId,
-    createImageBlock(
-      existing.id,
-      existing.src,
-      existing.alt,
-      edited.text,
-      edited.marks,
-      existing.width,
-    ),
+    isFeatureBlock(existing)
+      ? createFeatureBlock(
+          existing.id,
+          existing.src,
+          existing.alt,
+          edited.text,
+          edited.marks,
+          existing.width,
+        )
+      : createImageBlock(
+          existing.id,
+          existing.src,
+          existing.alt,
+          edited.text,
+          edited.marks,
+          existing.width,
+        ),
   );
 }
 
@@ -1186,7 +1350,7 @@ export function toggleImageCaptionStyle(
   if (!existing) {
     throw new DocumentValidationError(`Block "${blockId}" not found.`);
   }
-  if (!isImageBlock(existing)) {
+  if (!isImageLikeBlock(existing)) {
     throw new DocumentValidationError(`Block "${blockId}" is not an image block.`);
   }
   const caption = existing.caption ?? '';
@@ -1200,14 +1364,23 @@ export function toggleImageCaptionStyle(
   return updateBlock(
     validatedDoc,
     blockId,
-    createImageBlock(
-      existing.id,
-      existing.src,
-      existing.alt,
-      existing.caption,
-      nextMarks,
-      existing.width,
-    ),
+    isFeatureBlock(existing)
+      ? createFeatureBlock(
+          existing.id,
+          existing.src,
+          existing.alt,
+          existing.caption,
+          nextMarks,
+          existing.width,
+        )
+      : createImageBlock(
+          existing.id,
+          existing.src,
+          existing.alt,
+          existing.caption,
+          nextMarks,
+          existing.width,
+        ),
   );
 }
 
@@ -1224,7 +1397,7 @@ export function setImageCaptionStyle(
   if (!existing) {
     throw new DocumentValidationError(`Block "${blockId}" not found.`);
   }
-  if (!isImageBlock(existing)) {
+  if (!isImageLikeBlock(existing)) {
     throw new DocumentValidationError(`Block "${blockId}" is not an image block.`);
   }
   const caption = existing.caption ?? '';
@@ -1239,14 +1412,23 @@ export function setImageCaptionStyle(
   return updateBlock(
     validatedDoc,
     blockId,
-    createImageBlock(
-      existing.id,
-      existing.src,
-      existing.alt,
-      existing.caption,
-      nextMarks,
-      existing.width,
-    ),
+    isFeatureBlock(existing)
+      ? createFeatureBlock(
+          existing.id,
+          existing.src,
+          existing.alt,
+          existing.caption,
+          nextMarks,
+          existing.width,
+        )
+      : createImageBlock(
+          existing.id,
+          existing.src,
+          existing.alt,
+          existing.caption,
+          nextMarks,
+          existing.width,
+        ),
   );
 }
 
@@ -1472,6 +1654,7 @@ export function parseDocument(input: unknown): DocumentEnvelopeV1 {
   }
 
   const blocks = Object.freeze(rawBlocks.map((item, index) => parseBlock(item, index)));
+  assertAtMostOneFeatureBlock(blocks);
 
   return Object.freeze({
     schemaVersion: DOCUMENT_SCHEMA_VERSION,
@@ -1524,6 +1707,29 @@ export function toCanonicalBlockObject(block: EditorBlock): EditorBlock {
         src: block.src,
         alt: block.alt,
         ...(block.width === 'full' ? { width: 'full' as const } : {}),
+        ...(block.caption !== undefined && block.caption.length > 0
+          ? { caption: block.caption }
+          : {}),
+        ...(block.caption !== undefined &&
+        block.caption.length > 0 &&
+        block.captionMarks !== undefined &&
+        block.captionMarks.length > 0
+          ? {
+              captionMarks: block.captionMarks.map((mark) => ({
+                start: mark.start,
+                end: mark.end,
+                styles: [...mark.styles],
+              })),
+            }
+          : {}),
+      };
+    case 'feature':
+      return {
+        id: block.id,
+        type: 'feature',
+        src: block.src,
+        alt: block.alt,
+        ...(block.width === 'default' ? { width: 'default' as const } : {}),
         ...(block.caption !== undefined && block.caption.length > 0
           ? { caption: block.caption }
           : {}),

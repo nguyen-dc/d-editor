@@ -19,9 +19,21 @@
     },
     "blocks": {
       "type": "array",
-      "description": "Ordered stack of typed editor blocks.",
+      "description": "Ordered stack of typed editor blocks (at most one \"feature\" block per document).",
       "items": {
         "$ref": "#/$defs/editorBlock"
+      },
+      "not": {
+        "contains": {
+          "type": "object",
+          "required": ["type"],
+          "properties": {
+            "type": {
+              "const": "feature"
+            }
+          }
+        },
+        "minContains": 2
       }
     }
   },
@@ -31,7 +43,8 @@
       "oneOf": [
         { "$ref": "#/$defs/headingBlock" },
         { "$ref": "#/$defs/textBlock" },
-        { "$ref": "#/$defs/imageBlock" }
+        { "$ref": "#/$defs/imageBlock" },
+        { "$ref": "#/$defs/featureBlock" }
       ]
     },
     "headingBlock": {
@@ -158,6 +171,47 @@
         "caption": {
           "type": "string",
           "description": "Optional visible caption rendered beneath the image."
+        },
+        "captionMarks": {
+          "type": "array",
+          "description": "Optional normalized inline formatting ranges over caption (omitted in canonical JSON when empty or when caption is unset).",
+          "items": {
+            "$ref": "#/$defs/textMark"
+          }
+        }
+      }
+    },
+    "featureBlock": {
+      "type": "object",
+      "description": "Singleton full-bleed-by-default feature image block referencing an uploaded media URL with accessible alternative text, optional display width preset, and an optional visible caption.",
+      "required": ["id", "type", "src", "alt"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Unique non-empty identifier for the block."
+        },
+        "type": {
+          "type": "string",
+          "const": "feature",
+          "description": "Block type discriminator for feature blocks."
+        },
+        "src": {
+          "type": "string",
+          "description": "URL or media source of the feature image (empty string when unset)."
+        },
+        "alt": {
+          "type": "string",
+          "description": "Accessible alternative text describing the feature image."
+        },
+        "width": {
+          "$ref": "#/$defs/imageWidth",
+          "description": "Optional display width preset (\"full\" or \"default\"; defaults to \"full\" and is omitted in canonical JSON when \"full\")."
+        },
+        "caption": {
+          "type": "string",
+          "description": "Optional visible caption rendered beneath the feature image."
         },
         "captionMarks": {
           "type": "array",

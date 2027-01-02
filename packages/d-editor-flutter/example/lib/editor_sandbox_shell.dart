@@ -30,12 +30,14 @@ class EditorSandboxShell extends StatefulWidget {
     required this.preset,
     this.initialMode = SandboxMode.edit,
     this.autoCreateFirstBlock = false,
+    this.enableFeature = false,
     super.key,
   });
 
   final FixturePreset preset;
   final SandboxMode initialMode;
   final bool autoCreateFirstBlock;
+  final bool enableFeature;
 
   @override
   State<EditorSandboxShell> createState() => _EditorSandboxShellState();
@@ -49,6 +51,7 @@ class _EditorSandboxShellState extends State<EditorSandboxShell> {
 
   int _resetVersion = 0;
   late SandboxMode _mode;
+  late bool _enableFeature;
   SandboxPaddingPreset _paddingPreset = SandboxPaddingPreset.responsive;
   DocumentEnvelopeV1? _baseline;
   DocumentEnvelopeV1? _document;
@@ -121,6 +124,7 @@ class _EditorSandboxShellState extends State<EditorSandboxShell> {
   void initState() {
     super.initState();
     _mode = widget.initialMode;
+    _enableFeature = widget.enableFeature;
     _loadFixture();
   }
 
@@ -132,6 +136,9 @@ class _EditorSandboxShellState extends State<EditorSandboxShell> {
     }
     if (oldWidget.initialMode != widget.initialMode) {
       _mode = widget.initialMode;
+    }
+    if (oldWidget.enableFeature != widget.enableFeature) {
+      _enableFeature = widget.enableFeature;
     }
   }
 
@@ -361,6 +368,17 @@ class _EditorSandboxShellState extends State<EditorSandboxShell> {
                         });
                       },
                     ),
+                    if (_mode == SandboxMode.edit)
+                      FilterChip(
+                        key: const ValueKey<String>('sandbox-feature-toggle'),
+                        label: const Text('Enable Feature'),
+                        selected: _enableFeature,
+                        onSelected: (selected) {
+                          setState(() {
+                            _enableFeature = selected;
+                          });
+                        },
+                      ),
                     TextButton(
                       onPressed: _resetFixture,
                       child: const Text('Reset Fixture'),
@@ -394,13 +412,15 @@ class _EditorSandboxShellState extends State<EditorSandboxShell> {
                 ),
                 const SizedBox(height: 16),
                 Card(
+                  clipBehavior: Clip.antiAlias,
                   child: _mode == SandboxMode.edit
                       ? DEditorView(
-                          key: widget.autoCreateFirstBlock
+                          key: widget.autoCreateFirstBlock || _enableFeature
                               ? ValueKey<int>(_resetVersion)
                               : null,
                           document: doc,
                           autoCreateFirstBlock: widget.autoCreateFirstBlock,
+                          enableFeature: _enableFeature,
                           imageConfig: _sandboxImageConfig,
                           clipboardConfig: _sandboxClipboardConfig,
                           historyController: _historyController,

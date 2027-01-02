@@ -119,12 +119,16 @@ sealed class EditorBlock {
             : const <TextMark>[];
         return TextBlock(id: id, text: text, marks: marks);
       case 'image':
+      case 'feature':
         _assertAllowedKeys(input, _imageAllowedKeys, context);
         final src = _assertString(input['src'], '$context.src');
         final alt = _assertString(input['alt'], '$context.alt');
+        final defaultWidth = rawType == 'feature'
+            ? ImageBlockWidth.full
+            : ImageBlockWidth.standard;
         final width = input.containsKey('width')
             ? _assertImageWidth(input['width'], '$context.width')
-            : ImageBlockWidth.standard;
+            : defaultWidth;
         final caption = input.containsKey('caption')
             ? _assertString(input['caption'], '$context.caption')
             : null;
@@ -135,6 +139,16 @@ sealed class EditorBlock {
                 '$context.captionMarks',
               )
             : const <TextMark>[];
+        if (rawType == 'feature') {
+          return FeatureBlock(
+            id: id,
+            src: src,
+            alt: alt,
+            width: width,
+            caption: caption,
+            captionMarks: captionMarks,
+          );
+        }
         return ImageBlock(
           id: id,
           src: src,
@@ -250,14 +264,13 @@ final class TextBlock extends TextLikeBlock {
   String toString() => 'TextBlock(id: $id, text: $text, marks: $marks)';
 }
 
-/// Image block referencing an uploaded media URL with accessible alternative
-/// text, an optional visible caption, and optional inline caption formatting.
-final class ImageBlock extends EditorBlock {
-  ImageBlock({
+/// Shared base for image-media blocks (`image`, `feature`).
+sealed class ImageLikeBlock extends EditorBlock {
+  ImageLikeBlock({
     required super.id,
     this.src = '',
     this.alt = '',
-    this.width = ImageBlockWidth.standard,
+    required this.width,
     String? caption,
     List<TextMark> captionMarks = const <TextMark>[],
   }) : caption = (caption == null || caption.isEmpty) ? null : caption,
@@ -274,6 +287,19 @@ final class ImageBlock extends EditorBlock {
   final ImageBlockWidth width;
   final String? caption;
   final List<TextMark> captionMarks;
+}
+
+/// Image block referencing an uploaded media URL with accessible alternative
+/// text, an optional visible caption, and optional inline caption formatting.
+final class ImageBlock extends ImageLikeBlock {
+  ImageBlock({
+    required super.id,
+    super.src = '',
+    super.alt = '',
+    super.width = ImageBlockWidth.standard,
+    super.caption,
+    super.captionMarks = const <TextMark>[],
+  });
 
   @override
   String get type => 'image';
@@ -325,6 +351,67 @@ final class ImageBlock extends EditorBlock {
       'ImageBlock(id: $id, src: $src, alt: $alt, width: ${width.wireValue}, caption: $caption, captionMarks: $captionMarks)';
 }
 
+/// Singleton full-bleed-by-default feature image block.
+final class FeatureBlock extends ImageLikeBlock {
+  FeatureBlock({
+    required super.id,
+    super.src = '',
+    super.alt = '',
+    super.width = ImageBlockWidth.full,
+    super.caption,
+    super.captionMarks = const <TextMark>[],
+  });
+
+  @override
+  String get type => 'feature';
+
+  @override
+  Map<String, Object?> toJson() {
+    _assertNonEmptyString(id, 'block.id');
+    return <String, Object?>{
+      'id': id,
+      'type': type,
+      'src': src,
+      'alt': alt,
+      if (width == ImageBlockWidth.standard) 'width': width.wireValue,
+      if (caption != null && caption!.isNotEmpty) 'caption': caption,
+      if (caption != null && caption!.isNotEmpty && captionMarks.isNotEmpty)
+        'captionMarks': captionMarks
+            .map((mark) => mark.toJson())
+            .toList(growable: false),
+    };
+  }
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) {
+      return true;
+    }
+    return other is FeatureBlock &&
+        other.id == id &&
+        other.src == src &&
+        other.alt == alt &&
+        other.width == width &&
+        other.caption == caption &&
+        areTextMarksEqual(other.captionMarks, captionMarks);
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    type,
+    id,
+    src,
+    alt,
+    width,
+    caption,
+    Object.hashAll(captionMarks),
+  );
+
+  @override
+  String toString() =>
+      'FeatureBlock(id: $id, src: $src, alt: $alt, width: ${width.wireValue}, caption: $caption, captionMarks: $captionMarks)';
+}
+
 /// Versioned document envelope matching `spec/schema/document.v1.schema.json`.
 final class DocumentEnvelopeV1 {
   DocumentEnvelopeV1({
@@ -338,6 +425,7 @@ final class DocumentEnvelopeV1 {
       );
     }
     _assertNonEmptyString(id, 'id');
+    _assertAtMostOneFeatureBlock(this.blocks);
   }
 
   factory DocumentEnvelopeV1.empty(String id) {
@@ -425,6 +513,28 @@ bool isTextBlock(EditorBlock block) => block is TextLikeBlock;
 /// Returns true when [block] is an [ImageBlock].
 bool isImageBlock(EditorBlock block) => block is ImageBlock;
 
+/// Returns true when [block] is a [FeatureBlock].
+bool isFeatureBlock(EditorBlock block) => block is FeatureBlock;
+
+/// Returns true when [block] is an [ImageBlock] or [FeatureBlock].
+bool isImageLikeBlock(EditorBlock block) => block is ImageLikeBlock;
+
+/// Returns the effective display width for an [ImageLikeBlock].
+ImageBlockWidth getEffectiveImageWidth(ImageLikeBlock block) => block.width;
+
+/// Returns the singleton [FeatureBlock] in [doc], or `null` when absent.
+FeatureBlock? findFeatureBlock(DocumentEnvelopeV1 doc) {
+  for (final block in doc.blocks) {
+    if (block is FeatureBlock) {
+      return block;
+    }
+  }
+  return null;
+}
+
+/// Returns true when [doc] contains a [FeatureBlock].
+bool hasFeatureBlock(DocumentEnvelopeV1 doc) => findFeatureBlock(doc) != null;
+
 /// Maps a [TextLikeBlock] to its [TextBlockVariant].
 TextBlockVariant getTextBlockVariant(TextLikeBlock block) {
   return switch (block) {
@@ -462,6 +572,25 @@ ImageBlock createImageBlock(
   List<TextMark> captionMarks = const <TextMark>[],
 }) {
   return ImageBlock(
+    id: id,
+    src: src,
+    alt: alt,
+    width: width,
+    caption: caption,
+    captionMarks: captionMarks,
+  );
+}
+
+/// Creates a [FeatureBlock] (defaults to [ImageBlockWidth.full]).
+FeatureBlock createFeatureBlock(
+  String id, {
+  String src = '',
+  String alt = '',
+  ImageBlockWidth width = ImageBlockWidth.full,
+  String? caption,
+  List<TextMark> captionMarks = const <TextMark>[],
+}) {
+  return FeatureBlock(
     id: id,
     src: src,
     alt: alt,
@@ -609,6 +738,14 @@ EditorBlock cloneBlockWithId(EditorBlock block, String nextId) {
       caption: block.caption,
       captionMarks: block.captionMarks,
     ),
+    FeatureBlock() => createFeatureBlock(
+      validId,
+      src: block.src,
+      alt: block.alt,
+      width: block.width,
+      caption: block.caption,
+      captionMarks: block.captionMarks,
+    ),
   };
 }
 
@@ -673,6 +810,11 @@ DuplicateBlockResult duplicateBlock(DocumentEnvelopeV1 doc, String blockId) {
     throw DocumentValidationException('Block "$blockId" not found.');
   }
   final source = doc.blocks[targetIndex];
+  if (source is FeatureBlock) {
+    throw DocumentValidationException(
+      'Feature block "$blockId" cannot be duplicated.',
+    );
+  }
   final inserted = insertBlocks(doc, <EditorBlock>[
     source,
   ], index: targetIndex + 1);
@@ -707,6 +849,41 @@ PasteBlocksResult pasteBlocksAtSelection(
     );
   }
 
+  var docHasFeature = hasFeatureBlock(doc);
+  final normalizedPasted = <EditorBlock>[
+    for (final item in pastedBlocks)
+      if (item is FeatureBlock)
+        if (docHasFeature)
+          createImageBlock(
+            item.id,
+            src: item.src,
+            alt: item.alt,
+            width: getEffectiveImageWidth(item),
+            caption: item.caption,
+            captionMarks: item.captionMarks,
+          )
+        else
+          (() {
+            docHasFeature = true;
+            return item;
+          })()
+      else
+        item,
+  ];
+  return _pasteNormalizedBlocksAtSelection(
+    doc,
+    target,
+    normalizedPasted,
+    preserveSingleBlockType: preserveSingleBlockType,
+  );
+}
+
+PasteBlocksResult _pasteNormalizedBlocksAtSelection(
+  DocumentEnvelopeV1 doc,
+  PasteTarget target,
+  List<EditorBlock> pastedBlocks, {
+  bool preserveSingleBlockType = false,
+}) {
   int? endCaretFor(DocumentEnvelopeV1 targetDoc, String? blockId) {
     if (blockId == null) {
       return null;
@@ -1297,8 +1474,8 @@ DocumentEnvelopeV1 setTextBlockStyle(
 }
 
 /// Updates the `src`, `alt`, `width`, `caption`, and/or `captionMarks` fields
-/// of the [ImageBlock] matching [blockId]. Passing an empty `caption` clears
-/// both caption and marks.
+/// of the [ImageLikeBlock] (`image` or `feature`) matching [blockId]. Passing
+/// an empty `caption` clears both caption and marks.
 DocumentEnvelopeV1 updateImageBlock(
   DocumentEnvelopeV1 doc,
   String blockId, {
@@ -1313,7 +1490,7 @@ DocumentEnvelopeV1 updateImageBlock(
     throw DocumentValidationException('Block "$blockId" not found.');
   }
   final existing = doc.blocks[targetIndex];
-  if (existing is! ImageBlock) {
+  if (existing is! ImageLikeBlock) {
     throw DocumentValidationException(
       'Block "$blockId" is not an image block.',
     );
@@ -1328,18 +1505,27 @@ DocumentEnvelopeV1 updateImageBlock(
               caption,
             ).marks
           : existing.captionMarks);
-  final updated = ImageBlock(
-    id: existing.id,
-    src: src ?? existing.src,
-    alt: alt ?? existing.alt,
-    width: width ?? existing.width,
-    caption: nextCaption,
-    captionMarks: nextCaptionMarks,
-  );
+  final ImageLikeBlock updated = existing is FeatureBlock
+      ? FeatureBlock(
+          id: existing.id,
+          src: src ?? existing.src,
+          alt: alt ?? existing.alt,
+          width: width ?? existing.width,
+          caption: nextCaption,
+          captionMarks: nextCaptionMarks,
+        )
+      : ImageBlock(
+          id: existing.id,
+          src: src ?? existing.src,
+          alt: alt ?? existing.alt,
+          width: width ?? existing.width,
+          caption: nextCaption,
+          captionMarks: nextCaptionMarks,
+        );
   return updateBlock(doc, blockId, updated);
 }
 
-/// Applies an inline caption edit on the [ImageBlock] matching [blockId],
+/// Applies an inline caption edit on the [ImageLikeBlock] matching [blockId],
 /// shifting/preserving `captionMarks` and applying optional [activeStyles].
 DocumentEnvelopeV1 applyImageCaptionEdit(
   DocumentEnvelopeV1 doc,
@@ -1353,7 +1539,7 @@ DocumentEnvelopeV1 applyImageCaptionEdit(
     throw DocumentValidationException('Block "$blockId" not found.');
   }
   final existing = doc.blocks[targetIndex];
-  if (existing is! ImageBlock) {
+  if (existing is! ImageLikeBlock) {
     throw DocumentValidationException(
       'Block "$blockId" is not an image block.',
     );
@@ -1368,19 +1554,28 @@ DocumentEnvelopeV1 applyImageCaptionEdit(
   return updateBlock(
     doc,
     blockId,
-    ImageBlock(
-      id: existing.id,
-      src: existing.src,
-      alt: existing.alt,
-      width: existing.width,
-      caption: edited.text,
-      captionMarks: edited.marks,
-    ),
+    existing is FeatureBlock
+        ? FeatureBlock(
+            id: existing.id,
+            src: existing.src,
+            alt: existing.alt,
+            width: existing.width,
+            caption: edited.text,
+            captionMarks: edited.marks,
+          )
+        : ImageBlock(
+            id: existing.id,
+            src: existing.src,
+            alt: existing.alt,
+            width: existing.width,
+            caption: edited.text,
+            captionMarks: edited.marks,
+          ),
   );
 }
 
 /// Toggles [style] across `[selectionStart, selectionEnd)` on the caption of
-/// the [ImageBlock] matching [blockId].
+/// the [ImageLikeBlock] matching [blockId].
 DocumentEnvelopeV1 toggleImageCaptionStyle(
   DocumentEnvelopeV1 doc,
   String blockId,
@@ -1393,7 +1588,7 @@ DocumentEnvelopeV1 toggleImageCaptionStyle(
     throw DocumentValidationException('Block "$blockId" not found.');
   }
   final existing = doc.blocks[targetIndex];
-  if (existing is! ImageBlock) {
+  if (existing is! ImageLikeBlock) {
     throw DocumentValidationException(
       'Block "$blockId" is not an image block.',
     );
@@ -1409,19 +1604,28 @@ DocumentEnvelopeV1 toggleImageCaptionStyle(
   return updateBlock(
     doc,
     blockId,
-    ImageBlock(
-      id: existing.id,
-      src: existing.src,
-      alt: existing.alt,
-      width: existing.width,
-      caption: existing.caption,
-      captionMarks: nextMarks,
-    ),
+    existing is FeatureBlock
+        ? FeatureBlock(
+            id: existing.id,
+            src: existing.src,
+            alt: existing.alt,
+            width: existing.width,
+            caption: existing.caption,
+            captionMarks: nextMarks,
+          )
+        : ImageBlock(
+            id: existing.id,
+            src: existing.src,
+            alt: existing.alt,
+            width: existing.width,
+            caption: existing.caption,
+            captionMarks: nextMarks,
+          ),
   );
 }
 
 /// Explicitly enables or disables [style] across `[selectionStart, selectionEnd)`
-/// on the caption of the [ImageBlock] matching [blockId].
+/// on the caption of the [ImageLikeBlock] matching [blockId].
 DocumentEnvelopeV1 setImageCaptionStyle(
   DocumentEnvelopeV1 doc,
   String blockId,
@@ -1435,7 +1639,7 @@ DocumentEnvelopeV1 setImageCaptionStyle(
     throw DocumentValidationException('Block "$blockId" not found.');
   }
   final existing = doc.blocks[targetIndex];
-  if (existing is! ImageBlock) {
+  if (existing is! ImageLikeBlock) {
     throw DocumentValidationException(
       'Block "$blockId" is not an image block.',
     );
@@ -1452,14 +1656,23 @@ DocumentEnvelopeV1 setImageCaptionStyle(
   return updateBlock(
     doc,
     blockId,
-    ImageBlock(
-      id: existing.id,
-      src: existing.src,
-      alt: existing.alt,
-      width: existing.width,
-      caption: existing.caption,
-      captionMarks: nextMarks,
-    ),
+    existing is FeatureBlock
+        ? FeatureBlock(
+            id: existing.id,
+            src: existing.src,
+            alt: existing.alt,
+            width: existing.width,
+            caption: existing.caption,
+            captionMarks: nextMarks,
+          )
+        : ImageBlock(
+            id: existing.id,
+            src: existing.src,
+            alt: existing.alt,
+            width: existing.width,
+            caption: existing.caption,
+            captionMarks: nextMarks,
+          ),
   );
 }
 
@@ -1757,5 +1970,19 @@ void _assertIndexInRange(int index, int min, int max, String label) {
     throw DocumentValidationException(
       '"$label" must be an integer between $min and $max.',
     );
+  }
+}
+
+void _assertAtMostOneFeatureBlock(List<EditorBlock> blocks) {
+  var featureCount = 0;
+  for (final block in blocks) {
+    if (block is FeatureBlock) {
+      featureCount += 1;
+      if (featureCount > 1) {
+        throw const DocumentValidationException(
+          'Document envelope can contain at most one "feature" block.',
+        );
+      }
+    }
   }
 }

@@ -41,4 +41,9 @@ const List<FixturePreset> validFixturePresets = <FixturePreset>[
     fileName: 'image-blocks.v1.json',
     assetPath: 'assets/fixtures/image-blocks.v1.json',
   ),
+  FixturePreset(
+    name: 'Feature Block (v1)',
+    fileName: 'feature-block.v1.json',
+    assetPath: 'assets/fixtures/feature-block.v1.json',
+  ),
 ];

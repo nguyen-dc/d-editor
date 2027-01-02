@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "id": "doc_invalid_missing_feature_alt",
+  "blocks": [
+    {
+      "id": "blk_001",
+      "type": "feature",
+      "src": "https://cdn.example.com/cover.jpg"
+    }
+  ]
+}

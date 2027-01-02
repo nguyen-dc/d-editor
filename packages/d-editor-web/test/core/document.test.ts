@@ -7,16 +7,22 @@ import {
   convertTextBlock,
   createBlockFromVariant,
   createEmptyDocument,
+  createFeatureBlock,
   createHeadingBlock,
   createImageBlock,
   createTextBlock,
   deserializeDocument,
   duplicateBlock,
+  findFeatureBlock,
   generateNextBlockId,
+  getEffectiveImageWidth,
   getTextBlockVariant,
+  hasFeatureBlock,
   insertBlock,
   insertBlocks,
+  isFeatureBlock,
   isImageBlock,
+  isImageLikeBlock,
   isTextBlock,
   mergeTextBlockWithPrevious,
   moveBlock,
@@ -598,5 +604,85 @@ describe('d-editor-web core document serialization and stack operations', () => 
         ],
       }),
     ).toThrow(DocumentValidationError);
+  });
+
+  it('supports singleton FeatureBlock defaulting to full width, enforces max-1 invariant, blocks duplication, and downgrades pasted duplicates to ImageBlock', () => {
+    const feature = createFeatureBlock(
+      'blk_feat',
+      'https://cdn.example.com/hero.jpg',
+      'Hero cover',
+      'Cover caption',
+    );
+    expect(isFeatureBlock(feature)).toBe(true);
+    expect(isImageBlock(feature)).toBe(false);
+    expect(isImageLikeBlock(feature)).toBe(true);
+    expect(getEffectiveImageWidth(feature)).toBe('full');
+    expect(feature).toEqual({
+      id: 'blk_feat',
+      type: 'feature',
+      src: 'https://cdn.example.com/hero.jpg',
+      alt: 'Hero cover',
+      caption: 'Cover caption',
+    });
+
+    let doc = insertBlock(createEmptyDocument('doc_feature_core'), feature);
+    doc = insertBlock(doc, createHeadingBlock('blk_h1', 1, 'Headline'));
+    expect(hasFeatureBlock(doc)).toBe(true);
+    expect(findFeatureBlock(doc)).toEqual(feature);
+
+    // Canonical JSON omits "width" when "full" (the default for feature)
+    const fullJson = serializeDocument(doc);
+    expect(fullJson).not.toContain('"width"');
+    expect(deserializeDocument(fullJson)).toEqual(doc);
+
+    // Narrowing to "default" emits "width":"default" and round-trips cleanly
+    const narrowed = updateImageBlock(doc, 'blk_feat', { width: 'default' });
+    expect(getEffectiveImageWidth(findFeatureBlock(narrowed)!)).toBe('default');
+    const narrowedJson = serializeDocument(narrowed);
+    expect(narrowedJson).toContain('"width":"default"');
+    expect(deserializeDocument(narrowedJson)).toEqual(narrowed);
+    expect(areDocumentsEqual(doc, narrowed)).toBe(false);
+
+    // Caption edits, marks, and rearranging preserve FeatureBlock type
+    const captioned = applyImageCaptionEdit(narrowed, 'blk_feat', 'Bold cover');
+    const styled = toggleImageCaptionStyle(captioned, 'blk_feat', 'bold', 0, 4);
+    expect(styled.blocks[0]?.type).toBe('feature');
+    const moved = moveBlock(styled, 0, 1);
+    expect(moved.blocks.map((b) => b.id)).toEqual(['blk_h1', 'blk_feat']);
+
+    // Singleton invariant enforced on insertBlock, insertBlocks, parseDocument, and duplicateBlock
+    expect(() =>
+      insertBlock(doc, createFeatureBlock('blk_feat_2', '', 'Second')),
+    ).toThrow(DocumentValidationError);
+    expect(() =>
+      insertBlocks(doc, [createFeatureBlock('blk_feat_2', '', 'Second')]),
+    ).toThrow(DocumentValidationError);
+    expect(() => duplicateBlock(doc, 'blk_feat')).toThrow(DocumentValidationError);
+    expect(() =>
+      parseDocument({
+        schemaVersion: 1,
+        id: 'doc_dup_feat',
+        blocks: [
+          { id: 'blk_1', type: 'feature', src: '', alt: '' },
+          { id: 'blk_2', type: 'feature', src: '', alt: '' },
+        ],
+      }),
+    ).toThrow(DocumentValidationError);
+
+    // Pasting a FeatureBlock into a document that already has one downgrades it to a full-width ImageBlock
+    const pasted = pasteBlocksAtSelection(
+      doc,
+      { kind: 'block', blockId: 'blk_h1' },
+      [createFeatureBlock('paste_feat', 'https://cdn.example.com/other.jpg', 'Other')],
+      { preserveSingleBlockType: true },
+    );
+    expect(pasted.document.blocks).toHaveLength(3);
+    expect(pasted.document.blocks[0]?.type).toBe('feature');
+    expect(pasted.document.blocks[2]).toMatchObject({
+      type: 'image',
+      src: 'https://cdn.example.com/other.jpg',
+      alt: 'Other',
+      width: 'full',
+    });
   });
 });

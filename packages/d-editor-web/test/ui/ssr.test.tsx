@@ -2,6 +2,7 @@ import { renderToString } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import {
   createEmptyDocument,
+  createFeatureBlock,
   createHeadingBlock,
   createImageBlock,
   createTextBlock,
@@ -61,10 +62,15 @@ describe('DEditor (edit mode) SSR safety', () => {
     expect(html).toContain('@container d-editor (min-width: 960px)');
     expect(html).toContain('@container d-editor (min-width: 1300px)');
     expect(html).toContain('data-d-editor-content=""');
-    expect(html).toContain('padding-block-start:35px;padding-block-end:7px');
+    expect(html).toContain('padding-block-start:0;padding-block-end:7px');
     expect(html).toContain('padding-block-start:25px;padding-block-end:4px');
     expect(html).toContain('padding-block-start:19px;padding-block-end:4px');
     expect(html).toContain('padding-block-start:4px;padding-block-end:4px');
+    // Heading 1 placed below index 0 keeps its full 35px top spacing
+    const secondH1Doc = insertBlock(doc, createHeadingBlock('blk_005', 1, 'Second H1'));
+    expect(
+      renderToString(<DEditor document={secondH1Doc} onChange={() => {}} />),
+    ).toContain('padding-block-start:35px;padding-block-end:7px');
     expect(html).toContain('data-d-editor-block-row="blk_001"');
     expect(html).toContain('data-d-editor-gutter-left="blk_001"');
     expect(html).toContain('data-d-editor-gutter-left-stack="blk_001"');
@@ -223,10 +229,17 @@ describe('DEditorViewer (read-only mode) SSR safety', () => {
     expect(html).toContain('@container d-editor (min-width: 1300px)');
     expect(html).toContain('data-d-editor-viewer-content=""');
     expect(html).not.toContain('gap:14px');
-    expect(html).toContain('padding-block-start:35px;padding-block-end:7px');
+    expect(html).toContain('padding-block-start:0;padding-block-end:7px');
     expect(html).toContain('padding-block-start:25px;padding-block-end:4px');
     expect(html).toContain('padding-block-start:19px;padding-block-end:4px');
     expect(html).toContain('padding-block-start:4px;padding-block-end:4px');
+    const secondH1ViewerDoc = insertBlock(
+      doc,
+      createHeadingBlock('blk_005', 1, 'Second H1'),
+    );
+    expect(
+      renderToString(<DEditorViewer document={secondH1ViewerDoc} />),
+    ).toContain('padding-block-start:35px;padding-block-end:7px');
 
     // Semantic read-only elements: Heading 1 -> h1, Heading 2 -> h2, Heading 3 -> h3
     expect(html).toContain('<h1 ');
@@ -745,5 +758,84 @@ describe('DEditorViewer (read-only mode) SSR safety', () => {
     expect(viewerHtml).not.toContain('data-d-editor-insert-after');
     expect(viewerHtml).not.toContain('data-d-editor-insert-slot');
     expect(viewerHtml).not.toContain('<button');
+  });
+
+  it('renders Feature blocks cleanly in SSR for DEditor (secondary-color handle, no delete button) and DEditorViewer (full-bleed default, empty feature skipped)', () => {
+    let doc = createEmptyDocument('doc_ssr_feature');
+    doc = insertBlock(
+      doc,
+      createFeatureBlock(
+        'blk_feat',
+        'https://cdn.example.com/hero.jpg',
+        'Hero photo',
+        'Full-bleed feature caption',
+      ),
+    );
+    doc = insertBlock(doc, createHeadingBlock('blk_h1', 1, 'Story'));
+
+    const editHtml = renderToString(
+      <DEditor document={doc} enableFeature onChange={() => {}} />,
+    );
+    expect(editHtml).toContain('data-block-type="feature"');
+    expect(editHtml).toContain('data-d-editor-content="" data-d-editor-flush-top="true"');
+    expect(editHtml).toContain('data-d-editor-flush-top-block="true"');
+    expect(editHtml).toContain('data-d-editor-insert-flush-top="true"');
+    expect(editHtml).toContain('border-start-start-radius: var(--d-editor-border-radius, inherit)');
+    expect(editHtml).toContain('data-d-editor-image-frame="blk_feat"');
+    expect(editHtml).toContain('data-image-width="full"');
+    expect(editHtml).toContain('data-d-editor-drag-handle="blk_feat"');
+    expect(editHtml).toContain('--d-editor-secondary-color');
+    expect(editHtml).toContain('data-d-editor-image-width-toggle="blk_feat"');
+    // Feature block must NOT render a delete button, while normal blocks do
+    expect(editHtml).not.toContain('data-d-editor-remove="blk_feat"');
+    expect(editHtml).toContain('data-d-editor-remove="blk_h1"');
+
+    const viewerHtml = renderToString(<DEditorViewer document={doc} />);
+    expect(viewerHtml).toContain('data-block-type="feature"');
+    expect(viewerHtml).toContain('data-d-editor-viewer-content="" data-d-editor-flush-top="true"');
+    expect(viewerHtml).toContain('data-d-editor-flush-top-block="true"');
+    expect(viewerHtml).toContain('border-start-start-radius: var(--d-editor-border-radius, inherit)');
+    expect(viewerHtml).toContain('data-d-editor-image-frame="blk_feat"');
+    expect(viewerHtml).toContain('data-image-width="full"');
+    expect(viewerHtml).toContain('Full-bleed feature caption');
+    expect(viewerHtml).not.toContain('<button');
+    expect(viewerHtml).not.toContain('data-d-editor-remove');
+
+    // Narrowed or non-index-0 Feature does NOT collapse top padding
+    const narrowedFeatureDoc = insertBlock(
+      createEmptyDocument('doc_ssr_narrow_feature'),
+      createFeatureBlock(
+        'blk_feat_narrow',
+        'https://cdn.example.com/hero.jpg',
+        'Narrow cover',
+        undefined,
+        undefined,
+        'default',
+      ),
+    );
+    expect(
+      renderToString(<DEditor document={narrowedFeatureDoc} onChange={() => {}} />),
+    ).not.toContain('data-d-editor-content="" data-d-editor-flush-top="true"');
+    expect(
+      renderToString(<DEditorViewer document={narrowedFeatureDoc} />),
+    ).not.toContain('data-d-editor-viewer-content="" data-d-editor-flush-top="true"');
+
+    // Empty feature placeholder is rendered in DEditor, but skipped in DEditorViewer
+    const emptyFeatureDoc = insertBlock(
+      createEmptyDocument('doc_ssr_empty_feature'),
+      createFeatureBlock('blk_empty_feat'),
+    );
+    const emptyEditHtml = renderToString(
+      <DEditor document={emptyFeatureDoc} enableFeature onChange={() => {}} />,
+    );
+    expect(emptyEditHtml).toContain('data-d-editor-image-placeholder="blk_empty_feat"');
+    expect(emptyEditHtml).not.toContain('data-d-editor-content="" data-d-editor-flush-top="true"');
+    expect(emptyEditHtml).not.toContain('data-d-editor-remove="blk_empty_feat"');
+
+    const emptyViewerHtml = renderToString(
+      <DEditorViewer document={emptyFeatureDoc} />,
+    );
+    expect(emptyViewerHtml).not.toContain('blk_empty_feat');
+    expect(emptyViewerHtml).not.toContain('No image available.');
   });
 });

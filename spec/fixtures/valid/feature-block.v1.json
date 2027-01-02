@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "id": "doc_feature_stack_001",
+  "blocks": [
+    {
+      "id": "blk_001",
+      "type": "feature",
+      "src": "https://picsum.photos/id/1015/1400/600",
+      "alt": "Wide river valley cutting through pine-covered cliffs",
+      "caption": "Cover photo — Full-bleed feature image by default.",
+      "captionMarks": [
+        { "start": 0, "end": 11, "styles": ["bold"] },
+        { "start": 14, "end": 24, "styles": ["italic"] }
+      ]
+    },
+    {
+      "id": "blk_002",
+      "type": "heading",
+      "level": 1,
+      "text": "Editorial Cover Story"
+    },
+    {
+      "id": "blk_003",
+      "type": "text",
+      "text": "The Feature block spans full width by default, can be replaced or rearranged anywhere in the stack, and cannot be deleted."
+    },
+    {
+      "id": "blk_004",
+      "type": "image",
+      "src": "https://picsum.photos/id/1018/900/500",
+      "alt": "Mountain ridge overlooking a calm alpine lake",
+      "caption": "Inline image block below the story introduction."
+    }
+  ]
+}

@@ -29,6 +29,21 @@
           ]
         }
       ]
+    },
+    {
+      "name": "feature-block-roundtrip",
+      "blocks": [
+        {
+          "id": "blk_001",
+          "type": "feature",
+          "src": "https://cdn.example.com/cover.jpg",
+          "alt": "Editorial cover",
+          "caption": "Hero caption",
+          "captionMarks": [
+            { "start": 0, "end": 4, "styles": ["bold"] }
+          ]
+        }
+      ]
     }
   ],
   "plainTextCases": [

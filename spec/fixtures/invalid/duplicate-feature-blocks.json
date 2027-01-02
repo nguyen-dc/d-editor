@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "doc_invalid_duplicate_feature",
+  "blocks": [
+    {
+      "id": "blk_001",
+      "type": "feature",
+      "src": "https://cdn.example.com/cover-1.jpg",
+      "alt": "First cover"
+    },
+    {
+      "id": "blk_002",
+      "type": "feature",
+      "src": "https://cdn.example.com/cover-2.jpg",
+      "alt": "Second cover"
+    }
+  ]
+}

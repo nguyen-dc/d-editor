@@ -193,6 +193,16 @@ void main() {
             equals(EdgeInsets.only(top: expected.top, bottom: expected.bottom)),
           );
 
+          // First block has zero own top padding, so it starts exactly at the editor's outer top padding
+          expect(
+            editBlockRect.top - editorRect.top,
+            closeTo(expected.top, 0.1),
+          );
+          expect(
+            viewerBlockRect.top - viewerRect.top,
+            closeTo(expected.top, 0.1),
+          );
+
           // Content fills the full padded width identically across Edit & Read-Only
           expect(
             editBlockRect.left - editorRect.left,

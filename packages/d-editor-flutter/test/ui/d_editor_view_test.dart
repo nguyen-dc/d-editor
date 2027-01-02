@@ -14,6 +14,8 @@ class _EditorTestHost extends StatefulWidget {
   const _EditorTestHost({
     required this.initialDocument,
     this.autoCreateFirstBlock = false,
+    this.enableFeature = false,
+    this.borderRadius,
     this.imageConfig,
     this.clipboardConfig,
     this.historyConfig,
@@ -26,6 +28,8 @@ class _EditorTestHost extends StatefulWidget {
 
   final DocumentEnvelopeV1 initialDocument;
   final bool autoCreateFirstBlock;
+  final bool enableFeature;
+  final BorderRadius? borderRadius;
   final DEditorImageConfig? imageConfig;
   final DEditorClipboardConfig? clipboardConfig;
   final DEditorHistoryConfig? historyConfig;
@@ -74,6 +78,8 @@ class _EditorTestHostState extends State<_EditorTestHost> {
               DEditorView(
                 document: _doc,
                 autoCreateFirstBlock: widget.autoCreateFirstBlock,
+                enableFeature: widget.enableFeature,
+                borderRadius: widget.borderRadius,
                 imageConfig: widget.imageConfig,
                 clipboardConfig: widget.clipboardConfig,
                 historyConfig: widget.historyConfig,
@@ -84,7 +90,7 @@ class _EditorTestHostState extends State<_EditorTestHost> {
                 },
               ),
               const Divider(),
-              DEditorViewer(document: _doc),
+              DEditorViewer(document: _doc, borderRadius: widget.borderRadius),
               const SizedBox(height: 600),
             ],
           ),
@@ -4118,6 +4124,254 @@ void main() {
         expect(
           tester.widget<AnimatedOpacity>(toggleOpacityFinder).opacity,
           equals(0.0),
+        );
+      },
+    );
+
+    testWidgets(
+      'auto-creates singleton Feature block at index 0 when enableFeature is true (off by default), composes with autoCreateFirstBlock, and preserves existing Feature when turned off',
+      (tester) async {
+        // 1. Off by default: empty document remains empty
+        var defaultDoc = createEmptyDocument('doc_feature_off');
+        await tester.pumpWidget(
+          _EditorTestHost(
+            initialDocument: defaultDoc,
+            onDocChanged: (next) => defaultDoc = next,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(defaultDoc.blocks, isEmpty);
+
+        // 2. enableFeature + autoCreateFirstBlock on empty doc seeds [FeatureBlock, TextBlock] with empty undo stack
+        final historyController = DEditorHistoryController();
+        addTearDown(historyController.dispose);
+        var comboDoc = createEmptyDocument('doc_feature_combo');
+        await tester.pumpWidget(
+          _EditorTestHost(
+            initialDocument: comboDoc,
+            autoCreateFirstBlock: true,
+            enableFeature: true,
+            historyController: historyController,
+            onDocChanged: (next) => comboDoc = next,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(comboDoc.blocks.length, equals(2));
+        expect(comboDoc.blocks[0], isA<FeatureBlock>());
+        expect(
+          getEffectiveImageWidth(comboDoc.blocks[0] as FeatureBlock),
+          equals(ImageBlockWidth.full),
+        );
+        expect(comboDoc.blocks[1], isA<TextBlock>());
+        expect(historyController.canUndo, isFalse);
+
+        // 3. Toggling enableFeature OFF preserves existing Feature block
+        await tester.pumpWidget(
+          _EditorTestHost(
+            initialDocument: comboDoc,
+            autoCreateFirstBlock: true,
+            historyController: historyController,
+            onDocChanged: (next) => comboDoc = next,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(comboDoc.blocks.length, equals(2));
+        expect(comboDoc.blocks[0], isA<FeatureBlock>());
+      },
+    );
+
+    testWidgets(
+      'styles Feature 6-dot handle with secondary color, allows width toggle/reordering/copy-as-image, and prevents deleting, cutting, or duplicating Feature',
+      (tester) async {
+        final historyController = DEditorHistoryController();
+        addTearDown(historyController.dispose);
+
+        var latestDoc = insertBlock(
+          createEmptyDocument('doc_feature_ux'),
+          createFeatureBlock(
+            'blk_feat',
+            src: _testPngDataUri,
+            alt: 'Cover shot',
+            caption: 'Hero caption',
+          ),
+        );
+        latestDoc = insertBlock(
+          latestDoc,
+          createHeadingBlock('blk_h1', 1, 'Title below'),
+        );
+
+        String? copiedHtml;
+        final clipboardConfig = DEditorClipboardConfig(
+          onWriteClipboard: (payload) async {
+            copiedHtml = payload.html;
+          },
+        );
+
+        await tester.pumpWidget(
+          _EditorTestHost(
+            initialDocument: latestDoc,
+            enableFeature: true,
+            clipboardConfig: clipboardConfig,
+            historyController: historyController,
+            onDocChanged: (next) => latestDoc = next,
+          ),
+        );
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pumpAndSettle();
+
+        // 1. Default full-bleed width, flush to editor top edge at index 0, & no Delete button on Feature
+        final editorRect = tester.getRect(find.byType(DEditorView));
+        final frameFinder = find.byKey(
+          const ValueKey<String>('d-editor-image-frame-blk_feat'),
+        );
+        expect(
+          tester.widget<ClipRRect>(frameFinder).borderRadius,
+          equals(BorderRadius.zero),
+        );
+        final flushFrameRect = tester.getRect(frameFinder);
+        expect(flushFrameRect.top, closeTo(editorRect.top, 0.1));
+        expect(flushFrameRect.left, closeTo(editorRect.left, 0.1));
+        expect(flushFrameRect.right, closeTo(editorRect.right, 0.1));
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-remove-blk_feat')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-remove-blk_h1')),
+          findsOneWidget,
+        );
+
+        // 2. 6-dot handle uses theme.colorScheme.secondary & onSecondary
+        final handleFinder = find.byKey(
+          const ValueKey<String>('d-editor-drag-handle-blk_feat'),
+        );
+        final context = tester.element(handleFinder);
+        final expectedScheme = Theme.of(context).colorScheme;
+        final handleContainer = tester.widget<AnimatedContainer>(
+          find.descendant(
+            of: handleFinder,
+            matching: find.byType(AnimatedContainer),
+          ),
+        );
+        final decoration = handleContainer.decoration! as BoxDecoration;
+        expect(decoration.color, equals(expectedScheme.secondary));
+        final handleIcon = tester.widget<Icon>(
+          find.descendant(
+            of: handleFinder,
+            matching: find.byIcon(Icons.drag_indicator),
+          ),
+        );
+        expect(handleIcon.color, equals(expectedScheme.onSecondary));
+
+        // 3. Focusing Feature and pressing Backspace or Delete does NOT delete it
+        await tester.tap(frameFinder);
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.delete);
+        await tester.pumpAndSettle();
+        expect(latestDoc.blocks.length, equals(2));
+        expect(latestDoc.blocks.first.id, equals('blk_feat'));
+
+        // 4. Floating menu overflow exposes Copy only (no Cut or Duplicate)
+        await tester.tap(handleFinder);
+        await tester.pumpAndSettle();
+        final overflowFinder = find.byKey(
+          const ValueKey<String>('d-editor-overflow-blk_feat'),
+        );
+        await tester.tap(overflowFinder);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-action-copy-blk_feat')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('d-editor-action-cut-blk_feat')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(
+            const ValueKey<String>('d-editor-action-duplicate-blk_feat'),
+          ),
+          findsNothing,
+        );
+
+        // Copying Feature exports an ImageBlock (preserving full width)
+        await tester.tap(
+          find.byKey(const ValueKey<String>('d-editor-action-copy-blk_feat')),
+        );
+        await tester.pumpAndSettle();
+        expect(copiedHtml, isNotNull);
+        final extracted = extractClipboardFragmentFromHtml(copiedHtml!);
+        expect(extracted, isNotNull);
+        expect(extracted!.blocks.single, isA<ImageBlock>());
+        expect(
+          (extracted.blocks.single as ImageBlock).width,
+          equals(ImageBlockWidth.full),
+        );
+
+        // 5. Re-focus Feature to reveal width toggle, narrow to standard width, & Undo restores full width
+        await tester.tap(frameFinder);
+        await tester.pumpAndSettle();
+        final toggleFinder = find.byKey(
+          const ValueKey<String>('d-editor-image-width-toggle-blk_feat'),
+        );
+        await tester.tap(toggleFinder);
+        await tester.pumpAndSettle();
+        expect(
+          (latestDoc.blocks.first as FeatureBlock).width,
+          equals(ImageBlockWidth.standard),
+        );
+        expect(
+          tester.widget<ClipRRect>(frameFinder).borderRadius,
+          equals(BorderRadius.circular(8)),
+        );
+        // Narrowing restores editor top padding
+        expect(tester.getRect(frameFinder).top, greaterThan(editorRect.top));
+        // Narrowing restores editor top padding
+        expect(tester.getRect(frameFinder).top, greaterThan(editorRect.top));
+        expect(historyController.undo(), isTrue);
+        await tester.pumpAndSettle();
+        expect(
+          (latestDoc.blocks.first as FeatureBlock).width,
+          equals(ImageBlockWidth.full),
+        );
+        expect(tester.getRect(frameFinder).top, closeTo(editorRect.top, 0.1));
+        expect(tester.getRect(frameFinder).top, closeTo(editorRect.top, 0.1));
+
+        // 6. Optional borderRadius rounds only top corners of flush-top Feature in both DEditorView & DEditorViewer
+        await tester.pumpWidget(
+          _EditorTestHost(
+            initialDocument: latestDoc,
+            enableFeature: true,
+            borderRadius: BorderRadius.circular(16),
+            clipboardConfig: clipboardConfig,
+            historyController: historyController,
+            onDocChanged: (next) => latestDoc = next,
+          ),
+        );
+        await tester.pumpAndSettle();
+        const expectedTopRounded = BorderRadius.only(
+          topLeft: Radius.circular(16),
+          topRight: Radius.circular(16),
+        );
+        expect(
+          tester.widget<ClipRRect>(frameFinder).borderRadius,
+          equals(expectedTopRounded),
+        );
+        expect(
+          tester
+              .widget<ClipRRect>(
+                find.byKey(
+                  const ValueKey<String>(
+                    'd-editor-viewer-image-frame-blk_feat',
+                  ),
+                ),
+              )
+              .borderRadius,
+          equals(expectedTopRounded),
         );
       },
     );

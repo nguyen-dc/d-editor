@@ -175,6 +175,15 @@ function areBlocksEqual(a: EditorBlock, b: EditorBlock): boolean {
         (a.caption ?? '') === (b.caption ?? '') &&
         areTextMarksEqual(a.captionMarks, b.captionMarks)
       );
+    case 'feature':
+      return (
+        b.type === 'feature' &&
+        a.src === b.src &&
+        a.alt === b.alt &&
+        (a.width ?? 'full') === (b.width ?? 'full') &&
+        (a.caption ?? '') === (b.caption ?? '') &&
+        areTextMarksEqual(a.captionMarks, b.captionMarks)
+      );
   }
 }
 

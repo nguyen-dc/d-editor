@@ -302,6 +302,10 @@ void main() {
           doc,
           createImageBlock('blk_img', alt: 'Placeholder image'),
         );
+        doc = insertBlock(
+          doc,
+          createHeadingBlock('blk_h1_second', 1, 'Second H1'),
+        );
 
         await tester.pumpWidget(
           Directionality(
@@ -316,16 +320,18 @@ void main() {
             const ValueKey<String>('d-editor-viewer-doc_viewer_padding'),
           ),
         );
-        expect(column.children.length, equals(6));
+        expect(column.children.length, equals(7));
         expect(column.children.whereType<SizedBox>(), isEmpty);
 
+        // Index 0 omits its own top padding so it blends cleanly with the outer editor padding
         const expectedPadding = <String, EdgeInsets>{
-          'blk_h1': EdgeInsets.only(top: 35, bottom: 7),
+          'blk_h1': EdgeInsets.only(bottom: 7),
           'blk_t1': EdgeInsets.only(top: 4, bottom: 4),
           'blk_t2': EdgeInsets.only(top: 4, bottom: 4),
           'blk_h2': EdgeInsets.only(top: 25, bottom: 4),
           'blk_h3': EdgeInsets.only(top: 19, bottom: 4),
           'blk_img': EdgeInsets.only(top: 8, bottom: 8),
+          'blk_h1_second': EdgeInsets.only(top: 35, bottom: 7),
         };
 
         final ids = expectedPadding.keys.toList();
@@ -428,6 +434,117 @@ void main() {
         // Zero editing controls
         expect(find.byType(TextField), findsNothing);
         expect(find.byType(IconButton), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'renders FeatureBlock full-bleed by default, supports narrowed width, skips empty Feature blocks, and renders zero editing controls',
+      (tester) async {
+        const pngDataUri =
+            'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+
+        // 1. Populated FeatureBlock defaults to full-bleed (0px radius)
+        var doc = createEmptyDocument('doc_viewer_feature');
+        doc = insertBlock(
+          doc,
+          createFeatureBlock(
+            'blk_feat',
+            src: pngDataUri,
+            alt: 'Hero banner',
+            caption: 'Hero caption',
+          ),
+        );
+
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: SingleChildScrollView(child: DEditorViewer(document: doc)),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final viewerRect = tester.getRect(find.byType(DEditorViewer));
+        final featFrame = find.byKey(
+          const ValueKey<String>('d-editor-viewer-image-frame-blk_feat'),
+        );
+        expect(
+          tester.widget<ClipRRect>(featFrame).borderRadius,
+          equals(BorderRadius.zero),
+        );
+        final featRect = tester.getRect(featFrame);
+        expect(featRect.top, closeTo(viewerRect.top, 0.1));
+        expect(featRect.left, closeTo(viewerRect.left, 0.1));
+        expect(featRect.right, closeTo(viewerRect.right, 0.1));
+        expect(find.text('Hero caption'), findsOneWidget);
+        expect(find.byType(TextField), findsNothing);
+        expect(find.byType(IconButton), findsNothing);
+
+        // 1b. Optional borderRadius rounds only top corners of flush-top Feature
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: SingleChildScrollView(
+              child: DEditorViewer(
+                document: doc,
+                borderRadius: BorderRadius.circular(16),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<ClipRRect>(featFrame).borderRadius,
+          equals(
+            const BorderRadius.only(
+              topLeft: Radius.circular(16),
+              topRight: Radius.circular(16),
+            ),
+          ),
+        );
+
+        // 2. Narrowed FeatureBlock uses rounded corners inside horizontal padding
+        final narrowedDoc = updateImageBlock(
+          doc,
+          'blk_feat',
+          width: ImageBlockWidth.standard,
+        );
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: SingleChildScrollView(
+              child: DEditorViewer(document: narrowedDoc),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<ClipRRect>(featFrame).borderRadius,
+          equals(BorderRadius.circular(8)),
+        );
+        expect(tester.getRect(featFrame).top, greaterThan(viewerRect.top));
+        expect(tester.getRect(featFrame).top, greaterThan(viewerRect.top));
+
+        // 3. Empty FeatureBlock (src/alt/caption empty) is skipped cleanly in Viewer mode
+        final emptyFeatDoc = insertBlock(
+          createEmptyDocument('doc_viewer_empty_feat'),
+          createFeatureBlock('blk_empty_feat'),
+        );
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: SingleChildScrollView(
+              child: DEditorViewer(document: emptyFeatDoc),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(
+            const ValueKey<String>('d-editor-viewer-block-blk_empty_feat'),
+          ),
+          findsNothing,
+        );
+        expect(find.text('No image available.'), findsNothing);
       },
     );
   });

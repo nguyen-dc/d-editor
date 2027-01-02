@@ -92,7 +92,13 @@ describe('d-editor-web core clipboard codec and parsers', () => {
     const result = parsePlainTextToBlocks(markdown);
     expect(result.detectedMarkdown).toBe(true);
     expect(result.truncated).toBe(false);
-    expect(result.blocks.map((b) => ({ type: b.type, level: b.type === 'heading' ? b.level : undefined, text: b.type !== 'image' ? b.text : undefined }))).toEqual([
+    expect(
+      result.blocks.map((b) => ({
+        type: b.type,
+        level: b.type === 'heading' ? b.level : undefined,
+        text: b.type === 'heading' || b.type === 'text' ? b.text : undefined,
+      })),
+    ).toEqual([
       { type: 'heading', level: 1, text: 'Main Heading' },
       { type: 'text', level: undefined, text: 'First line.\nSecond line in same paragraph.' },
       { type: 'heading', level: 2, text: 'Sub Heading' },

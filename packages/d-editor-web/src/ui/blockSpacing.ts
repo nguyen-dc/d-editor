@@ -1,6 +1,6 @@
 import {
   getTextBlockVariant,
-  isImageBlock,
+  isImageLikeBlock,
   type EditorBlock,
   type TextBlockVariant,
 } from '../core/index.js';
@@ -35,7 +35,7 @@ export const IMAGE_BLOCK_VERTICAL_PADDING: BlockVerticalPadding = {
 export function getBlockVerticalPadding(
   block: EditorBlock,
 ): BlockVerticalPadding {
-  if (isImageBlock(block)) {
+  if (isImageLikeBlock(block)) {
     return IMAGE_BLOCK_VERTICAL_PADDING;
   }
   return TEXT_BLOCK_VERTICAL_PADDING[getTextBlockVariant(block)];

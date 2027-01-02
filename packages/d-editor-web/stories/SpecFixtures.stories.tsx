@@ -1,6 +1,7 @@
 import { useId, useMemo, useRef, useState, type ReactElement } from 'react';
 import type { Meta, StoryObj } from '@storybook/nextjs-vite';
 import emptyDocumentFixture from '../../../spec/fixtures/valid/empty-document.v1.json';
+import featureBlockFixture from '../../../spec/fixtures/valid/feature-block.v1.json';
 import formattedTextBlocksFixture from '../../../spec/fixtures/valid/formatted-text-blocks.v1.json';
 import imageBlocksFixture from '../../../spec/fixtures/valid/image-blocks.v1.json';
 import textBlocksFixture from '../../../spec/fixtures/valid/text-blocks.v1.json';
@@ -314,5 +315,15 @@ export const ImageBlocksV1: Story = {
     initialMode: 'split',
     summary:
       'Image block fixture covering uploaded media with formatted captionMarks alongside an empty draft image placeholder.',
+  },
+};
+
+export const FeatureBlockV1: Story = {
+  args: {
+    fixtureName: 'feature-block.v1.json',
+    initialFixture: featureBlockFixture,
+    initialMode: 'split',
+    summary:
+      'Singleton Feature image block fixture (full-bleed by default, secondary-color 6-dot handle, rearrangeable, replaceable, and non-deletable) alongside heading, plain text, and regular image blocks.',
   },
 };

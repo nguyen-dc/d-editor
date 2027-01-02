@@ -16,6 +16,7 @@ import { JsonInspector } from './shared/JsonInspector.js';
 import { marksForSubstrings } from './shared/markHelpers.js';
 import {
   SAMPLE_LANDSCAPE_SVG_DATA_URI,
+  SAMPLE_SUNSET_BANNER_SVG_DATA_URI,
   createSimulatedImageConfig,
 } from './shared/mockMedia.js';
 import {
@@ -28,6 +29,8 @@ import {
 } from './shared/StoryPrimitives.js';
 import { STORY_COLORS, STORY_FONT_MONO } from './shared/storyStyles.js';
 
+const WELCOME_FEATURE_CAPTION_TEXT =
+  'Feature cover — full-bleed by default with a secondary-color 6-dot handle (rearrangeable & replaceable, never deletable).';
 const WELCOME_INTRO_TEXT =
   'Click anywhere to edit, highlight text to format Bold, Italic, Underline, or Strikethrough, or hover the left edge for the 6-dot drag & block menu.';
 const WELCOME_CAPTION_TEXT =
@@ -37,6 +40,17 @@ const WELCOME_DOC: DocumentEnvelopeV1 = parseDocument({
   schemaVersion: 1,
   id: 'doc_quickstart_001',
   blocks: [
+    {
+      id: 'blk_0',
+      type: 'feature',
+      src: SAMPLE_SUNSET_BANNER_SVG_DATA_URI,
+      alt: 'Full-bleed twilight mountain panorama cover',
+      caption: WELCOME_FEATURE_CAPTION_TEXT,
+      captionMarks: marksForSubstrings(WELCOME_FEATURE_CAPTION_TEXT, [
+        ['Feature cover', ['bold']],
+        ['full-bleed', ['italic']],
+      ]),
+    },
     {
       id: 'blk_1',
       type: 'heading',
@@ -148,6 +162,7 @@ export async function POST(req: Request) {
 
 function OverviewWorkbench(): ReactElement {
   const editorRef = useRef<DEditorHandle | null>(null);
+  const [enableFeature, setEnableFeature] = useState<boolean>(true);
   const [doc, setDoc] = useState<DocumentEnvelopeV1>(WELCOME_DOC);
   const [rawJson, setRawJson] = useState<string>(() =>
     serializeDocument(WELCOME_DOC, { pretty: true }),
@@ -300,6 +315,13 @@ function OverviewWorkbench(): ReactElement {
               {pasteFeedback ? <Badge tone="accent">{pasteFeedback}</Badge> : null}
               <button
                 type="button"
+                className={`d-story-btn${enableFeature ? ' d-story-btn-primary' : ''}`}
+                onClick={() => setEnableFeature((current) => !current)}
+              >
+                Feature: {enableFeature ? 'ON' : 'OFF'}
+              </button>
+              <button
+                type="button"
                 className="d-story-btn"
                 disabled={!history.canUndo}
                 onClick={() => editorRef.current?.undo()}
@@ -320,6 +342,7 @@ function OverviewWorkbench(): ReactElement {
           <DEditor
             ref={editorRef}
             document={doc}
+            enableFeature={enableFeature}
             onChange={syncDoc}
             image={imageConfig}
             clipboard={{ onPasteFeedback: setPasteFeedback }}
@@ -456,7 +479,7 @@ function OverviewWorkbench(): ReactElement {
               Interactive prop playgrounds wired to Storybook Controls, live JSX code generation, and SSR zero-control verification.
             </Callout>
             <Callout tone="tip" title="Guides (Feature Deep-Dives)">
-              Hands-on labs for Rich Text marks, Image Upload lifecycles (progress, cancel, retry, size caps), Undo/Redo <code style={{ fontFamily: STORY_FONT_MONO }}>DEditorHandle</code>, Markdown/HTML paste, and pure <code style={{ fontFamily: STORY_FONT_MONO }}>/core</code> API mutations & validation.
+              Hands-on labs for Rich Text marks, Image Upload lifecycles (progress, cancel, retry, size caps), the singleton <strong>Feature Block</strong> review workbench, Undo/Redo <code style={{ fontFamily: STORY_FONT_MONO }}>DEditorHandle</code>, Markdown/HTML paste, and pure <code style={{ fontFamily: STORY_FONT_MONO }}>/core</code> API mutations & validation.
             </Callout>
             <Callout tone="warning" title="Spec Fixtures (Contract Parity)">
               Every official <code style={{ fontFamily: STORY_FONT_MONO }}>spec/fixtures/valid/*.json</code> fixture rendered side-by-side with live round-trip parity verification.

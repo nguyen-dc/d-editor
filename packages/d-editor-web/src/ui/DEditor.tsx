@@ -28,14 +28,18 @@ import {
   convertTextBlock,
   createBlockFromVariant,
   createDocumentHistory,
+  createFeatureBlock,
   createImageBlock,
   duplicateBlock,
   generateNextBlockId,
   getActiveTextStylesAtSelection,
+  getEffectiveImageWidth,
   getHistoryStatus,
   getTextBlockVariant,
+  hasFeatureBlock,
   insertBlock,
-  isImageBlock,
+  isFeatureBlock,
+  isImageLikeBlock,
   mergeTextBlockWithPrevious,
   moveBlock,
   pasteBlocksAtSelection,
@@ -59,7 +63,7 @@ import {
   type HistorySelection,
   type HistorySelectionField,
   type HistoryStatus,
-  type ImageBlock,
+  type ImageLikeBlock,
   type InlineTextStyle,
   type PasteTarget,
   type TextBlockVariant,
@@ -150,6 +154,13 @@ export interface DEditorProps {
    * Defaults to `false`.
    */
   readonly autoCreateFirstBlock?: boolean;
+  /**
+   * When `true`, ensures the document contains a singleton `Feature` image
+   * block (auto-inserted at index `0` as a baseline when absent, without
+   * adding an Undo entry). Applies strictly to Edit Mode (`DEditor`) and has
+   * no effect on `DEditorViewer`. Defaults to `false`.
+   */
+  readonly enableFeature?: boolean;
   readonly image?: DEditorImageConfig;
   readonly clipboard?: DEditorClipboardConfig;
   readonly history?: DEditorHistoryConfig;
@@ -450,6 +461,19 @@ const INSERT_SLOT_STYLES = `
   background-color: #0f172a;
 }
 
+[data-d-editor] [data-d-editor-block-wrapper][data-block-type="feature"] [data-d-editor-drag-handle]:not(:disabled) {
+  background-color: var(--d-editor-secondary-color, #6366f1);
+  color: var(--d-editor-on-secondary-color, #ffffff);
+  box-shadow: 0 1px 4px rgb(15 23 42 / 0.18);
+}
+
+[data-d-editor] [data-d-editor-block-wrapper][data-block-type="feature"] [data-d-editor-drag-handle]:not(:disabled):is(:hover, :focus-visible, [aria-expanded="true"], [aria-pressed="true"]),
+[data-d-editor] [data-d-editor-block-wrapper][data-block-type="feature"][data-d-editor-block-dragging="true"] [data-d-editor-drag-handle]:not(:disabled) {
+  background-color: var(--d-editor-secondary-color, #6366f1);
+  color: var(--d-editor-on-secondary-color, #ffffff);
+  filter: brightness(0.92);
+}
+
 [data-d-editor] [data-d-editor-drag-handle]:disabled,
 [data-d-editor] [data-d-editor-insert-after]:disabled,
 [data-d-editor] [data-d-editor-remove]:disabled {
@@ -564,14 +588,17 @@ const useIsomorphicLayoutEffect =
   typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
 function getBlockDisplayLabel(block: EditorBlock): string {
-  if (isImageBlock(block)) {
+  if (isFeatureBlock(block)) {
+    return 'Feature';
+  }
+  if (isImageLikeBlock(block)) {
     return 'Image';
   }
   return TEXT_BLOCK_VARIANT_META[getTextBlockVariant(block)].label;
 }
 
 function getDragHandleTopOffsetPx(block: EditorBlock): number {
-  if (isImageBlock(block)) {
+  if (isImageLikeBlock(block)) {
     return 2;
   }
   switch (getTextBlockVariant(block)) {
@@ -792,6 +819,7 @@ interface InsertSlotProps {
   readonly positionLabel: string;
   readonly compact: boolean;
   readonly placement?: 'top' | 'bottom';
+  readonly flushTop?: boolean;
   readonly disabled: boolean;
   readonly triggerRef?: (node: HTMLButtonElement | null) => void;
   readonly onInsert: (index: number) => void;
@@ -802,6 +830,7 @@ function InsertSlot({
   positionLabel,
   compact,
   placement = 'bottom',
+  flushTop = false,
   disabled,
   triggerRef,
   onInsert,
@@ -835,10 +864,12 @@ function InsertSlot({
   );
 
   if (compact) {
+    const isFlushTopSlot = placement === 'top' && flushTop;
     return (
       <div
         data-d-editor-insert-slot={String(index)}
         data-d-editor-insert-compact="true"
+        data-d-editor-insert-flush-top={isFlushTopSlot ? 'true' : undefined}
         style={{
           position: 'absolute',
           insetInline: 0,
@@ -853,20 +884,34 @@ function InsertSlot({
             position: 'relative',
             height: '1px',
             width: '100%',
-            transform: 'translateY(-0.5px)',
+            transform: isFlushTopSlot ? undefined : 'translateY(-0.5px)',
           }}
         >
           <div
             data-d-editor-insert-hover-zone=""
-            style={{
-              position: 'absolute',
-              insetInline: 0,
-              top: `-${INSERT_SLOT_HOVER_HALF_HEIGHT_PX}px`,
-              bottom: `-${INSERT_SLOT_HOVER_HALF_HEIGHT_PX}px`,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
+            style={
+              isFlushTopSlot
+                ? {
+                    position: 'absolute',
+                    insetInline: 0,
+                    top: 0,
+                    height: '28px',
+                    paddingTop: '4px',
+                    boxSizing: 'border-box',
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    justifyContent: 'center',
+                  }
+                : {
+                    position: 'absolute',
+                    insetInline: 0,
+                    top: `-${INSERT_SLOT_HOVER_HALF_HEIGHT_PX}px`,
+                    bottom: `-${INSERT_SLOT_HOVER_HALF_HEIGHT_PX}px`,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }
+            }
           >
             <span
               aria-hidden="true"
@@ -874,9 +919,9 @@ function InsertSlot({
               style={{
                 position: 'absolute',
                 insetInline: 0,
-                top: '50%',
+                top: isFlushTopSlot ? '0px' : '50%',
                 height: '1px',
-                transform: 'translateY(-50%)',
+                transform: isFlushTopSlot ? undefined : 'translateY(-50%)',
                 backgroundColor: '#cbd5e1',
                 pointerEvents: 'none',
               }}
@@ -1050,6 +1095,8 @@ function BlockOverflowMenu({
   blockId,
   label,
   disabled,
+  allowCut = true,
+  allowDuplicate = true,
   onCopy,
   onCut,
   onDuplicate,
@@ -1057,9 +1104,11 @@ function BlockOverflowMenu({
   readonly blockId: string;
   readonly label: string;
   readonly disabled: boolean;
+  readonly allowCut?: boolean;
+  readonly allowDuplicate?: boolean;
   readonly onCopy: (blockId: string) => void;
-  readonly onCut: (blockId: string) => void;
-  readonly onDuplicate: (blockId: string) => void;
+  readonly onCut?: ((blockId: string) => void) | undefined;
+  readonly onDuplicate?: ((blockId: string) => void) | undefined;
 }): ReactElement {
   const menuId = useId();
   const triggerId = `${menuId}-trigger`;
@@ -1237,42 +1286,46 @@ function BlockOverflowMenu({
           >
             <span>Copy</span>
           </button>
-          <button
-            type="button"
-            role={supportsFocusGroup ? undefined : 'menuitem'}
-            disabled={disabled}
-            data-d-editor-action-cut={blockId}
-            onClick={() => {
-              if (!disabled) {
-                runAction(() => onCut(blockId));
-              }
-            }}
-            style={{
-              ...OVERFLOW_MENU_ITEM_STYLE,
-              color: disabled ? '#94a3b8' : '#0f172a',
-              cursor: disabled ? 'not-allowed' : 'pointer',
-            }}
-          >
-            <span>Cut</span>
-          </button>
-          <button
-            type="button"
-            role={supportsFocusGroup ? undefined : 'menuitem'}
-            disabled={disabled}
-            data-d-editor-action-duplicate={blockId}
-            onClick={() => {
-              if (!disabled) {
-                runAction(() => onDuplicate(blockId));
-              }
-            }}
-            style={{
-              ...OVERFLOW_MENU_ITEM_STYLE,
-              color: disabled ? '#94a3b8' : '#0f172a',
-              cursor: disabled ? 'not-allowed' : 'pointer',
-            }}
-          >
-            <span>Duplicate</span>
-          </button>
+          {allowCut && onCut ? (
+            <button
+              type="button"
+              role={supportsFocusGroup ? undefined : 'menuitem'}
+              disabled={disabled}
+              data-d-editor-action-cut={blockId}
+              onClick={() => {
+                if (!disabled) {
+                  runAction(() => onCut(blockId));
+                }
+              }}
+              style={{
+                ...OVERFLOW_MENU_ITEM_STYLE,
+                color: disabled ? '#94a3b8' : '#0f172a',
+                cursor: disabled ? 'not-allowed' : 'pointer',
+              }}
+            >
+              <span>Cut</span>
+            </button>
+          ) : null}
+          {allowDuplicate && onDuplicate ? (
+            <button
+              type="button"
+              role={supportsFocusGroup ? undefined : 'menuitem'}
+              disabled={disabled}
+              data-d-editor-action-duplicate={blockId}
+              onClick={() => {
+                if (!disabled) {
+                  runAction(() => onDuplicate(blockId));
+                }
+              }}
+              style={{
+                ...OVERFLOW_MENU_ITEM_STYLE,
+                color: disabled ? '#94a3b8' : '#0f172a',
+                cursor: disabled ? 'not-allowed' : 'pointer',
+              }}
+            >
+              <span>Duplicate</span>
+            </button>
+          ) : null}
         </div>
       ) : null}
     </div>
@@ -1657,6 +1710,8 @@ interface FloatingImageMenuBarProps {
   readonly blockId: string;
   readonly menuId: string;
   readonly altInputId: string;
+  readonly isFeature: boolean;
+  readonly anchorInsideTop?: boolean;
   readonly altInputRef: RefObject<HTMLInputElement | null>;
   readonly alt: string;
   readonly hasImage: boolean;
@@ -1675,6 +1730,8 @@ function FloatingImageMenuBar({
   blockId,
   menuId,
   altInputId,
+  isFeature,
+  anchorInsideTop = false,
   altInputRef,
   alt,
   hasImage,
@@ -1695,16 +1752,25 @@ function FloatingImageMenuBar({
       ? 'Replace image'
       : 'Upload image';
 
+  const barStyle: CSSProperties = anchorInsideTop
+    ? {
+        ...FLOATING_BAR_STYLE,
+        bottom: undefined,
+        top: '8px',
+        left: 0,
+      }
+    : FLOATING_BAR_STYLE;
+
   return (
     <div
       ref={toolbarRef}
       id={menuId}
       role="toolbar"
-      aria-label="Image controls"
+      aria-label={isFeature ? 'Feature controls' : 'Image controls'}
       data-d-editor-floating-menu={blockId}
       onKeyDown={(event) => handleToolbarKeyNavigation(event, toolbarRef.current)}
       {...({ focusgroup: 'toolbar wrap' } as Record<string, string>)}
-      style={FLOATING_BAR_STYLE}
+      style={barStyle}
     >
       <div
         role="group"
@@ -1786,11 +1852,13 @@ function FloatingImageMenuBar({
 
       <BlockOverflowMenu
         blockId={blockId}
-        label="Image"
+        label={isFeature ? 'Feature' : 'Image'}
         disabled={disabled}
+        allowCut={!isFeature}
+        allowDuplicate={!isFeature}
         onCopy={onCopy}
-        onCut={onCut}
-        onDuplicate={onDuplicate}
+        onCut={isFeature ? undefined : onCut}
+        onDuplicate={isFeature ? undefined : onDuplicate}
       />
     </div>
   );
@@ -2313,7 +2381,9 @@ function EditableTextBlockItem({
       event.key.toLowerCase() === 'd'
     ) {
       event.preventDefault();
-      onDuplicateBlock(block.id);
+      if (!isFeatureBlock(block)) {
+        onDuplicateBlock(block.id);
+      }
       return;
     }
 
@@ -2514,7 +2584,9 @@ function EditableTextBlockItem({
       event.key.toLowerCase() === 'd'
     ) {
       event.preventDefault();
-      onDuplicateBlock(block.id);
+      if (!isFeatureBlock(block)) {
+        onDuplicateBlock(block.id);
+      }
       return;
     }
 
@@ -2860,9 +2932,10 @@ type ImageUploadState =
   };
 
 interface EditableImageBlockItemProps {
-  readonly block: ImageBlock;
+  readonly block: ImageLikeBlock;
   readonly idPrefix: string;
   readonly menuId: string;
+  readonly anchorMenuInsideTop?: boolean;
   readonly isFocused: boolean;
   readonly isMenuOpen: boolean;
   readonly shouldAutoFocus: boolean;
@@ -3364,6 +3437,7 @@ function EditableImageBlockItem({
   block,
   idPrefix,
   menuId,
+  anchorMenuInsideTop = false,
   isFocused,
   isMenuOpen,
   shouldAutoFocus,
@@ -3852,7 +3926,9 @@ function EditableImageBlockItem({
       event.key.toLowerCase() === 'd'
     ) {
       event.preventDefault();
-      onDuplicateBlock(block.id);
+      if (!isFeatureBlock(block)) {
+        onDuplicateBlock(block.id);
+      }
       return;
     }
 
@@ -3896,6 +3972,9 @@ function EditableImageBlockItem({
 
     if (!event.repeat && (event.key === 'Backspace' || event.key === 'Delete')) {
       event.preventDefault();
+      if (isFeatureBlock(block)) {
+        return;
+      }
       cancelUpload();
       onKeyboardDelete(
         block.id,
@@ -3917,6 +3996,9 @@ function EditableImageBlockItem({
       return;
     }
     event.preventDefault();
+    if (isFeatureBlock(block)) {
+      return;
+    }
     cancelUpload();
     onCutBlock(block.id, event.clipboardData);
   };
@@ -3928,17 +4010,24 @@ function EditableImageBlockItem({
     onPasteAfterBlock(block.id, event);
   };
 
-  const isFullWidth = block.width === 'full';
+  const isFeature = isFeatureBlock(block);
+  const isFullWidth = getEffectiveImageWidth(block) === 'full';
 
   return (
     <div
       ref={containerRef}
       tabIndex={0}
       role="group"
-      aria-label={block.alt.length > 0 ? `Image block: ${block.alt}` : 'Image block'}
+      aria-label={
+        block.alt.length > 0
+          ? `${isFeature ? 'Feature' : 'Image'} block: ${block.alt}`
+          : isFeature
+            ? 'Feature block'
+            : 'Image block'
+      }
       data-d-editor-block=""
       data-block-id={block.id}
-      data-block-type="image"
+      data-block-type={block.type}
       data-image-width={isFullWidth ? 'full' : 'default'}
       data-block-focused={isFocused ? 'true' : 'false'}
       onFocus={() => onFocusBlock(block.id)}
@@ -3968,6 +4057,8 @@ function EditableImageBlockItem({
           blockId={block.id}
           menuId={menuId}
           altInputId={altInputId}
+          isFeature={isFeature}
+          anchorInsideTop={anchorMenuInsideTop}
           altInputRef={altInputRef}
           alt={block.alt}
           hasImage={displaySrc !== null}
@@ -4005,7 +4096,9 @@ function EditableImageBlockItem({
               ...(isFullWidth
                 ? {}
                 : { width: 'fit-content', maxWidth: '100%' }),
-              borderRadius: isFullWidth ? 0 : '8px',
+              ...(isFullWidth && anchorMenuInsideTop
+                ? {}
+                : { borderRadius: isFullWidth ? 0 : '8px' }),
               overflow: 'hidden',
               ...(isFocused && isFullWidth
                 ? { outline: '2px solid #94a3b8', outlineOffset: '-2px' }
@@ -4022,7 +4115,9 @@ function EditableImageBlockItem({
                 width: isFullWidth ? '100%' : undefined,
                 maxWidth: '100%',
                 height: 'auto',
-                borderRadius: isFullWidth ? 0 : '8px',
+                ...(isFullWidth && anchorMenuInsideTop
+                  ? {}
+                  : { borderRadius: isFullWidth ? 0 : '8px' }),
                 opacity: isUploading ? 0.6 : 1,
               }}
             />
@@ -4147,7 +4242,9 @@ function EditableImageBlockItem({
                     : imageLoadFailed
                       ? 'Image could not be loaded.'
                       : hasUploadHandler
-                        ? 'Choose an image to upload.'
+                        ? isFeature
+                          ? 'Choose a feature image to upload.'
+                          : 'Choose an image to upload.'
                         : 'Image upload is not configured.'}
                 </span>
                 {hasUploadHandler && !disabled ? (
@@ -4168,7 +4265,7 @@ function EditableImageBlockItem({
                       cursor: 'pointer',
                     }}
                   >
-                    Choose image
+                    {isFeature ? 'Choose feature image' : 'Choose image'}
                   </button>
                 ) : null}
               </>
@@ -4327,6 +4424,7 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
     document,
     onChange,
     autoCreateFirstBlock = false,
+    enableFeature = false,
     image,
     clipboard,
     history,
@@ -4384,6 +4482,7 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
   const initializedDocumentIdRef = useRef<string | null>(
     document.blocks.length > 0 ? document.id : null,
   );
+  const seededFeatureDocIdRef = useRef<string | null>(null);
 
   // Reconcile history synchronously when host replaces `document` externally or changes config.
   if (
@@ -4444,23 +4543,46 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
   }, [document, historyEnabled, historyMaxEntries, historyCoalesceMs, notifyHistoryStatusIfChanged]);
 
   useEffect(() => {
+    if (!enableFeature) {
+      seededFeatureDocIdRef.current = null;
+    } else if (hasFeatureBlock(document)) {
+      seededFeatureDocIdRef.current = document.id;
+    }
+
+    const needsFeature =
+      enableFeature &&
+      !hasFeatureBlock(document) &&
+      seededFeatureDocIdRef.current !== document.id;
+    const needsFirstText =
+      autoCreateFirstBlock &&
+      document.blocks.length === 0 &&
+      initializedDocumentIdRef.current !== document.id;
+
     if (document.blocks.length > 0) {
       initializedDocumentIdRef.current = document.id;
+    }
+
+    if ((!needsFeature && !needsFirstText) || !onChangeRef.current) {
       return;
     }
-    if (!autoCreateFirstBlock || !onChangeRef.current) {
-      return;
+
+    let seededDoc = document;
+    if (needsFeature) {
+      seededFeatureDocIdRef.current = document.id;
+      const featureId = generateNextBlockId(seededDoc);
+      seededDoc = insertBlock(seededDoc, createFeatureBlock(featureId), 0);
     }
-    if (initializedDocumentIdRef.current === document.id) {
-      return;
+    if (needsFirstText) {
+      initializedDocumentIdRef.current = document.id;
+      const textId = generateNextBlockId(seededDoc);
+      const insertIdx = needsFeature ? 1 : 0;
+      seededDoc = insertBlock(
+        seededDoc,
+        createBlockFromVariant(textId, 'text', ''),
+        insertIdx,
+      );
     }
-    initializedDocumentIdRef.current = document.id;
-    const nextId = generateNextBlockId(document);
-    const seededDoc = insertBlock(
-      document,
-      createBlockFromVariant(nextId, 'text', ''),
-      0,
-    );
+
     historyRef.current = createDocumentHistory(seededDoc, {
       maxEntries: historyMaxEntries,
       coalesceMs: historyCoalesceMs,
@@ -4469,6 +4591,7 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
     onChangeRef.current(seededDoc);
   }, [
     autoCreateFirstBlock,
+    enableFeature,
     document,
     historyCoalesceMs,
     historyMaxEntries,
@@ -5419,7 +5542,7 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
     document.blocks.some(
       (block) =>
         block.id === slashMenu.blockId &&
-        !isImageBlock(block) &&
+        !isImageLikeBlock(block) &&
         parseSlashQuery(block.text) !== null,
     )
       ? slashMenu.blockId
@@ -5503,7 +5626,7 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
     }
     const existing = currentDoc.blocks[blockIndex]!;
 
-    if (isImageBlock(existing)) {
+    if (isImageLikeBlock(existing)) {
       const nextId = generateNextBlockId(currentDoc);
       const nextBlock = createBlockFromVariant(nextId, 'text', '');
       const nextDoc = insertBlock(currentDoc, nextBlock, blockIndex + 1);
@@ -5590,8 +5713,8 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
     if (
       !existing ||
       !previous ||
-      isImageBlock(existing) ||
-      isImageBlock(previous)
+      isImageLikeBlock(existing) ||
+      isImageLikeBlock(previous)
     ) {
       return false;
     }
@@ -5715,7 +5838,7 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
     const currentDoc = documentRef.current;
     const existing = currentDoc.blocks.find((block) => block.id === blockId);
     const prevLength =
-      existing && !isImageBlock(existing) ? existing.text.length : 0;
+      existing && !isImageLikeBlock(existing) ? existing.text.length : 0;
     const nextCaret =
       meta?.caretOffset !== undefined && meta.caretOffset !== null
         ? meta.caretOffset
@@ -5729,7 +5852,7 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
     if (
       !isSlashActiveForBlock &&
       existing &&
-      !isImageBlock(existing) &&
+      !isImageLikeBlock(existing) &&
       existing.text.length === 0 &&
       nextText === '/' &&
       !meta?.forceNewEntry
@@ -5826,7 +5949,7 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
     }
     const currentDoc = documentRef.current;
     const existing = currentDoc.blocks.find((block) => block.id === blockId);
-    if (!existing || isImageBlock(existing)) {
+    if (!existing || isImageLikeBlock(existing)) {
       dismissSlashMenu(blockId);
       return;
     }
@@ -5933,7 +6056,7 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
     }
     const currentDoc = documentRef.current;
     const existing = currentDoc.blocks.find((block) => block.id === blockId);
-    const caret = existing && !isImageBlock(existing) ? existing.text.length : null;
+    const caret = existing && !isImageLikeBlock(existing) ? existing.text.length : null;
     const sel: HistorySelection = {
       blockId,
       field: 'text',
@@ -5956,7 +6079,8 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
     }
     const currentDoc = documentRef.current;
     const existing = currentDoc.blocks.find(
-      (block): block is ImageBlock => block.id === blockId && isImageBlock(block),
+      (block): block is ImageLikeBlock =>
+        block.id === blockId && isImageLikeBlock(block),
     );
     if (!existing) {
       return;
@@ -6492,9 +6616,12 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
     if (!onChange) {
       return;
     }
-    dropQueuedUploadsForBlock(blockId);
     const currentDoc = documentRef.current;
     const removedBlock = currentDoc.blocks.find((b) => b.id === blockId);
+    if (!removedBlock || isFeatureBlock(removedBlock)) {
+      return;
+    }
+    dropQueuedUploadsForBlock(blockId);
     const nextDoc = removeBlock(currentDoc, blockId);
     setFocusedBlockId((current) => (current === blockId ? null : current));
     setOpenMenuBlockId((current) => (current === blockId ? null : current));
@@ -6510,15 +6637,13 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
     }
     commitDocumentChange(nextDoc, {
       coalesceKey: null,
-      selectionBefore: removedBlock
-        ? {
-            blockId,
-            field: isImageBlock(removedBlock) ? 'block' : 'text',
-            caretOffset: isImageBlock(removedBlock)
-              ? null
-              : removedBlock.text.length,
-          }
-        : null,
+      selectionBefore: {
+        blockId,
+        field: isImageLikeBlock(removedBlock) ? 'block' : 'text',
+        caretOffset: isImageLikeBlock(removedBlock)
+          ? null
+          : removedBlock.text.length,
+      },
       selectionAfter: null,
     });
   };
@@ -6530,13 +6655,16 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
     if (!onChange) {
       return;
     }
-    dropQueuedUploadsForBlock(blockId);
     const currentDoc = documentRef.current;
     const deletedIndex = currentDoc.blocks.findIndex((b) => b.id === blockId);
     if (deletedIndex === -1) {
       return;
     }
     const deletedBlock = currentDoc.blocks[deletedIndex]!;
+    if (isFeatureBlock(deletedBlock)) {
+      return;
+    }
+    dropQueuedUploadsForBlock(blockId);
     const focusTarget = resolvePostDeleteFocusTarget(
       currentDoc.blocks,
       deletedIndex,
@@ -6559,19 +6687,19 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
       setFocusedBlockId(focusTarget.blockId);
       const targetBlock = nextDoc.blocks.find((b) => b.id === focusTarget.blockId);
       const targetCaret =
-        targetBlock && !isImageBlock(targetBlock)
+        targetBlock && !isImageLikeBlock(targetBlock)
           ? focusTarget.caret === 'end'
             ? targetBlock.text.length
             : 0
           : null;
       setPendingFocusBlock({
         blockId: focusTarget.blockId,
-        field: targetBlock && !isImageBlock(targetBlock) ? 'text' : 'block',
+        field: targetBlock && !isImageLikeBlock(targetBlock) ? 'text' : 'block',
         caret: focusTarget.caret,
       });
       selectionAfter = {
         blockId: focusTarget.blockId,
-        field: targetBlock && !isImageBlock(targetBlock) ? 'text' : 'block',
+        field: targetBlock && !isImageLikeBlock(targetBlock) ? 'text' : 'block',
         caretOffset: targetCaret,
       };
     }
@@ -6580,8 +6708,8 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
       coalesceKey: null,
       selectionBefore: {
         blockId,
-        field: isImageBlock(deletedBlock) ? 'block' : 'text',
-        caretOffset: isImageBlock(deletedBlock) ? null : 0,
+        field: isImageLikeBlock(deletedBlock) ? 'block' : 'text',
+        caretOffset: isImageLikeBlock(deletedBlock) ? null : 0,
       },
       selectionAfter,
     });
@@ -6595,7 +6723,17 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
     if (!block) {
       return;
     }
-    void writeBlocksToWebClipboard([block], nativeData).then((ok) => {
+    const blockToCopy: EditorBlock = isFeatureBlock(block)
+      ? createImageBlock(
+          block.id,
+          block.src,
+          block.alt,
+          block.caption,
+          block.captionMarks,
+          getEffectiveImageWidth(block),
+        )
+      : block;
+    void writeBlocksToWebClipboard([blockToCopy], nativeData).then((ok) => {
       announceStatus(ok ? 'Copied block' : 'Copy failed');
     });
   };
@@ -6609,7 +6747,7 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
     }
     const currentDoc = documentRef.current;
     const block = currentDoc.blocks.find((item) => item.id === blockId);
-    if (!block) {
+    if (!block || isFeatureBlock(block)) {
       return;
     }
     dropQueuedUploadsForBlock(blockId);
@@ -6631,8 +6769,8 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
       coalesceKey: null,
       selectionBefore: {
         blockId,
-        field: isImageBlock(block) ? 'block' : 'text',
-        caretOffset: isImageBlock(block) ? null : block.text.length,
+        field: isImageLikeBlock(block) ? 'block' : 'text',
+        caretOffset: isImageLikeBlock(block) ? null : block.text.length,
       },
       selectionAfter: null,
     });
@@ -6643,14 +6781,21 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
     if (!onChange) {
       return;
     }
+    const sourceBlock = documentRef.current.blocks.find(
+      (item) => item.id === blockId,
+    );
+    if (!sourceBlock || isFeatureBlock(sourceBlock)) {
+      return;
+    }
     const selectionBefore = readActiveDomSelection();
     const result = duplicateBlock(documentRef.current, blockId);
     const cloned = result.document.blocks.find(
       (item) => item.id === result.duplicatedBlockId,
     );
     const nextField: HistorySelectionField =
-      cloned && !isImageBlock(cloned) ? 'text' : 'block';
-    const nextCaret = cloned && !isImageBlock(cloned) ? cloned.text.length : null;
+      cloned && !isImageLikeBlock(cloned) ? 'text' : 'block';
+    const nextCaret =
+      cloned && !isImageLikeBlock(cloned) ? cloned.text.length : null;
     setOpenMenuBlockId(null);
     dismissSlashMenu();
     setPendingFocusEmptyTrigger(0);
@@ -6695,7 +6840,7 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
         );
         if (
           targetBlock &&
-          isImageBlock(targetBlock) &&
+          isImageLikeBlock(targetBlock) &&
           targetBlock.src.trim().length === 0
         ) {
           const taskId = nextUploadTaskIdRef.current++;
@@ -6803,7 +6948,7 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
     const focusField: HistorySelectionField | null =
       focusBlock === undefined
         ? null
-        : isImageBlock(focusBlock)
+        : isImageLikeBlock(focusBlock)
           ? 'block'
           : 'text';
     if (result.focusBlockId !== null) {
@@ -7064,7 +7209,18 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
       >
         {liveAnnouncement || statusMessage}
       </div>
-      <div ref={contentRef} data-d-editor-content="">
+      <div
+        ref={contentRef}
+        data-d-editor-content=""
+        data-d-editor-flush-top={
+          document.blocks.length > 0 &&
+          isFeatureBlock(document.blocks[0]!) &&
+          getEffectiveImageWidth(document.blocks[0]!) === 'full' &&
+          isSafeImageSrc(document.blocks[0]!.src)
+            ? 'true'
+            : undefined
+        }
+      >
         {document.blocks.length === 0 ? (
         <div
           tabIndex={disabled ? undefined : 0}
@@ -7105,6 +7261,11 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
           const menuId = `${idPrefix}-floating-menu-${block.id}`;
           const blockLabel = getBlockDisplayLabel(block);
           const blockPadding = getBlockVerticalPadding(block);
+          const isFlushTopFeature =
+            index === 0 &&
+            isFeatureBlock(block) &&
+            getEffectiveImageWidth(block) === 'full' &&
+            isSafeImageSrc(block.src);
 
           return (
             <div
@@ -7117,8 +7278,14 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
                 }
               }}
               data-d-editor-block-wrapper={block.id}
+              data-block-type={block.type}
               data-image-width={
-                isImageBlock(block) ? (block.width ?? 'default') : undefined
+                isImageLikeBlock(block)
+                  ? getEffectiveImageWidth(block)
+                  : undefined
+              }
+              data-d-editor-flush-top-block={
+                isFlushTopFeature ? 'true' : undefined
               }
               data-d-editor-block-focused={isFocusedThis ? 'true' : undefined}
               data-d-editor-block-menu-open={isMenuOpenThis ? 'true' : undefined}
@@ -7126,7 +7293,7 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
               data-d-editor-block-grabbed={isKeyboardGrabbed ? 'true' : undefined}
               style={{
                 position: 'relative',
-                paddingBlockStart: `${blockPadding.top}px`,
+                paddingBlockStart: index === 0 ? 0 : `${blockPadding.top}px`,
                 paddingBlockEnd: `${blockPadding.bottom}px`,
               }}
             >
@@ -7136,6 +7303,7 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
                   positionLabel="at top"
                   compact
                   placement="top"
+                  flushTop={isFlushTopFeature}
                   disabled={disabled}
                   onInsert={handleInsert}
                 />
@@ -7151,7 +7319,7 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
                   <div
                     data-d-editor-gutter-left-stack={block.id}
                     style={{
-                      marginTop: `${getDragHandleTopOffsetPx(block)}px`,
+                      marginTop: `${isFlushTopFeature ? 8 : getDragHandleTopOffsetPx(block)}px`,
                     }}
                   >
                     <DragHandleButton
@@ -7186,12 +7354,13 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
                   </div>
                 </div>
 
-                <div style={{ minWidth: 0 }}>
-                  {isImageBlock(block) ? (
+                <div data-d-editor-block-content="" style={{ minWidth: 0 }}>
+                  {isImageLikeBlock(block) ? (
                     <EditableImageBlockItem
                       block={block}
                       idPrefix={idPrefix}
                       menuId={menuId}
+                      anchorMenuInsideTop={isFlushTopFeature}
                       isFocused={isFocusedThis}
                       isMenuOpen={isMenuOpenThis}
                       shouldAutoFocus={pendingFocusBlock?.blockId === block.id}
@@ -7298,15 +7467,17 @@ export const DEditor = forwardRef<DEditorHandle, DEditorProps>(function DEditor(
                   )}
                 </div>
 
-                <div data-d-editor-gutter-right={block.id}>
-                  <DeleteBlockButton
-                    blockId={block.id}
-                    label={blockLabel}
-                    topOffsetPx={getDragHandleTopOffsetPx(block)}
-                    disabled={disabled}
-                    onRemove={handleRemove}
-                  />
-                </div>
+                {!isFeatureBlock(block) ? (
+                  <div data-d-editor-gutter-right={block.id}>
+                    <DeleteBlockButton
+                      blockId={block.id}
+                      label={blockLabel}
+                      topOffsetPx={getDragHandleTopOffsetPx(block)}
+                      disabled={disabled}
+                      onRemove={handleRemove}
+                    />
+                  </div>
+                ) : null}
               </div>
             </div>
           );
